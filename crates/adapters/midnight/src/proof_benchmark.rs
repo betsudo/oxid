@@ -98,6 +98,12 @@ impl MidnightProofBenchmark {
 }
 
 impl RunProofBenchmarkUseCase for MidnightProofBenchmark {
+    fn check_readiness(&self, k: u8) -> Result<(), ProofBenchmarkError> {
+        validate_k(k)?;
+        cache_directory_exists(&self.config.cache_directory)?;
+        Ok(())
+    }
+
     fn snapshot(&self) -> ProofBenchmarkSnapshot {
         self.state.snapshot.lock().map_or(
             ProofBenchmarkSnapshot {
@@ -110,7 +116,7 @@ impl RunProofBenchmarkUseCase for MidnightProofBenchmark {
 
     fn execute(&self, command: RunProofBenchmarkCommand) -> ProofBenchmarkFuture<'_> {
         Box::pin(async move {
-            validate_k(command.k)?;
+            self.check_readiness(command.k)?;
             let admission = BenchmarkAdmission::reserve(Arc::clone(&self.state), command.k)?;
             let config = self.config.clone();
             let state = Arc::clone(&self.state);
@@ -282,13 +288,16 @@ async fn run_benchmark_inner(
     })
 }
 
+fn cache_directory_exists(path: &Path) -> Result<bool, ProofBenchmarkError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        _ => Err(ProofBenchmarkError::ResourceUnavailable),
+    }
+}
+
 fn ensure_private_cache(path: &Path) -> Result<(), ProofBenchmarkError> {
-    if path.exists() {
-        let metadata = fs::symlink_metadata(path).map_err(|_| ProofBenchmarkError::Unavailable)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(ProofBenchmarkError::Unavailable);
-        }
-    } else {
+    if !cache_directory_exists(path)? {
         fs::create_dir_all(path).map_err(|_| ProofBenchmarkError::Unavailable)?;
     }
     #[cfg(unix)]
@@ -380,6 +389,22 @@ mod tests {
     fn rejects_invalid_k_before_admission() {
         assert_eq!(validate_k(0), Err(ProofBenchmarkError::InvalidCircuitSize));
         assert_eq!(validate_k(22), Err(ProofBenchmarkError::InvalidCircuitSize));
+    }
+
+    #[test]
+    fn preflight_rejects_a_non_directory_cache_without_admitting_a_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path().join("proof-benchmark");
+        let config = MidnightProofBenchmarkConfig::new(&cache).unwrap();
+        let benchmark = MidnightProofBenchmark::new(config);
+        assert_eq!(benchmark.check_readiness(4), Ok(()));
+        assert!(!cache.exists());
+        fs::write(&cache, b"not a cache directory").unwrap();
+        assert_eq!(
+            futures::executor::block_on(benchmark.execute(RunProofBenchmarkCommand { k: 4 })),
+            Err(ProofBenchmarkError::ResourceUnavailable)
+        );
+        assert_eq!(benchmark.snapshot().stage, ProofBenchmarkStage::Idle);
     }
 
     #[test]
