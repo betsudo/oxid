@@ -12,7 +12,7 @@
     };
     # Immutable merge commit of the qualified Ledger 9 DID/VC migration.
     midnight-identity-ledger9 = {
-      url = "git+https://github.com/betsudo/midnight-identity?rev=a18fc76406db35bf38fb0618b2102ef97e31dc7c&ref=develop&submodules=1";
+      url = "git+https://github.com/betsudo/midnight-identity?rev=7a445034ac2b5b6aa173b8fbab7147df95db5bb1&ref=develop&submodules=1";
       flake = false;
     };
     midnight-zkir-ledger9.url = "github:betsudo/midnight-zkir/3377ad9e48741f60e0aa17010b6f23e34223d906";

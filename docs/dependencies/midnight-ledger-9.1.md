@@ -12,10 +12,10 @@ Oxid selects one Ledger 9 cohort for its native production graph:
 | Component | Revision | Selected API |
 | --- | --- | --- |
 | `betsudo/midnight-ledger` | `6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6` | `midnight-ledger-v9 1.0.2`, `midnight-zswap 9.0.1` |
-| `betsudo/compact` | `d6513a24debac14d43a8199460d9dc2c6d9af2b1` | Rust runtime `0.2.0`, ABI 54 |
+| `betsudo/compact` | `5a557a47f95de61ec6a28be3e999c3fe99968f45` | Rust runtime `0.2.0`, ABI 54 |
 | `betsudo/midnight-zk` | `bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a` | `midnight-proofs 0.8.2` |
 | `betsudo/midnight-zkir` | `3377ad9e48741f60e0aa17010b6f23e34223d906` | ZKIR `3.2.1`, schema 20 |
-| `betsudo/midnight-identity` | `a18fc76406db35bf38fb0618b2102ef97e31dc7c` | merged DID/VC Ledger 9 release source `0.5.0` |
+| `betsudo/midnight-identity` | `7a445034ac2b5b6aa173b8fbab7147df95db5bb1` | merged DID/VC Ledger 9 release source `0.5.0` |
 
 Preview and PreProd history includes events encoded before the Ledger 9
 upgrade. The adapter's optional `mixed-era-replay` feature pins the published
@@ -27,7 +27,10 @@ issuance runbook](../factory/ledger9-public-issuance.md#replay-wallet-history-ac
 
 The identity revision includes the Rust/TypeScript DID parity changes from
 `betsudo/midnight-identity#122` and the indexed-address fallback from
-`betsudo/midnight-identity#120`, whose merge commit is pinned above.
+`betsudo/midnight-identity#120`. The pinned merge of
+`betsudo/midnight-identity#124` refreshes the Compact compiler to `0.31.223`
+and the Rust backend artifact to `0.3.0`. Runtime ABI 54 and IR schema 20
+are unchanged.
 
 ## Runtime topology
 
