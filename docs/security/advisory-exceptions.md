@@ -122,6 +122,18 @@ its owning upstream graph drops the crate.
   `ruzstd 0.8.3` in the lockfile. Keep its graph-reachability guard until
   the selected Subxt release resolves the patched decompressor.
 
+## Temporary Ledger 9 Dalek exception
+
+- [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+  affects the AVX-512 backend. For `curve25519-dalek 4.1.3`, that backend
+  requires nightly Rust on an eligible x86-64 CPU. Oxid's reviewed build
+  profiles use stable Rust. The active dependency is Midnight's
+  `midnight-curves`. Subxt's disabled light-client graph also locks 4.1.3.
+- The 5.x dependency is locked to the patched `5.1.0`. The gate accepts
+  only this advisory on `4.1.3` through December 30, 2026 UTC and reports the
+  exception on every affected run. [Oxid #1250](https://github.com/betsudo/oxid/issues/1250)
+  tracks the compatible upgrade and removal of the exception.
+
 ## Yanked crate versions
 
 A yank is a **withdrawal** notice, not a vulnerability. `Cargo.lock` pins the
