@@ -851,6 +851,50 @@ mod tests {
     }
 
     #[test]
+    fn denied_node_authentication_stops_plain_and_receipt_bound_reads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use oxid_adapter_platform_system::TransportTrustError;
+        use reqwest::header::HeaderMap;
+
+        struct DeniedAuthentication(AtomicUsize);
+
+        impl NativeRequestAuthentication for DeniedAuthentication {
+            fn headers_for(&self, endpoint: &str) -> Result<HeaderMap, TransportTrustError> {
+                assert_eq!(endpoint, "wss://node.example/");
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Err(TransportTrustError::InvalidEndpoint)
+            }
+        }
+
+        let authentication = Arc::new(DeniedAuthentication(AtomicUsize::new(0)));
+        let source = NodeAnchoredPassportVaultStateSource::new_with_authentication(
+            "https://indexer.example/graphql",
+            "wss://node.example",
+            Some(authentication.clone()),
+        )
+        .expect("valid source routes");
+        let address = "11".repeat(32);
+        assert_eq!(
+            futures::executor::block_on(source.read(&address)),
+            Err(PassportVaultContractStateSourceError::Unavailable)
+        );
+        assert_eq!(
+            futures::executor::block_on(source.read_verified_effect(
+                &address,
+                CanonicalMidnightOperation::Call([0x11; 32]),
+                [0x22; 32],
+                [0x33; 32],
+                42,
+                false,
+            )),
+            Err(PassportVaultContractStateSourceError::Unavailable)
+        );
+        assert_eq!(authentication.0.load(Ordering::Relaxed), 2);
+        assert!(source.0.contexts.lock().expect("contexts").is_empty());
+    }
+
+    #[test]
     fn requests_latest_contract_action_beneath_the_node_finalized_anchor() {
         assert!(
             CONTRACT_STATE_AT_FINALIZED_HEIGHT_QUERY.contains("block(offset: { height: $height })")
@@ -972,6 +1016,29 @@ mod tests {
         assert_eq!(context.zswap_chain_state(), [3, 4]);
         assert_eq!(context.ledger_parameters(), [5, 6]);
         assert!(context.matches_snapshot(&snapshot));
+        let source = NodeAnchoredPassportVaultStateSource::new(
+            "https://indexer.example/graphql",
+            "wss://node.example",
+        )
+        .expect("valid source routes");
+        assert_eq!(
+            source.chain_context(&snapshot),
+            Err(PassportVaultCallPortError::InvalidChainState)
+        );
+        source
+            .0
+            .contexts
+            .lock()
+            .expect("contexts")
+            .insert(address, context.clone());
+        assert_eq!(source.chain_context(&snapshot), Ok(context));
+
+        let mut substituted = snapshot;
+        substituted.serialized_contract_state = vec![3, 4];
+        assert_eq!(
+            source.chain_context(&substituted),
+            Err(PassportVaultCallPortError::InvalidChainState)
+        );
     }
 
     #[test]
