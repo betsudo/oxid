@@ -1055,9 +1055,11 @@ where
         )) as Arc<dyn PublishDidUseCase>
     });
     // The protocol mints this single-use authority only after accepting the
-    // exact prepared offer. Generic DID approvals remain unavailable on Tailnet.
-    let credential_issuance_authority = (did_approvals.is_some() || ledger9_tailnet_issuance)
-        .then(|| Arc::new(CredentialIssuanceFlowService::new(clock.clone())));
+    // exact prepared offer. Authenticated Portal profiles need it without
+    // enabling generic DID signing, update, or deactivation.
+    let credential_issuance_authority =
+        (did_approvals.is_some() || ledger9_tailnet_issuance || public_portal_issuance)
+            .then(|| Arc::new(CredentialIssuanceFlowService::new(clock.clone())));
     let self_issued_authentication_authority = did_approvals
         .as_ref()
         .map(|_| Arc::new(SelfIssuedAuthenticationFlowService::new(clock.clone())));

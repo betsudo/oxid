@@ -15,14 +15,17 @@ schema, Rust MSRV, and shared-stack releases.
 | Repository | Revision | Purpose |
 | --- | --- | --- |
 | `betsudo/midnight-ledger` | `6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6` | Ledger 9.1 transaction, state, Zswap, serialization, and cryptography packages |
-| `betsudo/compact` | `d6513a24debac14d43a8199460d9dc2c6d9af2b1` | Compact Rust AST/runtime ABI 54 |
+| `betsudo/compact` | `5a557a47f95de61ec6a28be3e999c3fe99968f45` | Compact Rust AST/runtime ABI 54 |
 | `betsudo/midnight-zk` | `bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a` | proving implementation selected by Ledger 9 |
 | `betsudo/midnight-zkir` | `3377ad9e48741f60e0aa17010b6f23e34223d906` | ZKIR 3.2.1, schema 20 |
-| `betsudo/midnight-identity` | `a18fc76406db35bf38fb0618b2102ef97e31dc7c` | merged Ledger 9 DID/VC release source |
+| `betsudo/midnight-identity` | `7a445034ac2b5b6aa173b8fbab7147df95db5bb1` | merged Ledger 9 DID/VC release source |
 
 The identity revision includes the Rust/TypeScript DID parity changes from
 `betsudo/midnight-identity#122` and the indexed-address fallback from
-`betsudo/midnight-identity#120`, whose merge commit is pinned above.
+`betsudo/midnight-identity#120`. The pinned merge of
+`betsudo/midnight-identity#124` refreshes the Compact compiler to `0.31.223`
+and the Rust backend artifact to `0.3.0`. Runtime ABI 54 and IR schema 20
+are unchanged.
 
 ## Required source form
 
@@ -30,7 +33,7 @@ Direct Midnight Git dependencies use HTTPS and a full immutable `rev`:
 
 ```toml
 midnight-ledger = { package = "midnight-ledger-v9", version = "=1.0.2", git = "https://github.com/betsudo/midnight-ledger", rev = "6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6", default-features = false }
-midnight-compact-runtime = { version = "=0.2.0", git = "https://github.com/betsudo/compact", rev = "d6513a24debac14d43a8199460d9dc2c6d9af2b1", features = ["experimental-functional"] }
+midnight-compact-runtime = { version = "=0.2.0", git = "https://github.com/betsudo/compact", rev = "5a557a47f95de61ec6a28be3e999c3fe99968f45", features = ["experimental-functional"] }
 midnight-zkir = { version = "=3.2.1", git = "https://github.com/betsudo/midnight-zkir", rev = "3377ad9e48741f60e0aa17010b6f23e34223d906", default-features = false }
 ```
 

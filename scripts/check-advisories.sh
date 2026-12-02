@@ -101,6 +101,14 @@ if [ "$(jq -r '.vulnerabilities.found' "$report")" != "false" ]; then
       echo "Warning: active finding $finding accepted temporarily by #1197 through 2026-12-02 UTC." >&2
       continue
     fi
+    # #1250: 4.1.3 remains in the pinned Midnight and optional Subxt graphs.
+    # The vulnerable backend in 4.1.3 requires nightly Rust. Oxid pins stable.
+    if [ "$finding" = "RUSTSEC-2026-0620 curve25519-dalek 4.1.3" ] && \
+      audit_date="$(date -u +%F)" && \
+      [[ "$audit_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$audit_date" < 2026-12-31 ]]; then
+      echo "Warning: active finding $finding accepted temporarily by #1250 through 2026-12-30 UTC." >&2
+      continue
+    fi
     echo "Denied: $finding" >&2
     failures=$((failures + 1))
   done <<< "$findings"

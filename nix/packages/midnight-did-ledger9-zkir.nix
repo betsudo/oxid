@@ -18,7 +18,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "oxid-midnight-did-ledger9-artifacts";
-  version = "0.5.0-a18fc76";
+  version = "0.5.0-7a44503";
 
   src = midnightIdentitySource;
   nativeBuildInputs = [
@@ -49,7 +49,7 @@ stdenvNoCC.mkDerivation {
     cp crates/midnight-did-runtime/assets/rust-compatibility.json "$out/"
 
     jq -n \
-      --arg gitSha "a18fc76406db35bf38fb0618b2102ef97e31dc7c" \
+      --arg gitSha "7a445034ac2b5b6aa173b8fbab7147df95db5bb1" \
       --arg version "0.5.0" \
       --argjson circuits ${lib.escapeShellArg (builtins.toJSON circuits)} \
       '
