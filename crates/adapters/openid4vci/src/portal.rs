@@ -117,6 +117,17 @@ const LEDGER9_SOURCES: &[PortalSource] = &[
             "../../../../fixtures/laceid-portal/12b4b1baef544e514e6d35c6ba8b5b18bebf611c/openid4vci-final/provenance.json"
         ),
     },
+    PortalSource {
+        commit: "4ea7fb0d03f5e46e4251876f480ee65aadcc4401",
+        tree: "ebc4c13036a06a7200183b2bee64234f7f847f31",
+        provenance_sha256: "414d113c24f5442954286d2156b91a0dfd52a86e7607f7b3052d62c4878e96b5",
+        lock: include_bytes!(
+            "../../../../fixtures/laceid-portal/4ea7fb0d03f5e46e4251876f480ee65aadcc4401/source-lock.json"
+        ),
+        provenance: include_bytes!(
+            "../../../../fixtures/laceid-portal/4ea7fb0d03f5e46e4251876f480ee65aadcc4401/openid4vci-final/provenance.json"
+        ),
+    },
 ];
 const BUNDLED_SOURCE: PortalSource = PortalSource {
     commit: PORTAL_INTEGRATION_COMMIT,
