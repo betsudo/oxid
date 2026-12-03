@@ -9,7 +9,7 @@
     "ledgerFamily": "ledger9",
     "ledger": {
       "repository": "https://github.com/betsudo/midnight-ledger",
-      "revision": "6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6",
+      "revision": "054aaad9a514bc2716fbf19649d4831395608738",
       "package": "midnight-ledger-v9",
       "packageVersion": "1.0.2",
       "protocolVersion": 2001100
@@ -29,27 +29,26 @@
     },
     "compact": {
       "repository": "https://github.com/betsudo/compact",
-      "revision": "5a557a47f95de61ec6a28be3e999c3fe99968f45",
+      "revision": "f82efe9a1c79d65d127822ec87f51337dabd329b",
       "runtimeVersion": "0.2.0",
       "runtimeAbi": 54
     },
     "proofs": {
       "repository": "https://github.com/betsudo/midnight-zk",
-      "revision": "bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a",
+      "revision": "33b39fa72b806bb398f499fcd9f761b526c9aae6",
       "packageVersion": "0.8.2"
     },
     "zkir": {
       "repository": "https://github.com/betsudo/midnight-zkir",
-      "revision": "3377ad9e48741f60e0aa17010b6f23e34223d906",
+      "revision": "13b5770a5182eb06520ded803065190e5ede3d47",
       "packageVersion": "3.2.1",
       "schema": 20
     },
     "nativeIdentity": {
       "repository": "https://github.com/betsudo/midnight-identity",
-      "revision": "7a445034ac2b5b6aa173b8fbab7147df95db5bb1",
+      "revision": "a35b412b415140d5461622df3f5878b86dd933e1",
       "packageVersion": "0.5.0",
-      "upstreamPullRequest": 124,
-      "mergeRequiredBeforeRelease": false
+      "mergeRequiredBeforeRelease": true
     }
   },
   "sharedStack": {

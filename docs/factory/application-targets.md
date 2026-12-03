@@ -52,6 +52,12 @@ the UI but never starts a proof by itself. Follow the bounded scenario rendered
 by `node scripts/demo-inventory.mjs prepare development-proof-benchmark-desktop`
 before choosing a circuit.
 
+The proof benchmark checks whether each domain is ready when the screen opens.
+Rows with unavailable resources show the reason, and a sequential sweep skips
+them. Reopen the screen after staging or repairing resources. The worker
+rechecks prerequisites before claiming the proving slot. In the on-demand
+profile, an absent cache can be created on first use.
+
 ## Build once, deploy repeatedly
 
 ```bash

@@ -24,7 +24,7 @@ const EXPECTED_VERSION: &str = "0.5.0";
 // reviewed midnight-identity revision as the Rust adapter. The older public
 // v0.5.0 archive contains Ledger 8 verifier keys and must never be admitted by
 // this loader.
-const EXPECTED_GIT_SHA: &str = "7a445034ac2b5b6aa173b8fbab7147df95db5bb1";
+const EXPECTED_GIT_SHA: &str = "a35b412b415140d5461622df3f5878b86dd933e1";
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_VERIFIER_KEY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PROVER_KEY_BYTES: u64 = 16 * 1024 * 1024;

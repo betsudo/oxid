@@ -5,13 +5,14 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use dioxus::prelude::*;
 use oxid_platform_ports::ProcessResourceSample;
 use oxid_wallet_application::{
-    PROOF_BENCHMARK_DEFAULT_MAX_K, PROOF_BENCHMARK_HIGH_RESOURCE_K, PROOF_BENCHMARK_MAX_K,
-    PROOF_BENCHMARK_MIN_K, ProofBenchmarkError, ProofBenchmarkReport, ProofBenchmarkSnapshot,
-    ProofBenchmarkStage, ProofBenchmarkVerification, RunProofBenchmarkCommand,
-    RunProofBenchmarkUseCase,
+    PROOF_BENCHMARK_DEFAULT_MAX_K, PROOF_BENCHMARK_HIGH_RESOURCE_K, PROOF_BENCHMARK_MIN_K,
+    ProofBenchmarkError, ProofBenchmarkReport, ProofBenchmarkSnapshot, ProofBenchmarkStage,
+    ProofBenchmarkVerification, RunProofBenchmarkCommand, RunProofBenchmarkUseCase,
 };
 
 use super::WalletUiServices;
+
+const VISIBLE_MIN_K: u8 = PROOF_BENCHMARK_MIN_K;
 
 const SNAPSHOT_INTERVAL: Duration = Duration::from_millis(400);
 const RESOURCE_SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
@@ -94,6 +95,14 @@ fn row_presentation(
             realized_k: None,
             detail: Some("Required benchmark resources are unavailable".to_owned()),
         },
+        Some(BenchmarkOutcome::Failed(ProofBenchmarkError::StagedFixtureUnavailable(fixture))) => {
+            BenchmarkRowPresentation {
+                state_copy: fixture.staging_hint(),
+                total: "No result".to_owned(),
+                realized_k: None,
+                detail: Some("Stage the required file set before running this circuit.".to_owned()),
+            }
+        }
         Some(BenchmarkOutcome::Failed(error)) => BenchmarkRowPresentation {
             state_copy: "Failed",
             total: "No result".to_owned(),
@@ -146,12 +155,22 @@ fn benchmark_is_running(snapshot: ProofBenchmarkSnapshot) -> bool {
     )
 }
 
-fn sweep_targets(max_k: u8, high_resource_acknowledged: bool) -> Result<Vec<u8>, &'static str> {
-    let max_k = max_k.clamp(PROOF_BENCHMARK_MIN_K, PROOF_BENCHMARK_MAX_K);
-    if max_k >= PROOF_BENCHMARK_HIGH_RESOURCE_K && !high_resource_acknowledged {
+fn sweep_targets(
+    max_k: u8,
+    readiness: &BTreeMap<u8, Result<(), ProofBenchmarkError>>,
+    high_resource_acknowledged: bool,
+) -> Result<Vec<u8>, &'static str> {
+    let targets: Vec<_> = readiness
+        .range(..=max_k)
+        .filter_map(|(&k, checked)| checked.is_ok().then_some(k))
+        .collect();
+    let Some(&last) = targets.last() else {
+        return Err("No ready circuits in the selected sweep range.");
+    };
+    if high_resource_selected(last) && !high_resource_acknowledged {
         return Err("Acknowledge the high-resource warning before running k=18 or above.");
     }
-    Ok((PROOF_BENCHMARK_MIN_K..=max_k).collect())
+    Ok(targets)
 }
 
 fn duration_text(duration: Duration) -> String {
@@ -197,7 +216,7 @@ fn proof_size_text(bytes: usize) -> String {
 }
 
 fn high_resource_selected(max_k: u8) -> bool {
-    max_k.clamp(PROOF_BENCHMARK_MIN_K, PROOF_BENCHMARK_MAX_K) >= PROOF_BENCHMARK_HIGH_RESOURCE_K
+    max_k >= PROOF_BENCHMARK_HIGH_RESOURCE_K
 }
 
 fn individual_high_resource_guidance_visible(selected_k: Option<u8>, row_k: u8) -> bool {
@@ -225,6 +244,12 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
     let Some(benchmark) = services.proof_benchmark() else {
         return rsx! {};
     };
+    let supported_max_k = benchmark.max_k();
+    let readiness = use_hook(|| {
+        (VISIBLE_MIN_K..=supported_max_k)
+            .map(|k| (k, benchmark.check_readiness(k)))
+            .collect::<BTreeMap<_, _>>()
+    });
     let mut results = use_signal(BTreeMap::<u8, BenchmarkOutcome>::new);
     let mut snapshot = use_signal(|| benchmark.snapshot());
     let mut sweep_max_k = use_signal(|| PROOF_BENCHMARK_DEFAULT_MAX_K);
@@ -278,9 +303,14 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
         |k| format!("k={k} · {}", current.stage.as_str()),
     );
     let result_snapshot = results.read().clone();
-    let high_resource_selected = high_resource_selected(sweep_max_k());
+    let highest_ready_k = readiness
+        .range(..=sweep_max_k())
+        .rev()
+        .find_map(|(&k, checked)| checked.is_ok().then_some(k));
+    let high_resource_selected = highest_ready_k.is_some_and(high_resource_selected);
     let help_expanded = help_disclosure().is_expanded();
     let benchmark_for_sweep = Arc::clone(&benchmark);
+    let readiness_for_sweep = readiness.clone();
 
     let view_state = if worker_busy || sweeping() {
         "running"
@@ -322,15 +352,15 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
                     span { "Run-all maximum k" }
                     input {
                         r#type: "number",
-                        min: "1",
-                        max: "21",
+                        min: "{VISIBLE_MIN_K}",
+                        max: "{supported_max_k}",
                         value: "{sweep_max_k}",
                         disabled: worker_busy || sweeping(),
                         oninput: move |event| {
                             if let Ok(value) = event.value().parse::<u8>() {
                                 sweep_max_k.set(value.clamp(
-                                    PROOF_BENCHMARK_MIN_K,
-                                    PROOF_BENCHMARK_MAX_K,
+                                    VISIBLE_MIN_K,
+                                    supported_max_k,
                                 ));
                             }
                         },
@@ -340,10 +370,11 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
                     class: "proof-benchmark-run-button proof-benchmark-sweep-button",
                     "data-action": "run-proof-sweep",
                     r#type: "button",
-                    disabled: worker_busy || sweeping(),
+                    disabled: worker_busy || sweeping() || highest_ready_k.is_none(),
                     onclick: move |_| {
                         let targets = match sweep_targets(
                             sweep_max_k(),
+                            &readiness_for_sweep,
                             high_resource_acknowledged(),
                         ) {
                             Ok(targets) => targets,
@@ -358,7 +389,12 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
                         spawn(async move {
                             for k in targets {
                                 let outcome = run_one(Arc::clone(&benchmark), k).await;
-                                let failed = matches!(outcome, BenchmarkOutcome::Failed(_));
+                                let failed = match outcome {
+                                    BenchmarkOutcome::Failed(_) => true,
+                                    BenchmarkOutcome::Completed(report) => {
+                                        report.verification_result == ProofBenchmarkVerification::Failed
+                                    }
+                                };
                                 results.write().insert(k, outcome);
                                 if failed {
                                     notice.set(Some(
@@ -375,6 +411,9 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
                     if sweeping() { "Running sequential sweep…" } else { "Run sequential sweep" }
                 }
             }
+            if highest_ready_k.is_none() {
+                p { class: "field-hint", "No ready circuits through k={sweep_max_k}." }
+            }
             if high_resource_selected {
                 p { class: "field-hint proof-benchmark-high-resource-warning",
                     "k=18–21 can consume substantial memory, time, network, and disk."
@@ -386,7 +425,7 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
                         disabled: worker_busy || sweeping(),
                         onchange: move |event| high_resource_acknowledged.set(event.checked()),
                     }
-                    span { "I understand that k=18–21 may exhaust this device's resources." }
+                    span { "I understand that k=18–{supported_max_k} may exhaust this device's resources." }
                 }
             }
             p { class: "status-pill", role: "status", "{stage}" }
@@ -421,15 +460,18 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
                     span { "Details" }
                     span { "Run" }
                 }
-                for k in PROOF_BENCHMARK_MIN_K..=PROOF_BENCHMARK_MAX_K {
+                for k in VISIBLE_MIN_K..=supported_max_k {
                     {
-                        let outcome = result_snapshot.get(&k).copied();
+                        let readiness_error = readiness[&k].err();
+                        let outcome = result_snapshot.get(&k).copied().or_else(|| {
+                            readiness_error.map(BenchmarkOutcome::Failed)
+                        });
                         let active = worker_busy && current.active_k == Some(k);
                         let presentation = row_presentation(
                             k,
                             outcome,
                             current,
-                            sweeping().then_some(sweep_max_k()),
+                            (sweeping() && readiness_error.is_none()).then_some(sweep_max_k()),
                         );
                         let displayed_report = displayed_report(&presentation, outcome);
                         let expanded = expanded_row() == Some(k);
@@ -461,7 +503,7 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
                                     class: "proof-benchmark-run-button",
                                     "data-action": "run-proof-row",
                                     r#type: "button",
-                                    disabled: worker_busy || sweeping(),
+                                    disabled: worker_busy || sweeping() || readiness_error.is_some(),
                                     onclick: move |_| {
                                         notice.set(None);
                                         if k >= PROOF_BENCHMARK_HIGH_RESOURCE_K
@@ -533,20 +575,57 @@ pub(super) fn ProofBenchmarkPanel() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxid_wallet_application::ProofBenchmarkRowCount;
+    use oxid_wallet_application::{
+        PROOF_BENCHMARK_MAX_K, ProofBenchmarkFixture, ProofBenchmarkRowCount,
+    };
+
+    fn ready_through(max_k: u8) -> BTreeMap<u8, Result<(), ProofBenchmarkError>> {
+        (VISIBLE_MIN_K..=max_k).map(|k| (k, Ok(()))).collect()
+    }
 
     #[test]
     fn safe_default_sweep_is_bounded_at_k17() {
         assert_eq!(PROOF_BENCHMARK_DEFAULT_MAX_K, 17);
-        let targets = sweep_targets(PROOF_BENCHMARK_DEFAULT_MAX_K, false).expect("safe sweep");
-        assert_eq!(targets.first(), Some(&1));
+        let readiness = ready_through(PROOF_BENCHMARK_MAX_K);
+        let targets =
+            sweep_targets(PROOF_BENCHMARK_DEFAULT_MAX_K, &readiness, false).expect("safe sweep");
+        assert_eq!(targets.first(), Some(&VISIBLE_MIN_K));
         assert_eq!(targets.last(), Some(&17));
     }
 
     #[test]
     fn high_k_requires_explicit_resource_acknowledgement() {
-        assert!(sweep_targets(18, false).is_err());
-        assert_eq!(sweep_targets(21, true).expect("acknowledged").len(), 21);
+        let readiness = ready_through(PROOF_BENCHMARK_MAX_K);
+        assert!(sweep_targets(18, &readiness, false).is_err());
+        assert_eq!(
+            sweep_targets(21, &readiness, true).expect("acknowledged"),
+            (VISIBLE_MIN_K..=21).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn sweep_uses_the_adapter_domain_capability() {
+        assert_eq!(
+            sweep_targets(23, &ready_through(22), true).unwrap().last(),
+            Some(&22)
+        );
+        assert_eq!(
+            sweep_targets(23, &ready_through(23), true).unwrap().last(),
+            Some(&23)
+        );
+        assert!(sweep_targets(23, &ready_through(23), false).is_err());
+    }
+
+    #[test]
+    fn sweep_skips_unstaged_domains_and_requires_a_ready_target() {
+        let missing = Err(ProofBenchmarkError::StagedFixtureUnavailable(
+            ProofBenchmarkFixture::PortableSrs,
+        ));
+        let readiness = BTreeMap::from([(17, missing), (21, Ok(())), (22, missing), (23, Ok(()))]);
+        assert!(sweep_targets(17, &readiness, true).is_err());
+        assert!(sweep_targets(23, &readiness, false).is_err());
+        assert_eq!(sweep_targets(23, &readiness, true), Ok(vec![21, 23]));
+        assert_eq!(sweep_targets(22, &readiness, true), Ok(vec![21]));
     }
 
     #[test]
