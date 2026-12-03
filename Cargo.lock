@@ -513,12 +513,6 @@ dependencies = [
 
 [[package]]
 name = "base16ct"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
-
-[[package]]
-name = "base16ct"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
@@ -587,7 +581,7 @@ checksum = "0271a2fe2a6f05231419e878b5f50152a5a6dbcc60c18855d924892ecc85a33a"
 dependencies = [
  "bs58",
  "hmac 0.13.0",
- "k256 0.14.0",
+ "k256",
  "ripemd",
  "sha2 0.11.0",
  "subtle",
@@ -704,7 +698,7 @@ dependencies = [
 [[package]]
 name = "blake2b_halo2"
 version = "0.2.0"
-source = "git+https://github.com/betsudo/midnight-zk?rev=bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a#bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a"
+source = "git+https://github.com/betsudo/midnight-zk?rev=33b39fa72b806bb398f499fcd9f761b526c9aae6#33b39fa72b806bb398f499fcd9f761b526c9aae6"
 dependencies = [
  "blake2b_simd",
  "ff 0.13.1",
@@ -1140,12 +1134,6 @@ dependencies = [
 
 [[package]]
 name = "const-oid"
-version = "0.9.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
-
-[[package]]
-name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6ef517f0926dd24a1582492c791b6a4818a4d94e789a334894aa15b0d12f55c"
@@ -1449,18 +1437,6 @@ dependencies = [
 
 [[package]]
 name = "crypto-bigint"
-version = "0.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0dc92fb57ca44df6db8059111ab3af99a63d5d0f8375d9972e319a379c6bab76"
-dependencies = [
- "generic-array",
- "rand_core 0.6.4",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "crypto-bigint"
 version = "0.7.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "914c195c4d7fbc5ed7f88d14cbf85914d5c664967658d43404b263913a477e82"
@@ -1666,21 +1642,11 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "der"
-version = "0.7.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
-dependencies = [
- "const-oid 0.9.6",
- "zeroize",
-]
-
-[[package]]
-name = "der"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a69dedd701da44b0536442edf09c81a64b0ab97a7a4a5e3d1971f00027cbc63d"
 dependencies = [
- "const-oid 0.10.2",
+ "const-oid",
  "zeroize",
 ]
 
@@ -1793,7 +1759,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
- "const-oid 0.9.6",
  "crypto-common 0.1.7",
  "subtle",
 ]
@@ -1805,7 +1770,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.1",
- "const-oid 0.10.2",
+ "const-oid",
  "crypto-common 0.2.2",
  "ctutils",
  "zeroize",
@@ -2432,31 +2397,17 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
-version = "0.16.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee27f32b5c5292967d2d4a9d7f1e0b0aed2c15daded5a60300e4abb9d8020bca"
-dependencies = [
- "der 0.7.10",
- "digest 0.10.7",
- "elliptic-curve 0.13.8",
- "rfc6979 0.4.0",
- "signature 2.2.0",
- "spki 0.7.3",
-]
-
-[[package]]
-name = "ecdsa"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
 dependencies = [
- "der 0.8.1",
+ "der",
  "digest 0.11.3",
- "elliptic-curve 0.14.1",
- "rfc6979 0.6.0",
+ "elliptic-curve",
+ "rfc6979",
  "serdect",
  "signature 3.0.0",
- "spki 0.8.0",
+ "spki",
  "zeroize",
 ]
 
@@ -2513,40 +2464,20 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
 name = "elliptic-curve"
-version = "0.13.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
-dependencies = [
- "base16ct 0.2.0",
- "crypto-bigint 0.5.5",
- "digest 0.10.7",
- "ff 0.13.1",
- "generic-array",
- "group 0.13.0",
- "pkcs8 0.10.2",
- "rand_core 0.6.4",
- "sec1 0.7.3",
- "subtle",
- "tap",
- "zeroize",
-]
-
-[[package]]
-name = "elliptic-curve"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d65aa39b3a5c1c9c1b745c9a019234bb7a21b77abcb4f4d266d706e2d577d65"
 dependencies = [
- "base16ct 1.0.0",
- "crypto-bigint 0.7.11",
+ "base16ct",
+ "crypto-bigint",
  "crypto-common 0.2.2",
  "digest 0.11.3",
  "ff 0.14.0",
  "group 0.14.0",
  "hybrid-array",
- "pkcs8 0.11.0",
+ "pkcs8",
  "rand_core 0.10.1",
- "sec1 0.8.1",
+ "sec1",
  "serdect",
  "subtle",
  "zeroize",
@@ -3134,7 +3065,6 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
- "zeroize",
 ]
 
 [[package]]
@@ -4291,25 +4221,14 @@ dependencies = [
 
 [[package]]
 name = "k256"
-version = "0.13.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6e3919bbaa2945715f0bb6d3934a173d1e9a59ac23767fbaaef277265a7411b"
-dependencies = [
- "cfg-if",
- "ecdsa 0.16.9",
- "elliptic-curve 0.13.8",
-]
-
-[[package]]
-name = "k256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
 dependencies = [
  "cpubits",
- "ecdsa 0.17.0",
- "elliptic-curve 0.14.1",
- "primeorder 0.14.0",
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
  "serdect",
  "sha2 0.11.0",
  "signature 3.0.0",
@@ -4816,7 +4735,7 @@ dependencies = [
  "flate2",
  "futures",
  "group 0.13.0",
- "k256 0.14.0",
+ "k256",
  "lazy_static",
  "midnight-base-crypto-derive 1.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "midnight-serialize 1.1.1",
@@ -4836,7 +4755,7 @@ dependencies = [
 [[package]]
 name = "midnight-base-crypto"
 version = "1.1.1"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "anyhow",
  "atomic-write-file",
@@ -4849,9 +4768,9 @@ dependencies = [
  "getrandom 0.3.4",
  "group 0.13.0",
  "indicatif",
- "k256 0.14.0",
+ "k256",
  "lazy_static",
- "midnight-base-crypto-derive 1.1.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-base-crypto-derive 1.1.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "midnight-serialize 1.2.1",
  "pastey 0.2.3",
  "rand 0.8.6",
@@ -4880,7 +4799,7 @@ dependencies = [
 [[package]]
 name = "midnight-base-crypto-derive"
 version = "1.1.0"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "proc-macro2",
  "quote 1.0.47",
@@ -4913,7 +4832,7 @@ dependencies = [
 [[package]]
 name = "midnight-circuits"
 version = "7.3.0"
-source = "git+https://github.com/betsudo/midnight-zk?rev=bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a#bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a"
+source = "git+https://github.com/betsudo/midnight-zk?rev=33b39fa72b806bb398f499fcd9f761b526c9aae6#33b39fa72b806bb398f499fcd9f761b526c9aae6"
 dependencies = [
  "base64 0.13.1",
  "ff 0.13.1",
@@ -4954,7 +4873,7 @@ dependencies = [
 [[package]]
 name = "midnight-coin-structure"
 version = "3.0.1"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "fake",
  "lazy_static",
@@ -4970,12 +4889,12 @@ dependencies = [
 [[package]]
 name = "midnight-compact-runtime"
 version = "0.2.0"
-source = "git+https://github.com/betsudo/compact?rev=5a557a47f95de61ec6a28be3e999c3fe99968f45#5a557a47f95de61ec6a28be3e999c3fe99968f45"
+source = "git+https://github.com/betsudo/compact?rev=f82efe9a1c79d65d127822ec87f51337dabd329b#f82efe9a1c79d65d127822ec87f51337dabd329b"
 dependencies = [
- "ecdsa 0.16.9",
+ "ecdsa",
  "ff 0.13.1",
  "group 0.13.0",
- "k256 0.14.0",
+ "k256",
  "midnight-base-crypto 1.1.1",
  "midnight-circuits 7.3.0",
  "midnight-coin-structure 3.0.1",
@@ -4992,7 +4911,7 @@ dependencies = [
  "midnight-transient-crypto 3.1.0",
  "midnight-zk-stdlib 2.4.0",
  "midnight-zswap 9.0.1",
- "p256 0.13.2",
+ "p256",
  "rand 0.8.6",
  "sha2 0.10.9",
  "sha3 0.10.8",
@@ -5001,7 +4920,7 @@ dependencies = [
 [[package]]
 name = "midnight-compact-runtime-macros"
 version = "0.2.0"
-source = "git+https://github.com/betsudo/compact?rev=5a557a47f95de61ec6a28be3e999c3fe99968f45#5a557a47f95de61ec6a28be3e999c3fe99968f45"
+source = "git+https://github.com/betsudo/compact?rev=f82efe9a1c79d65d127822ec87f51337dabd329b#f82efe9a1c79d65d127822ec87f51337dabd329b"
 dependencies = [
  "proc-macro2",
  "quote 1.0.47",
@@ -5038,7 +4957,7 @@ dependencies = [
 [[package]]
 name = "midnight-curves"
 version = "0.3.1"
-source = "git+https://github.com/betsudo/midnight-zk?rev=bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a#bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a"
+source = "git+https://github.com/betsudo/midnight-zk?rev=33b39fa72b806bb398f499fcd9f761b526c9aae6#33b39fa72b806bb398f499fcd9f761b526c9aae6"
 dependencies = [
  "bitvec",
  "blst",
@@ -5046,16 +4965,17 @@ dependencies = [
  "curve25519-dalek 4.1.3",
  "digest 0.10.7",
  "ff 0.13.1",
+ "generic-array",
  "getrandom 0.2.17",
  "group 0.13.0",
  "hex",
- "k256 0.13.4",
+ "k256",
  "lazy_static",
  "num-bigint",
- "p256 0.13.2",
+ "p256",
  "pairing",
  "paste",
- "primeorder 0.13.6",
+ "primeorder",
  "rand_core 0.6.4",
  "rayon",
  "serde",
@@ -5067,7 +4987,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-domain"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=7a445034ac2b5b6aa173b8fbab7147df95db5bb1#7a445034ac2b5b6aa173b8fbab7147df95db5bb1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -5081,7 +5001,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-jubjub-schnorr"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=7a445034ac2b5b6aa173b8fbab7147df95db5bb1#7a445034ac2b5b6aa173b8fbab7147df95db5bb1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
 dependencies = [
  "hex",
  "midnight-transient-crypto 3.1.0",
@@ -5093,7 +5013,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-method"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=7a445034ac2b5b6aa173b8fbab7147df95db5bb1#7a445034ac2b5b6aa173b8fbab7147df95db5bb1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
 dependencies = [
  "blake2",
  "hex",
@@ -5107,7 +5027,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-runtime"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=7a445034ac2b5b6aa173b8fbab7147df95db5bb1#7a445034ac2b5b6aa173b8fbab7147df95db5bb1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
 dependencies = [
  "async-trait",
  "blake2",
@@ -5176,7 +5096,7 @@ dependencies = [
 [[package]]
 name = "midnight-ledger-static"
 version = "10.0.0"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "proc-macro2",
  "quote 1.0.47",
@@ -5185,7 +5105,7 @@ dependencies = [
 [[package]]
 name = "midnight-ledger-v9"
 version = "1.0.2"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "anyhow",
  "derive-where",
@@ -5203,7 +5123,7 @@ dependencies = [
  "midnight-onchain-runtime 4.0.1",
  "midnight-serialize 1.2.1",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 2.2.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-transient-crypto 2.2.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "midnight-transient-crypto 3.1.0",
  "midnight-zswap 9.0.1",
  "rand 0.8.6",
@@ -5245,7 +5165,7 @@ dependencies = [
 [[package]]
 name = "midnight-onchain-runtime"
 version = "4.0.1"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "derive-where",
  "enum_index",
@@ -5289,7 +5209,7 @@ dependencies = [
 [[package]]
 name = "midnight-onchain-state"
 version = "4.0.1"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "derive-where",
  "fake",
@@ -5298,7 +5218,7 @@ dependencies = [
  "midnight-coin-structure 3.0.1",
  "midnight-serialize 1.2.1",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 2.2.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-transient-crypto 2.2.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "midnight-transient-crypto 3.1.0",
  "rand 0.8.6",
  "serde",
@@ -5330,7 +5250,7 @@ dependencies = [
 [[package]]
 name = "midnight-onchain-vm"
 version = "4.0.1"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "derive-where",
  "fake",
@@ -5371,7 +5291,7 @@ dependencies = [
 [[package]]
 name = "midnight-proofs"
 version = "0.8.2"
-source = "git+https://github.com/betsudo/midnight-zk?rev=bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a#bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a"
+source = "git+https://github.com/betsudo/midnight-zk?rev=33b39fa72b806bb398f499fcd9f761b526c9aae6#33b39fa72b806bb398f499fcd9f761b526c9aae6"
 dependencies = [
  "blake2b_simd",
  "ff 0.13.1",
@@ -5405,12 +5325,12 @@ dependencies = [
 [[package]]
 name = "midnight-serialize"
 version = "1.2.1"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "crypto",
  "konst 0.4.3",
  "lazy_static",
- "midnight-serialize-macros 1.0.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-serialize-macros 1.0.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "serde",
  "serde_bytes",
 ]
@@ -5429,7 +5349,7 @@ dependencies = [
 [[package]]
 name = "midnight-serialize-macros"
 version = "1.0.0"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "proc-macro2",
  "quote 1.0.47",
@@ -5458,7 +5378,7 @@ dependencies = [
 [[package]]
 name = "midnight-storage"
 version = "3.1.0"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "crypto",
  "derive-where",
@@ -5501,7 +5421,7 @@ dependencies = [
 [[package]]
 name = "midnight-storage-core"
 version = "1.2.3"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "archery",
  "crypto",
@@ -5513,7 +5433,7 @@ dependencies = [
  "lru 0.18.2",
  "midnight-base-crypto 1.1.1",
  "midnight-serialize 1.2.1",
- "midnight-storage-macros 1.0.1 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-storage-macros 1.0.1 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "parking_lot",
  "rand 0.8.6",
  "serde",
@@ -5524,7 +5444,7 @@ dependencies = [
 [[package]]
 name = "midnight-storage-core-legacy"
 version = "1.2.3"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "archery",
  "crypto",
@@ -5536,7 +5456,7 @@ dependencies = [
  "lru 0.18.2",
  "midnight-base-crypto 1.1.1",
  "midnight-serialize 1.2.1",
- "midnight-storage-macros 1.0.1 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-storage-macros 1.0.1 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "parking_lot",
  "rand 0.8.6",
  "serde",
@@ -5559,9 +5479,9 @@ dependencies = [
 [[package]]
 name = "midnight-storage-macros"
 version = "1.0.1"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
- "midnight-serialize-macros 1.0.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-serialize-macros 1.0.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "proc-macro2",
  "quote 1.0.47",
  "syn 2.0.119",
@@ -5606,7 +5526,7 @@ dependencies = [
 [[package]]
 name = "midnight-transient-crypto"
 version = "2.2.0"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -5620,7 +5540,7 @@ dependencies = [
  "lazy_static",
  "lru 0.18.2",
  "midnight-base-crypto 1.1.1",
- "midnight-base-crypto-derive 1.1.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-base-crypto-derive 1.1.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "midnight-circuits 6.3.0",
  "midnight-curves 0.2.1",
  "midnight-proofs 0.7.3",
@@ -5641,7 +5561,7 @@ dependencies = [
 [[package]]
 name = "midnight-transient-crypto"
 version = "3.1.0"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -5654,7 +5574,7 @@ dependencies = [
  "lazy_static",
  "lru 0.18.2",
  "midnight-base-crypto 1.1.1",
- "midnight-base-crypto-derive 1.1.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-base-crypto-derive 1.1.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "midnight-circuits 7.3.0",
  "midnight-curves 0.3.1",
  "midnight-proofs 0.8.2",
@@ -5675,7 +5595,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-families"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=7a445034ac2b5b6aa173b8fbab7147df95db5bb1#7a445034ac2b5b6aa173b8fbab7147df95db5bb1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
 dependencies = [
  "midnight-base-crypto 1.1.1",
  "midnight-compact-runtime",
@@ -5686,7 +5606,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-proof"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=7a445034ac2b5b6aa173b8fbab7147df95db5bb1#7a445034ac2b5b6aa173b8fbab7147df95db5bb1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
 dependencies = [
  "midnight-did-jubjub-schnorr",
  "midnight-transient-crypto 3.1.0",
@@ -5699,7 +5619,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-runtime"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=7a445034ac2b5b6aa173b8fbab7147df95db5bb1#7a445034ac2b5b6aa173b8fbab7147df95db5bb1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
 dependencies = [
  "midnight-base-crypto 1.1.1",
  "midnight-compact-runtime",
@@ -5733,7 +5653,7 @@ dependencies = [
 [[package]]
 name = "midnight-zk-stdlib"
 version = "2.4.0"
-source = "git+https://github.com/betsudo/midnight-zk?rev=bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a#bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a"
+source = "git+https://github.com/betsudo/midnight-zk?rev=33b39fa72b806bb398f499fcd9f761b526c9aae6#33b39fa72b806bb398f499fcd9f761b526c9aae6"
 dependencies = [
  "base64 0.13.1",
  "bincode",
@@ -5756,7 +5676,7 @@ dependencies = [
 [[package]]
 name = "midnight-zkir"
 version = "2.2.0"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "anyhow",
  "const-hex",
@@ -5769,7 +5689,7 @@ dependencies = [
  "midnight-proofs 0.7.3",
  "midnight-proofs 0.8.2",
  "midnight-serialize 1.2.1",
- "midnight-transient-crypto 2.2.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-transient-crypto 2.2.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "midnight-transient-crypto 3.1.0",
  "midnight-zk-stdlib 1.3.0",
  "midnight-zk-stdlib 2.4.0",
@@ -5786,7 +5706,7 @@ dependencies = [
 [[package]]
 name = "midnight-zkir"
 version = "3.2.1"
-source = "git+https://github.com/betsudo/midnight-zkir?rev=3377ad9e48741f60e0aa17010b6f23e34223d906#3377ad9e48741f60e0aa17010b6f23e34223d906"
+source = "git+https://github.com/betsudo/midnight-zkir?rev=13b5770a5182eb06520ded803065190e5ede3d47#13b5770a5182eb06520ded803065190e5ede3d47"
 dependencies = [
  "anyhow",
  "const-hex",
@@ -5840,7 +5760,7 @@ dependencies = [
 [[package]]
 name = "midnight-zswap"
 version = "9.0.1"
-source = "git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6#6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6"
+source = "git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738#054aaad9a514bc2716fbf19649d4831395608738"
 dependencies = [
  "anyhow",
  "derive-where",
@@ -5855,7 +5775,7 @@ dependencies = [
  "midnight-onchain-runtime 4.0.1",
  "midnight-serialize 1.2.1",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 2.2.0 (git+https://github.com/betsudo/midnight-ledger?rev=6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6)",
+ "midnight-transient-crypto 2.2.0 (git+https://github.com/betsudo/midnight-ledger?rev=054aaad9a514bc2716fbf19649d4831395608738)",
  "midnight-transient-crypto 3.1.0",
  "midnight-zkir 2.2.0",
  "rand 0.8.6",
@@ -6440,12 +6360,12 @@ dependencies = [
  "bip39",
  "ed25519-dalek",
  "hex",
- "k256 0.14.0",
+ "k256",
  "midnight-serialize 1.2.1",
  "midnight-transient-crypto 3.1.0",
  "oxid-wallet-application",
  "oxid-wallet-domain",
- "p256 0.14.0",
+ "p256",
  "sha2 0.10.9",
  "zeroize",
 ]
@@ -6516,7 +6436,7 @@ dependencies = [
  "oxid-identity-domain",
  "oxid-wallet-application",
  "oxid-wallet-domain",
- "p256 0.14.0",
+ "p256",
  "rand 0.8.6",
  "reqwest 0.13.5",
  "serde",
@@ -6624,7 +6544,7 @@ dependencies = [
  "oxid-protocol-domain",
  "oxid-wallet-application",
  "oxid-wallet-domain",
- "p256 0.14.0",
+ "p256",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -6730,7 +6650,7 @@ dependencies = [
  "oxid-protocol-domain",
  "oxid-wallet-application",
  "oxid-wallet-domain",
- "p256 0.14.0",
+ "p256",
  "serde",
  "serde_json",
  "url",
@@ -6759,7 +6679,7 @@ dependencies = [
  "bip32",
  "ed25519-dalek",
  "hex",
- "k256 0.14.0",
+ "k256",
  "midnight-serialize 1.2.1",
  "midnight-transient-crypto 3.1.0",
  "oxid-adapter-backup-portable",
@@ -6769,7 +6689,7 @@ dependencies = [
  "oxid-platform-ports",
  "oxid-wallet-application",
  "oxid-wallet-domain",
- "p256 0.14.0",
+ "p256",
  "sha2 0.10.9",
  "tempfile",
  "zeroize",
@@ -6862,7 +6782,7 @@ dependencies = [
  "oxid-platform-ports",
  "oxid-presentation-application",
  "oxid-presentation-domain",
- "p256 0.14.0",
+ "p256",
  "rand 0.8.6",
  "serde",
  "serde_arrays",
@@ -7127,26 +7047,14 @@ dependencies = [
 
 [[package]]
 name = "p256"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
-dependencies = [
- "ecdsa 0.16.9",
- "elliptic-curve 0.13.8",
- "primeorder 0.13.6",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "p256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
- "ecdsa 0.17.0",
- "elliptic-curve 0.14.1",
+ "ecdsa",
+ "elliptic-curve",
  "primefield",
- "primeorder 0.14.0",
+ "primeorder",
  "sha2 0.11.0",
 ]
 
@@ -7427,9 +7335,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -7444,22 +7352,12 @@ dependencies = [
 
 [[package]]
 name = "pkcs8"
-version = "0.10.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
-dependencies = [
- "der 0.7.10",
- "spki 0.7.3",
-]
-
-[[package]]
-name = "pkcs8"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
 dependencies = [
- "der 0.8.1",
- "spki 0.8.0",
+ "der",
+ "spki",
 ]
 
 [[package]]
@@ -7577,7 +7475,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4"
 dependencies = [
- "crypto-bigint 0.7.11",
+ "crypto-bigint",
  "crypto-common 0.2.2",
  "ff 0.14.0",
  "rand_core 0.10.1",
@@ -7587,20 +7485,11 @@ dependencies = [
 
 [[package]]
 name = "primeorder"
-version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
-dependencies = [
- "elliptic-curve 0.13.8",
-]
-
-[[package]]
-name = "primeorder"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
 dependencies = [
- "elliptic-curve 0.14.1",
+ "elliptic-curve",
  "once_cell",
  "primefield",
  "serdect",
@@ -8295,21 +8184,11 @@ dependencies = [
 
 [[package]]
 name = "rfc6979"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
-dependencies = [
- "hmac 0.12.1",
- "subtle",
-]
-
-[[package]]
-name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
 dependencies = [
- "crypto-bigint 0.7.11",
+ "crypto-bigint",
  "hmac 0.13.0",
 ]
 
@@ -8727,27 +8606,13 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "sec1"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
-dependencies = [
- "base16ct 0.2.0",
- "der 0.7.10",
- "generic-array",
- "pkcs8 0.10.2",
- "subtle",
- "zeroize",
-]
-
-[[package]]
-name = "sec1"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
 dependencies = [
- "base16ct 1.0.0",
+ "base16ct",
  "ctutils",
- "der 0.8.1",
+ "der",
  "hybrid-array",
  "serdect",
  "subtle",
@@ -8932,7 +8797,7 @@ version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
- "base16ct 1.0.0",
+ "base16ct",
  "serde",
 ]
 
@@ -9040,7 +8905,7 @@ dependencies = [
 [[package]]
 name = "sha3-circuit"
 version = "0.2.0"
-source = "git+https://github.com/betsudo/midnight-zk?rev=bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a#bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a"
+source = "git+https://github.com/betsudo/midnight-zk?rev=33b39fa72b806bb398f499fcd9f761b526c9aae6#33b39fa72b806bb398f499fcd9f761b526c9aae6"
 dependencies = [
  "blake2b_simd",
  "ff 0.13.1",
@@ -9090,10 +8955,6 @@ name = "signature"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
-dependencies = [
- "digest 0.10.7",
- "rand_core 0.6.4",
-]
 
 [[package]]
 name = "signature"
@@ -9399,22 +9260,12 @@ checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
 name = "spki"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d"
-dependencies = [
- "base64ct",
- "der 0.7.10",
-]
-
-[[package]]
-name = "spki"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d9efca8738c78ee9484207732f728b1ef517bbb1833d6fc0879ca898a522f6f"
 dependencies = [
  "base64ct",
- "der 0.8.1",
+ "der",
 ]
 
 [[package]]

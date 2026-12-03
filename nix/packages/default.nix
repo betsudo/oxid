@@ -89,6 +89,17 @@
                     --replace-fail "../../transient-crypto/static/$parameter" "../static/$parameter"
                 fi
               ''
+              # These ZK crates inherit the workspace license. The Git vendor
+              # recipe copies the crate directory and rewrites license-file
+              # to LICENSE, so carry the original workspace file into it.
+              + pkgs.lib.optionalString (builtins.elem name [
+                "midnight-circuits-7.3.0"
+                "midnight-zk-stdlib-2.4.0"
+              ]) ''
+                if [[ -v tree && ! -e "$out/LICENSE" ]]; then
+                  install -m 444 "$tree/../LICENSE" "$out/LICENSE"
+                fi
+              ''
             );
           # Compact's retained CI evidence mentions Nix store paths. Fetch the
           # reviewed Git tree directly so the evidence does not enter a fetchgit
@@ -115,11 +126,11 @@
           inputs.midnight-zkir-ledger9.packages.${pkgs.stdenv.hostPlatform.system}.public-params;
       };
       cargoOutputHashes = {
-        "midnight-base-crypto-1.1.1" = "sha256-7nPujsILZToXHIBcRemu8NLrxmrg2+QM4sKPsJwGgu0=";
-        "midnight-compact-runtime-0.2.0" = "sha256-hnbB6UD2EfcsBpAXDnVhdFcLkBtBWEbxulqd/O3Q4F0=";
-        "midnight-did-domain-0.5.0" = "sha256-384YSq2hhTAMkFRizGOfhWjfypLILqBdd9aS7sIU8qY=";
-        "midnight-proofs-0.8.2" = "sha256-lofqa58hDlJ0C3vIWFodsdwYYwYoPEDpS1PMGV9TULg=";
-        "midnight-zkir-3.2.1" = "sha256-GtULoNDWGXjgIf9Vh8C4OXKlRLwm37lDQ+f0DAay/9c=";
+        "midnight-base-crypto-1.1.1" = "sha256-vcEV7IsLsZtMH21ciGTwuUV94tc0lz6a3TBq2rifHnA=";
+        "midnight-compact-runtime-0.2.0" = "sha256-LYh/2+sspJ3dhtA4X8XywR4KXePmOhyGv0YJpXO9pHs=";
+        "midnight-did-domain-0.5.0" = "sha256-/JbzbQP5/w1hzMiIQYwRokCX6hIbjPl1c59Tyltg4k0=";
+        "midnight-proofs-0.8.2" = "sha256-zn4WN8z9q2Zxw4yOKm3ulI327CZV6UAJrhNNVIlHzWo=";
+        "midnight-zkir-3.2.1" = "sha256-gVoIbElLKV+CNpqLyvDoVr8er8b8b+86b2pOvqtpfHA=";
       };
       presentationCompactArtifacts = pkgs.callPackage ./presentation-compact-artifacts.nix {
         compactMidnight = midnightDidPackages.compact-midnight;
