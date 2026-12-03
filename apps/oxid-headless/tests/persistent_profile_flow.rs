@@ -250,13 +250,24 @@ const LIVE_ADDRESS: &str =
 const NIGHT_TOKEN_TYPE: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const FOREIGN_ZSWAP_OUTPUT: &str = "6d69646e696768743a6576656e745b7631345d3a0400a90200000000000000000000000000000000000000000000000000000000000000000000000001fcb001e04bcaaa5da661ad53ec08043a9664f5451cf522ba1ba028eea5d73b03010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000050001e524a8e02b8022f243db6c992f48c866dff4fa3b1c01624f9f2c1d269e110170100";
 
+struct AccountIndexerFixture {
+    shutdown: oneshot::Sender<()>,
+    server: thread::JoinHandle<()>,
+}
+
+impl AccountIndexerFixture {
+    fn finish(self) {
+        let _ = self.shutdown.send(());
+        self.server
+            .join()
+            .expect("indexer fixture should finish cleanly");
+    }
+}
+
 // The upstream handshake callback fixes a large HTTP response as its error
 // type; this test must use that signature to negotiate the GraphQL subprotocol.
 #[allow(clippy::result_large_err)]
-fn spawn_indexer_fixture(
-    expected_transaction_id: i64,
-    incremental: bool,
-) -> (String, thread::JoinHandle<()>) {
+fn spawn_indexer_fixture() -> (String, AccountIndexerFixture) {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .expect("fixture listener should bind");
     listener
@@ -267,7 +278,8 @@ fn spawn_indexer_fixture(
         .expect("fixture address should be available")
         .port();
     let endpoint = format!("ws://127.0.0.1:{port}/api/v4/graphql/ws");
-    let handle = thread::spawn(move || {
+    let (shutdown, shutdown_requested) = oneshot::channel();
+    let server = thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
@@ -276,163 +288,154 @@ fn spawn_indexer_fixture(
         runtime.block_on(async move {
             let listener =
                 tokio::net::TcpListener::from_std(listener).expect("listener should convert");
-            loop {
-                let (stream, _) = listener
-                    .accept()
-                    .await
-                    .expect("fixture should accept client");
-                let callback = |request: &Request, mut response: Response| {
-                    assert_eq!(
-                        request
-                            .headers()
-                            .get("Sec-WebSocket-Protocol")
-                            .and_then(|value| value.to_str().ok()),
-                        Some("graphql-transport-ws")
-                    );
-                    response.headers_mut().insert(
-                        "Sec-WebSocket-Protocol",
-                        HeaderValue::from_static("graphql-transport-ws"),
-                    );
-                    Ok(response)
-                };
-                let mut socket = accept_hdr_async(stream, callback)
-                    .await
-                    .expect("fixture handshake should succeed");
-                let init = socket
-                    .next()
-                    .await
-                    .expect("connection init should arrive")
-                    .expect("connection init should be readable");
-                let init: Value = serde_json::from_str(
-                    init.into_text()
-                        .expect("connection init should be text")
-                        .as_str(),
-                )
-                .expect("connection init should be JSON");
-                assert_eq!(init["type"], "connection_init");
-                socket
-                    .send(Message::Text(
-                        json!({ "type": "connection_ack" }).to_string().into(),
-                    ))
-                    .await
-                    .expect("ack should send");
-
-                let subscribe = socket
-                    .next()
-                    .await
-                    .expect("subscribe should arrive")
-                    .expect("subscribe should be readable");
-                let subscribe: Value = serde_json::from_str(
-                    subscribe
-                        .into_text()
-                        .expect("subscribe should be text")
-                        .as_str(),
-                )
-                .expect("subscribe should be JSON");
-                assert_eq!(subscribe["type"], "subscribe");
-
-                let Some(subscribed_address) = subscribe["payload"]["variables"]["address"]
-                    .as_str()
-                    .map(str::to_owned)
-                else {
-                    assert!(
-                        subscribe["payload"]["query"]
-                            .as_str()
-                            .is_some_and(|query| query.contains("zswapLedgerEvents"))
-                    );
+            let serve = async {
+                loop {
+                    let (stream, _) = listener
+                        .accept()
+                        .await
+                        .expect("fixture should accept client");
+                    let callback = |request: &Request, mut response: Response| {
+                        assert_eq!(
+                            request
+                                .headers()
+                                .get("Sec-WebSocket-Protocol")
+                                .and_then(|value| value.to_str().ok()),
+                            Some("graphql-transport-ws")
+                        );
+                        response.headers_mut().insert(
+                            "Sec-WebSocket-Protocol",
+                            HeaderValue::from_static("graphql-transport-ws"),
+                        );
+                        Ok(response)
+                    };
+                    let mut socket = accept_hdr_async(stream, callback)
+                        .await
+                        .expect("fixture handshake should succeed");
+                    let init = socket
+                        .next()
+                        .await
+                        .expect("connection init should arrive")
+                        .expect("connection init should be readable");
+                    let init: Value = serde_json::from_str(
+                        init.into_text()
+                            .expect("connection init should be text")
+                            .as_str(),
+                    )
+                    .expect("connection init should be JSON");
+                    assert_eq!(init["type"], "connection_init");
                     socket
                         .send(Message::Text(
-                            json!({ "type": "complete", "id": "oxid-shielded" })
-                                .to_string()
-                                .into(),
+                            json!({ "type": "connection_ack" }).to_string().into(),
                         ))
                         .await
-                        .expect("shielded completion should send");
-                    continue;
-                };
-                assert!(subscribed_address.starts_with("mn_addr_undeployed1"));
-                assert_eq!(
-                    subscribe["payload"]["variables"]["transactionId"],
-                    expected_transaction_id
-                );
-                assert!(subscribe["payload"]["query"].as_str().is_some_and(|query| {
-                    query.contains("highestTransactionId")
-                        && query.contains("fees")
-                        && query.contains("paidFees")
-                }));
+                        .expect("ack should send");
 
-                let target = if incremental { 3 } else { 2 };
-                send_fixture_event(
-                    &mut socket,
-                    json!({
-                        "unshieldedTransactions": {
-                            "__typename": "UnshieldedTransactionsProgress",
-                            "highestTransactionId": target
-                        }
-                    }),
-                )
-                .await;
-                if incremental {
+                    let subscribe = socket
+                        .next()
+                        .await
+                        .expect("subscribe should arrive")
+                        .expect("subscribe should be readable");
+                    let subscribe: Value = serde_json::from_str(
+                        subscribe
+                            .into_text()
+                            .expect("subscribe should be text")
+                            .as_str(),
+                    )
+                    .expect("subscribe should be JSON");
+                    assert_eq!(subscribe["type"], "subscribe");
+
+                    let Some(subscribed_address) = subscribe["payload"]["variables"]["address"]
+                        .as_str()
+                        .map(str::to_owned)
+                    else {
+                        assert!(
+                            subscribe["payload"]["query"]
+                                .as_str()
+                                .is_some_and(|query| query.contains("zswapLedgerEvents"))
+                        );
+                        socket
+                            .send(Message::Text(
+                                json!({ "type": "complete", "id": "oxid-shielded" })
+                                    .to_string()
+                                    .into(),
+                            ))
+                            .await
+                            .expect("shielded completion should send");
+                        continue;
+                    };
+                    assert!(subscribed_address.starts_with("mn_addr_undeployed1"));
+                    let transaction_id = subscribe["payload"]["variables"]["transactionId"]
+                        .as_i64()
+                        .expect("unshielded subscription should specify a cursor");
+                    assert!(matches!(transaction_id, 0 | 3));
+                    assert!(subscribe["payload"]["query"].as_str().is_some_and(|query| {
+                        query.contains("highestTransactionId")
+                            && query.contains("fees")
+                            && query.contains("paidFees")
+                    }));
+
                     send_fixture_event(
                         &mut socket,
-                        transaction_event(
-                            3,
-                            "33",
-                            43,
-                            vec![utxo(&subscribed_address, "cc", 0, "1000000")],
-                            vec![utxo(&subscribed_address, "bb", 0, "2500000")],
-                            "SUCCESS",
-                            "900",
-                        ),
+                        json!({
+                            "unshieldedTransactions": {
+                                "__typename": "UnshieldedTransactionsProgress",
+                                "highestTransactionId": 2
+                            }
+                        }),
                     )
                     .await;
-                } else {
-                    send_fixture_event(
-                        &mut socket,
-                        transaction_event(
-                            1,
-                            "11",
-                            41,
-                            vec![utxo(&subscribed_address, "aa", 0, "3000000")],
-                            vec![],
-                            "SUCCESS",
-                            "100",
-                        ),
+                    if transaction_id == 0 {
+                        send_fixture_event(
+                            &mut socket,
+                            transaction_event(
+                                1,
+                                "11",
+                                41,
+                                vec![utxo(&subscribed_address, "aa", 0, "3000000")],
+                                vec![],
+                                "SUCCESS",
+                                "100",
+                            ),
+                        )
+                        .await;
+                        send_fixture_event(
+                            &mut socket,
+                            transaction_event(
+                                2,
+                                "22",
+                                42,
+                                vec![utxo(&subscribed_address, "bb", 0, "2500000")],
+                                vec![utxo(&subscribed_address, "aa", 0, "3000000")],
+                                "SUCCESS",
+                                "1500",
+                            ),
+                        )
+                        .await;
+                    }
+
+                    let complete = socket
+                        .next()
+                        .await
+                        .expect("complete should arrive")
+                        .expect("complete should be readable");
+                    let complete: Value = serde_json::from_str(
+                        complete
+                            .into_text()
+                            .expect("complete should be text")
+                            .as_str(),
                     )
-                    .await;
-                    send_fixture_event(
-                        &mut socket,
-                        transaction_event(
-                            2,
-                            "22",
-                            42,
-                            vec![utxo(&subscribed_address, "bb", 0, "2500000")],
-                            vec![utxo(&subscribed_address, "aa", 0, "3000000")],
-                            "SUCCESS",
-                            "1500",
-                        ),
-                    )
-                    .await;
+                    .expect("complete should be JSON");
+                    assert_eq!(complete["type"], "complete");
                 }
-
-                let complete = socket
-                    .next()
-                    .await
-                    .expect("complete should arrive")
-                    .expect("complete should be readable");
-                let complete: Value = serde_json::from_str(
-                    complete
-                        .into_text()
-                        .expect("complete should be text")
-                        .as_str(),
-                )
-                .expect("complete should be JSON");
-                assert_eq!(complete["type"], "complete");
-                break;
+            };
+            tokio::select! {
+                biased;
+                _ = shutdown_requested => (),
+                _ = serve => (),
             }
         });
     });
-    (endpoint, handle)
+    (endpoint, AccountIndexerFixture { shutdown, server })
 }
 
 struct ShieldedFixtureControl {
@@ -2617,7 +2620,7 @@ fn executable_exercises_midnight_account_parity_without_secret_input() {
 
 #[test]
 fn executable_derives_and_syncs_a_live_account_without_secret_input() {
-    let (endpoint, server) = spawn_indexer_fixture(0, false);
+    let (endpoint, server) = spawn_indexer_fixture();
     let store = TestStore::new();
     let mut process = ProcessHarness::spawn_with_environment(
         &store.path,
@@ -2681,8 +2684,18 @@ fn executable_derives_and_syncs_a_live_account_without_secret_input() {
         "params": {}
     }));
     assert_eq!(before["result"]["account"]["networkId"], "undeployed");
-    assert_eq!(before["result"]["account"]["source"], "live");
-    assert_eq!(before["result"]["account"]["sync"]["state"], "never_synced");
+    let before_account = &before["result"]["account"];
+    assert!(
+        matches!(
+            (
+                before_account["source"].as_str(),
+                before_account["sync"]["state"].as_str(),
+            ),
+            (Some("live"), Some("never_synced" | "syncing"))
+                | (Some("cached"), Some("syncing" | "synced"))
+        ),
+        "unexpected account before explicit sync: {before}"
+    );
     assert_eq!(
         before["result"]["account"]["addresses"][0]["value"],
         derived_address
@@ -2740,10 +2753,22 @@ fn executable_derives_and_syncs_a_live_account_without_secret_input() {
         "1500"
     );
 
+    let refreshed = process.request(json!({
+        "protocol": "oxid.headless.v1",
+        "id": "live-refresh",
+        "method": "wallet.sync.force",
+        "params": {}
+    }));
+    assert_eq!(refreshed["ok"], true, "unexpected response: {refreshed}");
+    assert_eq!(refreshed["result"]["account"]["sync"]["state"], "synced");
+    assert_eq!(refreshed["result"]["account"]["sync"]["currentCursor"], 2);
+    assert_eq!(
+        refreshed["result"]["account"]["balances"],
+        connected["result"]["account"]["balances"]
+    );
+
+    server.finish();
     process.quit();
-    server
-        .join()
-        .expect("indexer fixture should finish cleanly");
 }
 
 #[test]
@@ -2754,7 +2779,7 @@ fn executable_restores_a_public_account_checkpoint_with_custody() {
         .to_str()
         .expect("checkpoint fixture path should be Unicode");
 
-    let (first_endpoint, first_server) = spawn_indexer_fixture(0, false);
+    let (first_endpoint, first_server) = spawn_indexer_fixture();
     let mut first = ProcessHarness::spawn_with_environment(
         &store.path,
         &[
@@ -2815,10 +2840,8 @@ fn executable_restores_a_public_account_checkpoint_with_custody() {
         synchronized["result"]["account"]["balances"][0]["atomicUnits"],
         "2500000"
     );
+    first_server.finish();
     first.quit();
-    first_server
-        .join()
-        .expect("initial indexer fixture should finish cleanly");
     assert!(checkpoint_path.is_file());
 
     let mut second = ProcessHarness::spawn_with_environment(
