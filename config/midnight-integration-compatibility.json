@@ -29,7 +29,7 @@
     },
     "compact": {
       "repository": "https://github.com/betsudo/compact",
-      "revision": "d6513a24debac14d43a8199460d9dc2c6d9af2b1",
+      "revision": "5a557a47f95de61ec6a28be3e999c3fe99968f45",
       "runtimeVersion": "0.2.0",
       "runtimeAbi": 54
     },
@@ -46,9 +46,9 @@
     },
     "nativeIdentity": {
       "repository": "https://github.com/betsudo/midnight-identity",
-      "revision": "a18fc76406db35bf38fb0618b2102ef97e31dc7c",
+      "revision": "7a445034ac2b5b6aa173b8fbab7147df95db5bb1",
       "packageVersion": "0.5.0",
-      "upstreamPullRequest": 120,
+      "upstreamPullRequest": 124,
       "mergeRequiredBeforeRelease": false
     }
   },

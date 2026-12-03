@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use oxid_identity_application::MidnightNetwork;
 use sha2::{Digest as _, Sha256};
 
 use super::*;
@@ -209,6 +210,51 @@ fn ledger9_source_requires_pinned_local_or_authenticated_tailnet_routes() {
         )
         .err(),
         Some(PortalDeploymentManifestError::InvalidOrigin)
+    );
+}
+
+#[test]
+fn rc6_portal_source_authenticates_the_exact_preprod_routes() {
+    let origin = "https://wallet-demo.example.ts.net:12015";
+    let resolver = format!("{origin}/issuer-resolver");
+    let metadata = format!("{origin}/.well-known/openid-credential-issuer");
+    let tree = "ebc4c13036a06a7200183b2bee64234f7f847f31";
+    let manifest = String::from_utf8(manifest_bytes(origin))
+        .expect("canonical manifest")
+        .replace("did:midnight:undeployed:", "did:midnight:preprod:")
+        .replace(
+            PORTAL_INTEGRATION_COMMIT,
+            "4ea7fb0d03f5e46e4251876f480ee65aadcc4401",
+        )
+        .replace(PORTAL_INTEGRATION_TREE, tree)
+        .replace(
+            PORTAL_PROVENANCE_SHA256,
+            "414d113c24f5442954286d2156b91a0dfd52a86e7607f7b3052d62c4878e96b5",
+        )
+        .replace(
+            &format!(r#""issuerResolverOrigin":"{origin}""#),
+            &format!(r#""issuerResolverOrigin":"{resolver}""#),
+        );
+    let authenticate = |manifest: &str, resolver: &str| {
+        let bytes = manifest.as_bytes();
+        PortalDeploymentManifest::from_public_bytes(
+            bytes,
+            &sha256(bytes),
+            MidnightNetwork::Preprod,
+            &metadata,
+            resolver,
+        )
+    };
+
+    let admitted = authenticate(&manifest, &resolver).expect("exact rc6 PreProd deployment");
+    assert!(admitted.uses_ledger9_jubjub_jwk());
+    assert_eq!(
+        authenticate(&manifest, "https://other.example/issuer-resolver").err(),
+        Some(PortalDeploymentManifestError::InvalidOrigin)
+    );
+    assert_eq!(
+        authenticate(&manifest.replace(tree, PORTAL_INTEGRATION_TREE), &resolver).err(),
+        Some(PortalDeploymentManifestError::SourceLockMismatch)
     );
 }
 
