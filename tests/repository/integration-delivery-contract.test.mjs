@@ -360,7 +360,7 @@ test("guidance, required contexts, and review configuration agree", async () => 
   for (const line of scanJob.split("\n").filter((candidate) => /^\s+uses:/.test(candidate))) {
     assert.match(line, /@[0-9a-f]{40}\b/, line);
   }
-  assert.match(scanJob, /midnightntwrk\/upload-sarif-github-action@362d0346b194663004cb371e8e8523bd1c910917/);
+  assert.match(scanJob, /midnightntwrk\/upload-sarif-github-action@4e7a363e1fcd1be102b28485ad17bcb507deada6/);
   assert.match(scanJob, /Run scanners and upload SARIF/);
   assert.equal((scanJob.match(/if: always\(\)/g) || []).length, 2);
   assert.equal((scanJob.match(/continue-on-error: true/g) || []).length, 1);
