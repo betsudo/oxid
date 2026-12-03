@@ -88,11 +88,30 @@ pub struct ProofBenchmarkReport {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofBenchmarkFixture {
+    CircuitBundle,
+    PortableSrs,
+    MappedSrs,
+}
+
+impl ProofBenchmarkFixture {
+    #[must_use]
+    pub const fn staging_hint(self) -> &'static str {
+        match self {
+            Self::CircuitBundle => "Stage the circuit and key bundle",
+            Self::PortableSrs => "Stage the portable verification SRS",
+            Self::MappedSrs => "Stage the read-only mapped proving SRS",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProofBenchmarkError {
     InvalidCircuitSize,
     Busy,
     Unavailable,
     ResourceUnavailable,
+    StagedFixtureUnavailable(ProofBenchmarkFixture),
     ProvingFailed,
     WorkerFailed,
 }
@@ -104,6 +123,7 @@ impl fmt::Display for ProofBenchmarkError {
             Self::Busy => "another proof benchmark is still running",
             Self::Unavailable => "the development proof benchmark is unavailable",
             Self::ResourceUnavailable => "required proving resources are unavailable",
+            Self::StagedFixtureUnavailable(fixture) => fixture.staging_hint(),
             Self::ProvingFailed => "the proof benchmark failed",
             Self::WorkerFailed => "the proof benchmark worker stopped unexpectedly",
         })
@@ -117,6 +137,21 @@ impl Error for ProofBenchmarkError {}
 /// Implementations must reject invalid `k` values before allocation and retain
 /// their process-wide admission slot until the worker has actually stopped.
 pub trait RunProofBenchmarkUseCase: Send + Sync {
+    /// Highest domain supported by the current benchmark configuration.
+    fn max_k(&self) -> u8 {
+        PROOF_BENCHMARK_MAX_K
+    }
+
+    /// A cheap prerequisite check. Execution is responsible for rechecking
+    /// availability and authenticating any proving material.
+    fn check_readiness(&self, k: u8) -> Result<(), ProofBenchmarkError> {
+        if (PROOF_BENCHMARK_MIN_K..=self.max_k()).contains(&k) {
+            Ok(())
+        } else {
+            Err(ProofBenchmarkError::InvalidCircuitSize)
+        }
+    }
+
     fn snapshot(&self) -> ProofBenchmarkSnapshot;
 
     fn execute(&self, command: RunProofBenchmarkCommand) -> ProofBenchmarkFuture<'_>;
