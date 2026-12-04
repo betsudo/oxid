@@ -36,6 +36,26 @@ use zeroize::Zeroizing;
 
 use super::*;
 
+#[test]
+fn funding_failures_preserve_actionable_safe_categories() {
+    assert_eq!(
+        map_transaction_failure(WalletTransactionPortError::InsufficientFunds),
+        DidDeploymentFailure::InsufficientNight
+    );
+    assert_eq!(
+        map_transaction_failure(WalletTransactionPortError::InvalidChainState),
+        DidDeploymentFailure::ChainStateUnavailable
+    );
+    assert_eq!(
+        map_transaction_failure(WalletTransactionPortError::UnsupportedNetwork),
+        DidDeploymentFailure::UnsupportedNetwork
+    );
+    assert_eq!(
+        map_transaction_failure(WalletTransactionPortError::InvalidData),
+        DidDeploymentFailure::InvalidFundingPlan
+    );
+}
+
 struct FixedClock;
 
 impl ClockPort for FixedClock {
@@ -117,6 +137,9 @@ impl DidDeploymentContextSource for ReadyContextSource {
             Ok(MidnightDidCallContext {
                 contract_state: vec![1],
                 contract_address: [2; 32],
+                observation_transaction_hash: [7; 32],
+                observation_block_hash: [8; 32],
+                observation_block_height: 1,
                 zswap_chain_state: Some(vec![3]),
                 ledger_parameters: Some(vec![4]),
                 network_id: "undeployed".to_owned(),
@@ -150,6 +173,29 @@ impl DidDeploymentEffectComposer for AllEffectsComposer {
             })
         })
     }
+
+    fn observe<'a>(
+        &'a self,
+        operation: &'a DidDeploymentOperation,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<DidDeploymentObservation, NativeDidDeploymentError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let receipt = operation.receipts().last().expect("finalized receipt");
+            DidDeploymentObservation::restore(
+                operation.effect(),
+                "7".repeat(64),
+                receipt.block_hash_hex().to_owned(),
+                receipt.block_height(),
+                None,
+            )
+            .map_err(NativeDidDeploymentError::from)
+        })
+    }
 }
 
 impl DidDeploymentEffectComposer for IndexerPendingAfterDeploy {
@@ -175,12 +221,38 @@ impl DidDeploymentEffectComposer for IndexerPendingAfterDeploy {
             })
         })
     }
+
+    fn observe<'a>(
+        &'a self,
+        _: &'a DidDeploymentOperation,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<DidDeploymentObservation, NativeDidDeploymentError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async { Err(NativeDidDeploymentError::IndexerPending) })
+    }
 }
 
 #[derive(Default)]
 struct MemoryOperations(Mutex<Vec<DidDeploymentOperation>>);
 
+struct MemoryWorkerPermit;
+
+impl oxid_identity_application::DidDeploymentWorkerPermit for MemoryWorkerPermit {}
+
 impl DidDeploymentOperationRepository for MemoryOperations {
+    fn try_acquire_worker(
+        &self,
+    ) -> Result<
+        Box<dyn oxid_identity_application::DidDeploymentWorkerPermit>,
+        DidDeploymentOperationError,
+    > {
+        Ok(Box::new(MemoryWorkerPermit))
+    }
+
     fn upsert(&self, operation: DidDeploymentOperation) -> Result<(), DidDeploymentOperationError> {
         let mut operations = self
             .0
@@ -190,8 +262,14 @@ impl DidDeploymentOperationRepository for MemoryOperations {
             .iter_mut()
             .find(|candidate| candidate.operation_id() == operation.operation_id())
         {
+            if operation.revision() != current.revision().saturating_add(1) {
+                return Err(DidDeploymentOperationError::Conflict);
+            }
             *current = operation;
         } else {
+            if operation.revision() != 0 {
+                return Err(DidDeploymentOperationError::Conflict);
+            }
             operations.push(operation);
         }
         Ok(())
@@ -267,12 +345,16 @@ struct IncludedSubmission {
 
 struct UnknownThenIncludedSubmission {
     submissions: AtomicUsize,
+    reconciliations: AtomicUsize,
 }
 
 impl IncludedSubmission {
-    fn status(state: MidnightContractCallSubmissionState) -> MidnightContractCallSubmissionStatus {
+    fn status(
+        draft_id: &str,
+        state: MidnightContractCallSubmissionState,
+    ) -> MidnightContractCallSubmissionStatus {
         MidnightContractCallSubmissionStatus {
-            draft_id: "did-deployment".to_owned(),
+            draft_id: draft_id.to_owned(),
             state,
             transaction_hash: (state == MidnightContractCallSubmissionState::Included)
                 .then_some([1; 32]),
@@ -302,17 +384,23 @@ impl MidnightContractCallSubmissionPort for IncludedSubmission {
     fn contract_call_submission_status(
         &self,
         _: &str,
-        _: &str,
+        draft_id: &str,
     ) -> Result<MidnightContractCallSubmissionStatus, WalletTransactionPortError> {
-        Ok(Self::status(MidnightContractCallSubmissionState::Included))
+        Ok(Self::status(
+            draft_id,
+            MidnightContractCallSubmissionState::Included,
+        ))
     }
 
     fn cancel_contract_call_submission(
         &self,
         _: &str,
-        _: &str,
+        draft_id: &str,
     ) -> Result<MidnightContractCallSubmissionStatus, WalletTransactionPortError> {
-        Ok(Self::status(MidnightContractCallSubmissionState::Included))
+        Ok(Self::status(
+            draft_id,
+            MidnightContractCallSubmissionState::Included,
+        ))
     }
 
     fn contract_call_submission_history(
@@ -320,6 +408,7 @@ impl MidnightContractCallSubmissionPort for IncludedSubmission {
         _: &str,
     ) -> Result<Vec<MidnightContractCallSubmissionStatus>, WalletTransactionPortError> {
         Ok(vec![Self::status(
+            "did-deployment",
             MidnightContractCallSubmissionState::Included,
         )])
     }
@@ -327,9 +416,12 @@ impl MidnightContractCallSubmissionPort for IncludedSubmission {
     fn reconcile_contract_call_submission(
         &self,
         _: &str,
-        _: &str,
+        draft_id: &str,
     ) -> Result<MidnightContractCallSubmissionStatus, WalletTransactionPortError> {
-        Ok(Self::status(MidnightContractCallSubmissionState::Included))
+        Ok(Self::status(
+            draft_id,
+            MidnightContractCallSubmissionState::Included,
+        ))
     }
 }
 
@@ -354,9 +446,10 @@ impl MidnightContractCallSubmissionPort for UnknownThenIncludedSubmission {
     fn contract_call_submission_status(
         &self,
         _: &str,
-        _: &str,
+        draft_id: &str,
     ) -> Result<MidnightContractCallSubmissionStatus, WalletTransactionPortError> {
         Ok(IncludedSubmission::status(
+            draft_id,
             MidnightContractCallSubmissionState::Included,
         ))
     }
@@ -374,6 +467,7 @@ impl MidnightContractCallSubmissionPort for UnknownThenIncludedSubmission {
         _: &str,
     ) -> Result<Vec<MidnightContractCallSubmissionStatus>, WalletTransactionPortError> {
         Ok(vec![IncludedSubmission::status(
+            "did-deployment",
             MidnightContractCallSubmissionState::Included,
         )])
     }
@@ -381,10 +475,16 @@ impl MidnightContractCallSubmissionPort for UnknownThenIncludedSubmission {
     fn reconcile_contract_call_submission(
         &self,
         _: &str,
-        _: &str,
+        draft_id: &str,
     ) -> Result<MidnightContractCallSubmissionStatus, WalletTransactionPortError> {
+        let attempt = self.reconciliations.fetch_add(1, Ordering::SeqCst);
         Ok(IncludedSubmission::status(
-            MidnightContractCallSubmissionState::Included,
+            draft_id,
+            if attempt < 1 {
+                MidnightContractCallSubmissionState::OutcomeUnknown
+            } else {
+                MidnightContractCallSubmissionState::Included
+            },
         ))
     }
 }
@@ -396,6 +496,25 @@ struct LiveResolver {
 impl DidResolutionPort for LiveResolver {
     fn resolve<'a>(&'a self, did: &'a MidnightDid) -> DidResolutionPortFuture<'a> {
         let resolution = live_resolution(did.clone(), self.complete);
+        Box::pin(async move { resolution })
+    }
+}
+
+struct MismatchedSubjectResolver;
+
+struct UnavailableResolver;
+
+impl DidResolutionPort for UnavailableResolver {
+    fn resolve<'a>(&'a self, _: &'a MidnightDid) -> DidResolutionPortFuture<'a> {
+        Box::pin(async { Err(DidResolutionPortError::Unavailable) })
+    }
+}
+
+impl DidResolutionPort for MismatchedSubjectResolver {
+    fn resolve<'a>(&'a self, _: &'a MidnightDid) -> DidResolutionPortFuture<'a> {
+        let other = MidnightDid::parse(format!("did:midnight:undeployed:{}", "f".repeat(64)))
+            .expect("different DID");
+        let resolution = live_resolution(other, true);
         Box::pin(async move { resolution })
     }
 }
@@ -511,6 +630,7 @@ fn native_effect_composer_authenticates_and_composes_the_first_maintenance_updat
         DidDeploymentOperationId::parse("deployment-native-effects").expect("operation id"),
         command().profile_id,
         MidnightNetwork::Undeployed,
+        0,
         UnixTimestampMillis::new(10_000),
     )
     .expect("operation");
@@ -549,7 +669,14 @@ fn native_effect_composer_authenticates_and_composes_the_first_maintenance_updat
             42,
             UnixTimestampMillis::new(10_000),
         )
-        .expect("included deploy");
+        .expect("included deploy")
+        .observed(
+            "3".repeat(64),
+            "2".repeat(64),
+            42,
+            UnixTimestampMillis::new(10_000),
+        )
+        .expect("observed deploy");
     assert_eq!(
         operation.effect(),
         DidDeploymentEffect::InstallVerificationMethodVerifier
@@ -572,13 +699,34 @@ fn deployment_reaches_ready_and_repeated_requests_do_not_resubmit() {
         operations,
     );
 
-    let first = futures::executor::block_on(service.execute(command())).expect("first deployment");
+    let first = settle_until_resolution(&service, command());
     let second =
         futures::executor::block_on(service.execute(command())).expect("idempotent deployment");
 
     assert_eq!(first.state(), DidDeploymentState::Ready);
+    assert_eq!(first.receipts().len(), 8);
+    assert_eq!(first.observations().len(), 8);
     assert_eq!(second.operation_id(), first.operation_id());
     assert_eq!(submissions.submissions.load(Ordering::SeqCst), 8);
+}
+
+fn settle_until_resolution(
+    service: &NativeDidDeploymentService,
+    command: DeployDidCommand,
+) -> DidDeploymentOperation {
+    for _ in 0..9 {
+        let operation = futures::executor::block_on(service.execute(command.clone()))
+            .expect("drive the next durable DID phase");
+        if matches!(
+            operation.state(),
+            DidDeploymentState::Ready
+                | DidDeploymentState::Resolving
+                | DidDeploymentState::RetryableFailure
+        ) {
+            return operation;
+        }
+    }
+    panic!("DID did not settle within the ordered publication steps")
 }
 
 #[test]
@@ -599,30 +747,74 @@ fn indexed_receipt_barrier_prevents_the_next_transaction_from_being_composed() {
 
     let operation =
         futures::executor::block_on(service.execute(command())).expect("durable deployment");
+    let still_waiting = futures::executor::block_on(service.execute(command()))
+        .expect("lagging indexer leaves the receipt untouched");
+    assert_eq!(still_waiting, operation);
 
-    assert_eq!(
-        operation.effect(),
-        DidDeploymentEffect::InstallVerificationMethodVerifier
-    );
-    assert_eq!(operation.state(), DidDeploymentState::Composing);
+    assert_eq!(operation.effect(), DidDeploymentEffect::DeployContract);
+    assert_eq!(operation.state(), DidDeploymentState::AwaitingVisibility);
     assert_eq!(submissions.submissions.load(Ordering::SeqCst), 1);
     assert_eq!(operation.receipts().len(), 1);
+    assert_eq!(operation.observations().len(), 0);
 }
 
 #[test]
-fn incomplete_live_resolution_pauses_without_exposing_the_did_as_ready() {
+fn incomplete_live_resolution_waits_without_resubmitting_or_exposing_ready() {
     let submissions = Arc::new(IncludedSubmission {
         submissions: AtomicUsize::new(0),
     });
     let operations = Arc::new(MemoryOperations::default());
     let service = service(
         Arc::new(LiveResolver { complete: false }),
-        submissions,
+        Arc::clone(&submissions),
         operations,
     );
 
-    let operation =
-        futures::executor::block_on(service.execute(command())).expect("durable failure snapshot");
+    let operation = settle_until_resolution(&service, command());
+
+    assert_eq!(operation.state(), DidDeploymentState::Resolving);
+    assert_eq!(operation.failure(), None);
+    assert_eq!(operation.resume_from(), None);
+    assert_eq!(operation.receipts().len(), 8);
+    assert_eq!(submissions.submissions.load(Ordering::SeqCst), 8);
+}
+
+#[test]
+fn unavailable_resolution_keeps_recovered_deployment_resolving_without_resubmission() {
+    let submissions = Arc::new(IncludedSubmission {
+        submissions: AtomicUsize::new(0),
+    });
+    let operations = Arc::new(MemoryOperations::default());
+    let service = service(
+        Arc::new(UnavailableResolver),
+        Arc::clone(&submissions),
+        operations,
+    );
+
+    let first = settle_until_resolution(&service, command());
+    let second = futures::executor::block_on(service.execute(command()))
+        .expect("retry keeps the same unresolved deployment");
+
+    assert_eq!(first.state(), DidDeploymentState::Resolving);
+    assert_eq!(second.state(), DidDeploymentState::Resolving);
+    assert_eq!(second.operation_id(), first.operation_id());
+    assert_eq!(second.receipts().len(), 8);
+    assert_eq!(submissions.submissions.load(Ordering::SeqCst), 8);
+}
+
+#[test]
+fn different_live_subject_still_pauses_as_a_resolution_mismatch() {
+    let submissions = Arc::new(IncludedSubmission {
+        submissions: AtomicUsize::new(0),
+    });
+    let operations = Arc::new(MemoryOperations::default());
+    let service = service(
+        Arc::new(MismatchedSubjectResolver),
+        Arc::clone(&submissions),
+        operations,
+    );
+
+    let operation = settle_until_resolution(&service, command());
 
     assert_eq!(operation.state(), DidDeploymentState::RetryableFailure);
     assert_eq!(
@@ -630,12 +822,14 @@ fn incomplete_live_resolution_pauses_without_exposing_the_did_as_ready() {
         Some(DidDeploymentFailure::ResolutionMismatch)
     );
     assert_eq!(operation.resume_from(), Some(DidDeploymentState::Resolving));
+    assert_eq!(submissions.submissions.load(Ordering::SeqCst), 8);
 }
 
 #[test]
 fn outcome_unknown_reconciles_without_a_second_submission() {
     let submissions = Arc::new(UnknownThenIncludedSubmission {
         submissions: AtomicUsize::new(0),
+        reconciliations: AtomicUsize::new(0),
     });
     let operations = Arc::new(MemoryOperations::default());
     let service = NativeDidDeploymentService::with_effects(
@@ -650,11 +844,92 @@ fn outcome_unknown_reconciles_without_a_second_submission() {
 
     let unknown =
         futures::executor::block_on(service.execute(command())).expect("unknown is durable");
-    let reconciled =
-        futures::executor::block_on(service.execute(command())).expect("reconciled deployment");
+    let still_unknown =
+        futures::executor::block_on(service.execute(command())).expect("unknown remains durable");
+    let reconciled = settle_until_resolution(&service, command());
 
     assert_eq!(unknown.state(), DidDeploymentState::OutcomeUnknown);
+    assert_eq!(still_unknown.state(), DidDeploymentState::OutcomeUnknown);
     assert_eq!(reconciled.state(), DidDeploymentState::Ready);
     assert_eq!(reconciled.operation_id(), unknown.operation_id());
     assert_eq!(submissions.submissions.load(Ordering::SeqCst), 8);
 }
+
+#[test]
+fn restored_submitting_operation_reconciles_before_continuing() {
+    let submissions = Arc::new(IncludedSubmission {
+        submissions: AtomicUsize::new(0),
+    });
+    let operations = Arc::new(MemoryOperations::default());
+    let deploy = command();
+    let operation = DidDeploymentOperation::new(
+        DidDeploymentOperationId::parse("deployment-restored-submitting").expect("operation id"),
+        deploy.profile_id.clone(),
+        deploy.network,
+        0,
+        UnixTimestampMillis::new(10_000),
+    )
+    .expect("operation");
+    let did =
+        MidnightDid::parse(format!("did:midnight:undeployed:{}", "a".repeat(64))).expect("DID");
+    let submission_id = effect_submission_id(&operation);
+    let operation = operation
+        .composed(did, submission_id, UnixTimestampMillis::new(10_000))
+        .expect("composed")
+        .transition(
+            DidDeploymentState::Proving,
+            UnixTimestampMillis::new(10_000),
+        )
+        .expect("proving")
+        .transition(
+            DidDeploymentState::Submitting,
+            UnixTimestampMillis::new(10_000),
+        )
+        .expect("submitting");
+    // Simulate a journal restored from a prior process, whose existing
+    // revision is the current durable generation rather than a new write.
+    operations.0.lock().expect("operations").push(operation);
+    let service = NativeDidDeploymentService::with_effects(
+        Arc::new(AllEffectsComposer),
+        Arc::new(PassthroughFunding),
+        Arc::clone(&submissions) as Arc<dyn MidnightContractCallSubmissionPort>,
+        Arc::new(LiveResolver { complete: true }),
+        operations,
+        Arc::new(FixedClock),
+        Arc::new(FixedRandom),
+    );
+
+    let recovered = settle_until_resolution(&service, deploy);
+
+    assert_eq!(recovered.state(), DidDeploymentState::Ready);
+    assert_eq!(submissions.submissions.load(Ordering::SeqCst), 7);
+}
+
+#[test]
+fn operation_model_failures_are_not_misreported_as_storage_outages() {
+    for error in [
+        DidDeploymentOperationError::Integrity,
+        DidDeploymentOperationError::InvalidData,
+        DidDeploymentOperationError::InvalidTransition,
+    ] {
+        assert!(matches!(
+            NativeDidDeploymentError::from(error),
+            NativeDidDeploymentError::Integrity
+        ));
+    }
+    for error in [
+        DidDeploymentOperationError::Unavailable,
+        DidDeploymentOperationError::NotFound,
+        DidDeploymentOperationError::Conflict,
+        DidDeploymentOperationError::CapacityExceeded,
+    ] {
+        assert!(matches!(
+            NativeDidDeploymentError::from(error),
+            NativeDidDeploymentError::Operation
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[path = "tests/restart.rs"]
+mod restart;

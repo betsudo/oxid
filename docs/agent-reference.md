@@ -505,6 +505,51 @@ methods are `wallet.transaction.submission_history` and
 `wallet.transaction.reconcile_submission`; Dioxus shows the latest restored
 public attempt even when process-local custody is unavailable.
 
+Trusted native hosts may opt into `MidnightPreBroadcast` through
+`protected_standalone_midnight_wallet_with_submission_options`. Live wallet
+transfers, contract completion, and DUST registration share this boundary.
+It receives the exact tagged Ledger 9 payload and the canonical ledger hash
+and identifiers after proving, sealing, and final fee reconciliation.
+The same acknowledgement includes the extrinsic hash and finalized chain
+anchor. Contract callbacks receive the caller's profile and draft identifiers.
+
+The host acknowledges only after its own protected persistence succeeds.
+Denial exits before Oxid writes a broadcast entry or calls the node
+submission RPC. An acknowledgement is evidence of preparation, since
+cancellation, failure writing Oxid's journal, or termination can interrupt
+the path before broadcast. The caller correlates and reconciles the exact
+attempt before replacement. Oxid keeps its existing public journal schema and
+post-broadcast recovery behavior. Existing compositions use no hook by default.
+
+The same native host can look up `MidnightWalletAdapter::dust_registration_inputs`
+using the same profile and the draft identifier returned by preparation. It projects
+the NIGHT inputs directly from the retained intent while the draft is prepared
+or authorized and unexpired. Use the returned network, draft identifier, and
+planning fingerprint to correlate the inputs with the hook. This projection
+does not replace the wallet's normal authorization or submission checks and
+is excluded from the general wallet preview.
+
+Native DID call composition decodes the finalized chain context's tagged
+Ledger 9 parameters and uses them for transcript partitioning and gas before
+constructing the proof preimage. Compact still validates the recorded trace and
+the installed verifier. Both live proving routes use their chain tip's runtime
+cost model to account for proof padding.
+
+Native Portal hosts can opt into `NativeMidnightDidDeploymentComposer::new_with_initial_verifiers`
+with the four-circuit `midnight-did-ledger9-zkir` bundle. They record the pinned
+artifact set alongside the deploy replay recipe because the verifier table
+contributes to the contract address. The native call composer accepts
+`MidnightDidCallOperation::Deactivate` against an installed, matching verifier.
+The host supplies the same bundle's deactivation proving material and owns
+authorization, acknowledgement and finality. The standard Oxid bootstrap
+constructor continues to install its verifier keys through maintenance.
+
+Native DID hosts bind an existing method through
+`MidnightDidCallOperation::BindVerificationMethod` with authentication, assertion,
+capability invocation, or key agreement. The same controller-signed ledger
+circuit enforces method compatibility. Key agreement requires an installed
+X25519 method. Ed25519 and Schnorr-Jubjub support the three signing relationships.
+
 [Issue #21](https://github.com/MediaNoxLabs/oxid/issues/21) and ADR-0036 begin
 the peer identity capability with profile-scoped DID inventory and resolution.
 `identity/domain` and `identity/application` have no external dependencies and
@@ -596,6 +641,13 @@ as source-derived negative contract evidence only. ADR-0102 pins merged Portal
 `integration` commit `25499870f84d77173c46e4af3021311decfb840b`, tree
 `2d845d2293603dfd8adce5362c8a9941e6ba78a9`, and refreshed Final-profile
 provenance digest `63d2dd182f1a315d8fe7677ae6481aecebd2fd9cff709cc438b6c0261a3cf4c7`.
+The shared Ledger 9 lane admits merged Portal commit
+`154ad777456ab40ab2f46a8b94959ae63b14a459`, tree
+`4f9952cebd0e9cc8a82ec9d459d2eadc9cce8adb` and Final-profile provenance digest
+`70f67a9f339ca0756ca4d10f5bef9dea769746094076288b8f571d93cb9c51fc`.
+This source lock requires the issuer at `http://127.0.0.1:8090` and the pinned
+resolver at `http://127.0.0.1:9092`.
+
 Native desktop/headless development selects the strict HTTP
 adapter through an absolute manifest path plus exact digest. The
 `portal-headless-e2e` target fetches that exact Lace integration tree and runs
@@ -1385,9 +1437,12 @@ only that the schema is authenticated and does not imply where the bytes came
 from. The exact ledger has 15 fields and
 contract version 1. Cap decoding at 16 MiB and 4,096 contiguous locks, require
 per-lock/global accounting agreement and `claimCount == consumedClaims.size`,
-and reject trailing bytes or unknown decisions. The deterministic fixture at
-`fixtures/passport-vault/contract-state-v1.hex` is 2,013 bytes with SHA-256
-`dc4a2f242b8a0a525310b1090ca1ad117cc0d7b019e16d8738f3c9505760a8c0`.
+and reject trailing bytes or unknown decisions. The deterministic Ledger9
+layout fixture at `fixtures/passport-vault/contract-state-v1.hex` is 1,654 bytes
+with SHA-256
+`29309501c082ee55bffb9211a5ab96b36b8dd0e658788f0789641dfab0aa98bc`.
+It uses `contract-state[v8]`, preserves the exact public state shape, and has no
+deployable operations; issue #1194 owns the Ledger9 Compact operation closure.
 Do not relabel it live/cached without an authenticated acquisition/freshness
 adapter.
 

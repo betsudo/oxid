@@ -11,12 +11,13 @@ use std::{
 
 use futures::future::{Either, select};
 use futures_timer::Delay;
-use midnight_base_crypto::{hash::HashOutput, schnorr::Signature, time::Timestamp};
+use midnight_base_crypto::{hash::HashOutput, time::Timestamp};
 use midnight_coin_structure::coin::{NIGHT, UserAddress};
 use midnight_ledger::{
     dust::{DustActions, DustPublicKey, DustRegistration},
     structure::{
-        IntentHash, StandardTransaction, Transaction, UnshieldedOffer, UtxoOutput, UtxoSpend,
+        IntentHash, Signature, SignatureVerifyingKey, StandardTransaction, Transaction,
+        UnshieldedOffer, UtxoOutput, UtxoSpend,
     },
 };
 use midnight_storage::{
@@ -24,6 +25,7 @@ use midnight_storage::{
     arena::Sp,
     storage::{Array, HashMap as LedgerHashMap},
 };
+use oxid_foundation::UnixTimestampMillis;
 use oxid_wallet_application::{
     AuthorizeWalletDustRegistrationRequest, PrepareWalletDustRegistrationRequest,
     SubmitWalletDustRegistrationRequest, SubmittedWalletDustRegistration, WalletAccountPortError,
@@ -32,7 +34,7 @@ use oxid_wallet_application::{
     WalletTransactionPortError,
 };
 use oxid_wallet_domain::{
-    AssetBalance, ChainBlockId, ChainTransactionId, WalletDustRegistrationPreview,
+    AssetBalance, ChainBlockId, ChainNetworkId, ChainTransactionId, WalletDustRegistrationPreview,
     WalletDustRegistrationSubmission, WalletDustRegistrationSubmissionStatus, WalletProfileId,
     WalletTransactionAuthorizationChallenge, WalletTransactionDraftId, WalletTransactionDraftState,
     WalletTransactionFeeState, WalletTransactionSubmissionState,
@@ -45,16 +47,41 @@ use crate::{
     MidnightWalletAdapter, SPECKS_PER_DUST, STARS_PER_NIGHT, midnight_asset, network_by_id,
     submission_journal::{StoredSubmissionJournalEntry, StoredSubmissionState},
     transaction::{
-        CancelSubmissionOnDrop, LedgerIntent, LedgerTransaction, MidnightCompletionOutcome,
-        MidnightCompletionRequest, MidnightRegistrationContext, MidnightSpendableUtxo,
-        MidnightSubmissionAttempt, MidnightSubmissionControl, MidnightSubmissionReconciliation,
-        MidnightTransactionAuthorizer, MidnightTransactionSource, decode_signature,
-        decode_verifying_key,
+        CancelSubmissionOnDrop, LedgerIntent, LedgerTransaction, MidnightCompletionOrigin,
+        MidnightCompletionOutcome, MidnightCompletionRequest, MidnightRegistrationContext,
+        MidnightSpendableUtxo, MidnightSubmissionAttempt, MidnightSubmissionControl,
+        MidnightSubmissionReconciliation, MidnightTransactionAuthorizer, MidnightTransactionSource,
+        decode_signature, decode_verifying_key, verify_signature,
     },
 };
 
 const DUST_REGISTRATION_SEGMENT: u16 = 1;
 const DUST_REGISTRATION_COMPLETION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// One NIGHT input retained in a prepared DUST registration.
+#[non_exhaustive]
+pub struct MidnightDustRegistrationInput {
+    pub intent_hash: [u8; 32],
+    pub output_index: u32,
+    /// Raw Ledger `UserAddress` hash.
+    pub owner: [u8; 32],
+    /// Raw Ledger unshielded token hash.
+    pub token_type: [u8; 32],
+    /// Value in atomic NIGHT units.
+    pub value: u128,
+}
+
+/// Native draft evidence for trusted composition. Keep it scoped to the
+/// authenticated profile. It carries no signing data or submission authority.
+#[non_exhaustive]
+pub struct MidnightDustRegistrationInputs {
+    pub draft_id: WalletTransactionDraftId,
+    pub network_id: ChainNetworkId,
+    pub planning_fingerprint: [u8; 32],
+    pub expires_at: UnixTimestampMillis,
+    /// Guaranteed offer inputs precede fallible offer inputs.
+    pub inputs: Vec<MidnightDustRegistrationInput>,
+}
 
 pub(crate) struct RetainedMidnightDustRegistration {
     planning_fingerprint: [u8; 32],
@@ -79,6 +106,92 @@ struct PlannedRegistration {
     registered_night: u128,
     input_count: u16,
     maximum_fee_allowance: u128,
+    matured_fee_allowance_cap: u128,
+}
+
+impl PlannedRegistration {
+    fn validate_fee_allowance(
+        &self,
+        network: &oxid_wallet_domain::ChainNetworkId,
+        context: &MidnightRegistrationContext,
+    ) -> Result<(), WalletDustRegistrationPortError> {
+        let intents = LedgerHashMap::new().insert(DUST_REGISTRATION_SEGMENT, self.intent.clone());
+        let transaction = Transaction::Standard(StandardTransaction::new(
+            network.as_str(),
+            intents,
+            None,
+            LedgerHashMap::new(),
+        ));
+        let fee = transaction
+            .fees(&context.parameters, false)
+            .map_err(|_| WalletDustRegistrationPortError::InvalidChainState)?;
+        if fee > self.matured_fee_allowance_cap {
+            return Err(WalletDustRegistrationPortError::InsufficientNightForRegistration);
+        }
+        if fee > self.maximum_fee_allowance || self.maximum_fee_allowance == 0 {
+            return Err(WalletDustRegistrationPortError::InsufficientRegistrationAllowance);
+        }
+        Ok(())
+    }
+}
+
+impl<S, D> MidnightWalletAdapter<S, D> {
+    /// Reads the exact input selection of an unexpired Prepared or Authorized draft.
+    ///
+    /// This is a snapshot of the retained draft, not a new account query or a
+    /// claim that the inputs are still spendable. It does not authorize or
+    /// submit the draft. The native host supplies its trusted clock and keeps
+    /// the result behind the profile's access boundary.
+    pub fn dust_registration_inputs(
+        &self,
+        profile_id: &WalletProfileId,
+        draft_id: &WalletTransactionDraftId,
+        now: UnixTimestampMillis,
+    ) -> Result<MidnightDustRegistrationInputs, WalletDustRegistrationPortError> {
+        let drafts = self
+            .dust_registration_drafts
+            .lock()
+            .map_err(|_| WalletDustRegistrationPortError::Unavailable)?;
+        let retained = drafts
+            .get(&(profile_id.clone(), draft_id.clone()))
+            .ok_or(WalletDustRegistrationPortError::DraftNotFound)?;
+        let preview = &retained.preview;
+        if preview.state() == WalletTransactionDraftState::Expired
+            || now.value() >= preview.expires_at().value()
+        {
+            return Err(WalletDustRegistrationPortError::DraftExpired);
+        }
+        match preview.state() {
+            WalletTransactionDraftState::Prepared | WalletTransactionDraftState::Authorized => {}
+            WalletTransactionDraftState::Submitting => {
+                return Err(WalletDustRegistrationPortError::SubmissionInProgress);
+            }
+            _ => return Err(WalletDustRegistrationPortError::DraftConflict),
+        }
+        let intent = &retained.unsigned_intent;
+        let inputs = [
+            intent.guaranteed_unshielded_offer.as_ref(),
+            intent.fallible_unshielded_offer.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(|offer| offer.inputs.iter())
+        .map(|input| MidnightDustRegistrationInput {
+            intent_hash: input.intent_hash.0.0,
+            output_index: input.output_no,
+            owner: UserAddress::from(input.owner.clone()).0.0,
+            token_type: input.type_.0.0,
+            value: input.value,
+        })
+        .collect();
+        Ok(MidnightDustRegistrationInputs {
+            draft_id: draft_id.clone(),
+            network_id: preview.network_id().clone(),
+            planning_fingerprint: retained.planning_fingerprint,
+            expires_at: preview.expires_at(),
+            inputs,
+        })
+    }
 }
 
 impl<S, D> WalletDustRegistrationPort for MidnightWalletAdapter<S, D>
@@ -126,20 +239,7 @@ where
                 &context,
                 request.expires_at.value() / 1_000,
             )?;
-            let mut intents = LedgerHashMap::new();
-            intents = intents.insert(DUST_REGISTRATION_SEGMENT, plan.intent.clone());
-            let transaction = Transaction::Standard(StandardTransaction::new(
-                selected.as_str(),
-                intents,
-                None,
-                LedgerHashMap::new(),
-            ));
-            let fee = transaction
-                .fees(&context.parameters, false)
-                .map_err(|_| WalletDustRegistrationPortError::InvalidChainState)?;
-            if fee > plan.maximum_fee_allowance {
-                return Err(WalletDustRegistrationPortError::InsufficientRegistrationAllowance);
-            }
+            plan.validate_fee_allowance(&selected, &context)?;
 
             let draft_id = registration_id(&plan.signing_payload)?;
             let authorization_challenge = registration_challenge(&draft_id, &plan.signing_payload)?;
@@ -280,7 +380,11 @@ where
             let signature = decode_signature(&wallet_signature).map_err(map_transaction_error)?;
             let verifying_key =
                 decode_verifying_key(&spendable.account).map_err(map_transaction_error)?;
-            if !verifying_key.verify(retained.signing_payload.as_slice(), &signature) {
+            if !verify_signature(
+                &verifying_key,
+                retained.signing_payload.as_slice(),
+                &signature,
+            ) {
                 return Err(WalletDustRegistrationPortError::InvalidData);
             }
             let mut intent = retained.unsigned_intent.clone();
@@ -412,6 +516,7 @@ where
                                 transaction.clone(),
                                 expires_at_seconds,
                                 Arc::clone(&worker_control),
+                                MidnightCompletionOrigin::DustRegistration,
                             ),
                             dust_seed,
                         )
@@ -593,7 +698,7 @@ async fn await_registration_completion<T>(
 
 fn plan_registration(
     network_id: &oxid_wallet_domain::ChainNetworkId,
-    night_key: midnight_base_crypto::schnorr::VerifyingKey,
+    night_key: SignatureVerifyingKey,
     dust_public_key: DustPublicKey,
     utxos: Vec<MidnightSpendableUtxo>,
     context: &MidnightRegistrationContext,
@@ -633,9 +738,13 @@ fn plan_registration(
     });
     let eligibility_fingerprint = registration_eligibility_fingerprint(&eligible);
     let maximum_fee_allowance = eligible[0].1;
-    if maximum_fee_allowance == 0 {
-        return Err(WalletDustRegistrationPortError::InsufficientRegistrationAllowance);
-    }
+    // One guaranteed input pays the fee. A different eligible output may
+    // become the largest as it matures, so consider each cap, never their sum.
+    let matured_fee_allowance_cap = eligible
+        .iter()
+        .map(|(utxo, _)| dust_generation_cap(utxo, context))
+        .max()
+        .unwrap_or_default();
     let registered_night = eligible.iter().try_fold(0_u128, |total, (utxo, _)| {
         total
             .checked_add(utxo.value)
@@ -674,6 +783,7 @@ fn plan_registration(
         input_count: u16::try_from(eligible.len())
             .map_err(|_| WalletDustRegistrationPortError::InvalidData)?,
         maximum_fee_allowance,
+        matured_fee_allowance_cap,
     })
 }
 
@@ -684,18 +794,24 @@ fn generated_dust(
 ) -> Result<u128, WalletDustRegistrationPortError> {
     let now = context.timestamp.to_secs();
     let elapsed = now.saturating_sub(created_at_seconds) as u128;
-    let cap = utxo
-        .value
-        .saturating_mul(context.parameters.dust.night_dust_ratio as u128);
+    let cap = dust_generation_cap(utxo, context);
     let rate = utxo
         .value
         .saturating_mul(context.parameters.dust.generation_decay_rate as u128);
     Ok(elapsed.saturating_mul(rate).min(cap))
 }
 
+fn dust_generation_cap(
+    utxo: &MidnightSpendableUtxo,
+    context: &MidnightRegistrationContext,
+) -> u128 {
+    utxo.value
+        .saturating_mul(context.parameters.dust.night_dust_ratio as u128)
+}
+
 fn offer(
     utxos: &[(MidnightSpendableUtxo, u128)],
-    night_key: &midnight_base_crypto::schnorr::VerifyingKey,
+    night_key: &SignatureVerifyingKey,
 ) -> Result<UnshieldedOffer<Signature, DefaultDB>, WalletDustRegistrationPortError> {
     if utxos.is_empty() {
         return Err(WalletDustRegistrationPortError::InvalidData);
@@ -1177,6 +1293,9 @@ const fn map_transaction_error(
             WalletDustRegistrationPortError::InvalidChainState
         }
         WalletTransactionPortError::ProvingFailed => WalletDustRegistrationPortError::ProvingFailed,
+        WalletTransactionPortError::PreBroadcastDenied => {
+            WalletDustRegistrationPortError::PreBroadcastDenied
+        }
         WalletTransactionPortError::SubmissionRejected => {
             WalletDustRegistrationPortError::SubmissionRejected
         }
@@ -1203,10 +1322,59 @@ const fn map_store_error(
 
 #[cfg(test)]
 mod tests {
-    use futures::channel::oneshot;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use futures::{channel::oneshot, executor::block_on};
     use midnight_ledger::structure::INITIAL_PARAMETERS;
+    use oxid_foundation::UnixTimestampMillis;
 
     use super::*;
+    use crate::{
+        UnavailableMidnightAccountSource,
+        submission_journal::{
+            MemoryMidnightSubmissionJournalStore, MidnightSubmissionJournalStore,
+        },
+        transaction::MidnightSubmissionReconciler,
+    };
+
+    #[derive(Default)]
+    struct RegistrationObservations(AtomicUsize);
+
+    impl MidnightSubmissionReconciler for RegistrationObservations {
+        fn reconcile(
+            &self,
+            entry: &StoredSubmissionJournalEntry,
+        ) -> Result<MidnightSubmissionReconciliation, WalletTransactionPortError> {
+            assert_eq!(entry.state, StoredSubmissionState::OutcomeUnknown);
+            assert_eq!(entry.transaction_hash, [7; 32]);
+            match self.0.fetch_add(1, Ordering::Relaxed) {
+                0 => Ok(MidnightSubmissionReconciliation::Unresolved),
+                1 => Ok(MidnightSubmissionReconciliation::Included {
+                    block_hash: [9; 32],
+                    block_height: 9,
+                }),
+                _ => panic!("included registration must not be reconciled again"),
+            }
+        }
+    }
+
+    fn registration_entry(state: StoredSubmissionState) -> StoredSubmissionJournalEntry {
+        StoredSubmissionJournalEntry {
+            profile_id: WalletProfileId::parse("profile-dust-recovery").expect("profile"),
+            network_id: oxid_wallet_domain::ChainNetworkId::parse("undeployed").expect("network"),
+            draft_id: WalletTransactionDraftId::parse("dustreg_recovery").expect("draft"),
+            planning_fingerprint: [1; 32],
+            expires_at: UnixTimestampMillis::new(2_000),
+            updated_at: UnixTimestampMillis::new(1_000),
+            fee_specks: 42,
+            transaction_hash: [7; 32],
+            anchor_block_hash: [8; 32],
+            block_hash: None,
+            block_height: None,
+            state,
+            mode: oxid_wallet_domain::WalletTransferSubmissionMode::Live,
+        }
+    }
 
     fn utxo(
         value: u128,
@@ -1224,6 +1392,166 @@ mod tests {
     }
 
     #[test]
+    fn registration_input_projection_reads_only_the_bound_unexpired_draft() {
+        let context = MidnightRegistrationContext {
+            timestamp: Timestamp::from_secs(1_000_000),
+            parameters: INITIAL_PARAMETERS,
+        };
+        let now = UnixTimestampMillis::new(1_000_000_000);
+        let expires_at = UnixTimestampMillis::new(now.value() + 60_000);
+        let network_id = ChainNetworkId::parse("undeployed").unwrap();
+        let night_key = SignatureVerifyingKey::Schnorr(
+            midnight_base_crypto::schnorr::SigningKey::from_bytes(&[3; 32])
+                .unwrap()
+                .verifying_key(),
+        );
+        let owner = UserAddress::from(night_key.clone()).0.0;
+        let dust_key = midnight_ledger::dust::DustSecretKey::derive_secret_key(&[4; 32]);
+        let guaranteed = utxo(50_000_000_000, 2, Some(0), false);
+        let fallible = MidnightSpendableUtxo {
+            output_index: 7,
+            ..utxo(10_000_000_000, 1, Some(0), false)
+        };
+        let plan = plan_registration(
+            &network_id,
+            night_key,
+            DustPublicKey::from(dust_key),
+            vec![
+                fallible.clone(),
+                utxo(100_000_000_000, 3, Some(0), true),
+                guaranteed.clone(),
+            ],
+            &context,
+            expires_at.value() / 1_000,
+        )
+        .unwrap();
+        let draft_id = registration_id(&plan.signing_payload).unwrap();
+        let preview = WalletDustRegistrationPreview::new(
+            draft_id.clone(),
+            registration_challenge(&draft_id, &plan.signing_payload).unwrap(),
+            network_id.clone(),
+            oxid_wallet_domain::ChainAccountId::parse("account-registration").unwrap(),
+            AssetBalance::new(
+                midnight_asset("midnight:night", "NIGHT", STARS_PER_NIGHT).unwrap(),
+                plan.registered_night,
+            ),
+            plan.input_count,
+            AssetBalance::new(
+                midnight_asset("midnight:dust", "DUST", SPECKS_PER_DUST).unwrap(),
+                plan.maximum_fee_allowance,
+            ),
+            WalletTransactionFeeState::RequiresBalancing,
+            expires_at,
+            WalletTransactionDraftState::Prepared,
+        )
+        .unwrap();
+        let profile_id = WalletProfileId::parse("profile-registration").unwrap();
+        let adapter = MidnightWalletAdapter::new(UnavailableMidnightAccountSource);
+        let key = (profile_id.clone(), draft_id.clone());
+        adapter.dust_registration_drafts.lock().unwrap().insert(
+            key.clone(),
+            RetainedMidnightDustRegistration {
+                planning_fingerprint: [5; 32],
+                preview: preview.clone(),
+                account_index: 0,
+                signing_payload: Zeroizing::new(plan.signing_payload),
+                unsigned_intent: plan.intent,
+                signed_transaction: None,
+                submission: None,
+                submission_state: WalletTransactionSubmissionState::NotStarted,
+                submission_control: None,
+            },
+        );
+
+        let projection = adapter
+            .dust_registration_inputs(&profile_id, &draft_id, now)
+            .unwrap();
+        assert_eq!(projection.draft_id, draft_id);
+        assert_eq!(projection.network_id, network_id);
+        assert_eq!(projection.expires_at, expires_at);
+        assert_eq!(projection.planning_fingerprint, [5; 32]);
+        assert_eq!(projection.inputs.len(), usize::from(preview.input_count()));
+        for (input, expected) in projection.inputs.iter().zip([guaranteed, fallible]) {
+            assert_eq!(input.intent_hash, expected.intent_hash);
+            assert_eq!(input.output_index, expected.output_index);
+            assert_eq!(input.owner, owner);
+            assert_eq!(input.token_type, NIGHT.0.0);
+            assert_eq!(input.value, expected.value);
+        }
+
+        let wrong_profile = WalletProfileId::parse("profile-other").unwrap();
+        assert!(matches!(
+            adapter.dust_registration_inputs(&wrong_profile, &draft_id, now),
+            Err(WalletDustRegistrationPortError::DraftNotFound)
+        ));
+        assert!(matches!(
+            adapter.dust_registration_inputs(&profile_id, &draft_id, expires_at),
+            Err(WalletDustRegistrationPortError::DraftExpired)
+        ));
+        adapter
+            .dust_registration_drafts
+            .lock()
+            .unwrap()
+            .get_mut(&key)
+            .unwrap()
+            .preview = preview.with_state(WalletTransactionDraftState::Submitting);
+        assert!(matches!(
+            adapter.dust_registration_inputs(&profile_id, &draft_id, now),
+            Err(WalletDustRegistrationPortError::SubmissionInProgress)
+        ));
+    }
+
+    #[test]
+    fn stored_unknown_dust_registration_keeps_its_broadcast_until_inclusion_is_durable() {
+        let journal = Arc::new(MemoryMidnightSubmissionJournalStore::default());
+        let observations = Arc::new(RegistrationObservations::default());
+        let entry = registration_entry(StoredSubmissionState::OutcomeUnknown);
+        journal.save(&entry).expect("unknown broadcast persists");
+
+        let initial = MidnightWalletAdapter::new(UnavailableMidnightAccountSource)
+            .with_submission_recovery(journal.clone(), observations.clone());
+        let unresolved = block_on(initial.reconcile_submission(&entry.profile_id, &entry.draft_id))
+            .expect("unresolved observation persists");
+        assert_eq!(
+            unresolved.state(),
+            WalletTransactionSubmissionState::OutcomeUnknown
+        );
+        assert_eq!(
+            journal
+                .load(&entry.profile_id, &entry.draft_id)
+                .expect("journal reads"),
+            Some(entry.clone()),
+            "an unresolved observation preserves the original broadcast"
+        );
+
+        let restored = MidnightWalletAdapter::new(UnavailableMidnightAccountSource)
+            .with_submission_recovery(journal.clone(), observations.clone());
+        let included = block_on(restored.reconcile_submission(&entry.profile_id, &entry.draft_id))
+            .expect("restored wallet records finalized inclusion");
+        assert_eq!(included.state(), WalletTransactionSubmissionState::Included);
+        assert_eq!(
+            included
+                .submission()
+                .expect("included status has the original transaction")
+                .transaction_id()
+                .as_str(),
+            hex::encode(entry.transaction_hash)
+        );
+        let repeated = block_on(restored.reconcile_submission(&entry.profile_id, &entry.draft_id))
+            .expect("repeat reads the durable status");
+        assert_eq!(repeated, included);
+        assert_eq!(observations.0.load(Ordering::Relaxed), 2);
+        let mut expected = entry;
+        expected.state = StoredSubmissionState::Included;
+        expected.block_hash = Some([9; 32]);
+        expected.block_height = Some(9);
+        assert_eq!(
+            journal.list(&expected.profile_id).expect("journal reads"),
+            vec![expected]
+        );
+    }
+
+    #[test]
     fn generationless_allowance_is_capped_and_requires_authoritative_ctime() {
         let context = MidnightRegistrationContext {
             timestamp: Timestamp::from_secs(1_000_000),
@@ -1238,6 +1566,60 @@ mod tests {
         assert_eq!(
             generated_dust(&utxo(2, 1, Some(1_000_001), false), 1_000_001, &context),
             Ok(0)
+        );
+    }
+
+    #[test]
+    fn registration_fee_distinguishes_maturing_and_underfunded_outputs() {
+        use WalletDustRegistrationPortError as Error;
+
+        let timestamp = 1_700_000_100;
+        let context = MidnightRegistrationContext {
+            timestamp: Timestamp::from_secs(timestamp),
+            parameters: INITIAL_PARAMETERS,
+        };
+        let network = oxid_wallet_domain::ChainNetworkId::parse("undeployed").unwrap();
+        let night_key = SignatureVerifyingKey::Schnorr(
+            midnight_base_crypto::schnorr::SigningKey::from_bytes(&[3; 32])
+                .unwrap()
+                .verifying_key(),
+        );
+        let dust = midnight_ledger::dust::DustSecretKey::derive_secret_key(&[4; 32]);
+        let plan = |outputs| {
+            plan_registration(
+                &network,
+                night_key.clone(),
+                DustPublicKey::from(dust.clone()),
+                outputs,
+                &context,
+                timestamp + 3_600,
+            )
+            .unwrap()
+        };
+
+        let matured_small = utxo(1, 1, Some(0), false);
+        let underfunded = plan(vec![matured_small.clone()]);
+        assert_eq!(
+            underfunded.maximum_fee_allowance,
+            underfunded.matured_fee_allowance_cap
+        );
+        assert_eq!(
+            underfunded.validate_fee_allowance(&network, &context),
+            Err(Error::InsufficientNightForRegistration)
+        );
+        let young_large = utxo(50_000_000_000, 2, Some(timestamp), false);
+        assert_eq!(
+            plan(vec![matured_small.clone(), young_large.clone()])
+                .validate_fee_allowance(&network, &context),
+            Err(Error::InsufficientRegistrationAllowance)
+        );
+        assert!(
+            plan(vec![
+                matured_small,
+                utxo(young_large.value, 2, Some(0), false)
+            ])
+            .validate_fee_allowance(&network, &context)
+            .is_ok()
         );
     }
 
@@ -1285,9 +1667,11 @@ mod tests {
             timestamp: Timestamp::from_secs(1_700_000_100),
             parameters: INITIAL_PARAMETERS,
         };
-        let night_key = midnight_base_crypto::schnorr::SigningKey::from_bytes(&[3; 32])
-            .expect("test scalar is valid")
-            .verifying_key();
+        let night_key = SignatureVerifyingKey::Schnorr(
+            midnight_base_crypto::schnorr::SigningKey::from_bytes(&[3; 32])
+                .expect("test scalar is valid")
+                .verifying_key(),
+        );
         let dust = midnight_ledger::dust::DustSecretKey::derive_secret_key(&[4; 32]);
         let network =
             oxid_wallet_domain::ChainNetworkId::parse("undeployed").expect("network is valid");
@@ -1319,9 +1703,11 @@ mod tests {
         assert_eq!(
             plan_registration(
                 &network,
-                midnight_base_crypto::schnorr::SigningKey::from_bytes(&[3; 32])
-                    .expect("test scalar is valid")
-                    .verifying_key(),
+                SignatureVerifyingKey::Schnorr(
+                    midnight_base_crypto::schnorr::SigningKey::from_bytes(&[3; 32])
+                        .expect("test scalar is valid")
+                        .verifying_key(),
+                ),
                 DustPublicKey::from(midnight_ledger::dust::DustSecretKey::derive_secret_key(
                     &[4; 32]
                 ),),

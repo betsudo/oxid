@@ -31,6 +31,7 @@ pub enum WalletDustRegistrationPortError {
     NoEligibleNight,
     RegistrationAlreadyCurrent,
     InsufficientRegistrationAllowance,
+    InsufficientNightForRegistration,
     DraftNotFound,
     DraftExpired,
     DraftConflict,
@@ -40,6 +41,7 @@ pub enum WalletDustRegistrationPortError {
     AuthorizationChallengeMismatch,
     InvalidChainState,
     ProvingFailed,
+    PreBroadcastDenied,
     SubmissionRejected,
     SubmissionOutcomeUnknown,
     Timeout,
@@ -61,6 +63,9 @@ impl fmt::Display for WalletDustRegistrationPortError {
             Self::InsufficientRegistrationAllowance => {
                 "generated DUST cannot yet cover the registration fee"
             }
+            Self::InsufficientNightForRegistration => {
+                "more eligible NIGHT is needed to cover the DUST registration fee"
+            }
             Self::DraftNotFound => "DUST registration draft was not found",
             Self::DraftExpired => "DUST registration draft has expired",
             Self::DraftConflict => "DUST registration draft conflicts with current wallet state",
@@ -74,6 +79,7 @@ impl fmt::Display for WalletDustRegistrationPortError {
             }
             Self::InvalidChainState => "Midnight chain state is invalid or unavailable",
             Self::ProvingFailed => "DUST registration proving failed",
+            Self::PreBroadcastDenied => "DUST registration was denied before broadcast",
             Self::SubmissionRejected => "Midnight rejected the DUST registration",
             Self::SubmissionOutcomeUnknown => "Midnight DUST registration outcome is not yet known",
             Self::Timeout => "DUST registration operation timed out",

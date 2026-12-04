@@ -35,15 +35,17 @@ fn deployment_resolver_base_accepts_the_exact_tailnet_prefix() {
     );
 }
 
-const HOLDER_DID: &str = "did:example:synthetic-holder";
-const AUTH_METHOD: &str = "did:example:synthetic-holder#auth";
-const BINDING_METHOD: &str = "did:example:synthetic-holder#assert";
-const AUTHORITY_DID: &str =
-    "did:midnight:undeployed:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const HOLDER_DID: &str =
+    "did:midnight:undeployed:1111111111111111111111111111111111111111111111111111111111111111";
+const AUTH_METHOD: &str =
+    "did:midnight:undeployed:1111111111111111111111111111111111111111111111111111111111111111#auth";
+const BINDING_METHOD: &str = "did:midnight:undeployed:1111111111111111111111111111111111111111111111111111111111111111#assert";
 const POSITIVE_ROOT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../fixtures/laceid-portal/76e8edf394a4cb37ca822037272d543c68f25f71/openid4vci-final"
 );
+const FIXTURE_HOLDER_DID: &str = "did:example:synthetic-holder";
+const FIXTURE_BINDING_METHOD: &str = "did:example:synthetic-holder#assert";
 
 struct Proof;
 
@@ -58,8 +60,8 @@ fn authority(profile: &ProtocolProfileId, session_id: &str) -> AcceptedCredentia
     CredentialIssuanceFlowService::new(Arc::new(IssuanceClock))
         .mint(AcceptedCredentialIssuanceContext::new(
             IdentityProfileId::parse(profile.as_str().to_owned()).expect("identity profile"),
-            MidnightDid::parse(AUTHORITY_DID).expect("authority DID"),
-            format!("{AUTHORITY_DID}#auth"),
+            MidnightDid::parse(HOLDER_DID).expect("authority DID"),
+            AUTH_METHOD.to_owned(),
             OID4VCI_CREDENTIAL_ISSUANCE_FLOW_ID,
             session_id,
         ))
@@ -87,17 +89,23 @@ struct Did;
 
 impl GetDidRecordUseCase for Did {
     fn execute(&self, query: DidRecordQuery) -> Result<DidRecordView, DidOperationError> {
+        let did = query.did;
+        let network = MidnightDid::parse(did.as_str())
+            .expect("fixture DID")
+            .network();
+        let auth_method = format!("{did}#auth");
+        let binding_method = format!("{did}#assert");
         Ok(DidRecordView {
             refresh_availability: DidRefreshAvailability::Unavailable,
             document: DidDocumentView {
                 contexts: vec![],
-                id: query.did,
-                network: "undeployed".to_owned(),
+                id: did.clone(),
+                network: network.as_str().to_owned(),
                 also_known_as: vec![],
                 verification_methods: vec![
                     VerificationMethodView {
-                        id: AUTH_METHOD.to_owned(),
-                        controller: HOLDER_DID.to_owned(),
+                        id: auth_method.clone(),
+                        controller: did.clone(),
                         public_key_jwk: PublicJwkView {
                             key_type: "OKP".to_owned(),
                             curve: "Ed25519".to_owned(),
@@ -106,8 +114,8 @@ impl GetDidRecordUseCase for Did {
                         },
                     },
                     VerificationMethodView {
-                        id: BINDING_METHOD.to_owned(),
-                        controller: HOLDER_DID.to_owned(),
+                        id: binding_method.clone(),
+                        controller: did,
                         public_key_jwk: PublicJwkView {
                             key_type: "EC".to_owned(),
                             curve: "Jubjub".to_owned(),
@@ -119,11 +127,11 @@ impl GetDidRecordUseCase for Did {
                 relationships: vec![
                     VerificationRelationshipView {
                         relationship: "authentication".to_owned(),
-                        method_ids: vec![AUTH_METHOD.to_owned()],
+                        method_ids: vec![auth_method.clone()],
                     },
                     VerificationRelationshipView {
                         relationship: "assertionMethod".to_owned(),
-                        method_ids: vec![BINDING_METHOD.to_owned()],
+                        method_ids: vec![binding_method.clone()],
                     },
                 ],
                 services: vec![],
@@ -140,7 +148,7 @@ impl GetDidRecordUseCase for Did {
             },
             content_type: None,
             source: "managed".to_owned(),
-            managed_method_ids: vec![AUTH_METHOD.to_owned(), BINDING_METHOD.to_owned()],
+            managed_method_ids: vec![auth_method, binding_method],
         })
     }
 }
@@ -152,9 +160,14 @@ impl PortalCredentialMaterialDecoder for Decoder {
         &self,
         signed_credential: &[u8],
         private_json: &[u8],
+        expected_binding_method: &str,
     ) -> Result<Vec<u8>, PortalCredentialMaterialError> {
         if signed_credential == b"synthetic-signed-bytes"
             && private_json == br#"{"synthetic":"private-parts-contract-value"}"#
+            && matches!(
+                expected_binding_method,
+                BINDING_METHOD | FIXTURE_BINDING_METHOD
+            )
         {
             Ok(b"decoded-private".to_vec())
         } else {
@@ -166,7 +179,12 @@ impl PortalCredentialMaterialDecoder for Decoder {
 struct UnavailableDecoder;
 
 impl PortalCredentialMaterialDecoder for UnavailableDecoder {
-    fn decode(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, PortalCredentialMaterialError> {
+    fn decode(
+        &self,
+        _: &[u8],
+        _: &[u8],
+        _: &str,
+    ) -> Result<Vec<u8>, PortalCredentialMaterialError> {
         Err(PortalCredentialMaterialError::Unavailable)
     }
 }
@@ -190,9 +208,132 @@ fn deployment(origin: &str) -> PortalDeploymentManifest {
             issuer_resolver_origin: origin.to_owned(),
             provenance_sha256: PORTAL_PROVENANCE_SHA256.to_owned(),
             schema: "oxid-portal-deployment-v3".to_owned(),
+            routes: PortalManifestRoutes::Local,
         };
     let bytes = serde_json::to_vec(&manifest).expect("manifest");
     PortalDeploymentManifest::from_bytes(&bytes, &sha256_hex(&bytes)).expect("deployment")
+}
+
+fn public_deployment(network: MidnightNetwork) -> PortalDeploymentManifest {
+    let mut manifest = deployment("http://127.0.0.1:18090");
+    manifest.integration_commit = LEDGER9_SOURCE.commit.to_owned();
+    manifest.integration_tree = LEDGER9_SOURCE.tree.to_owned();
+    manifest.provenance_sha256 = LEDGER9_SOURCE.provenance_sha256.to_owned();
+    manifest.issuer_did = format!("did:midnight:{}:{}", network.as_str(), "ba".repeat(32));
+    manifest.issuer_method = format!("{}#key-assert", manifest.issuer_did);
+    manifest.issuer_origin = "https://issuer.example.test".to_owned();
+    manifest.issuer_resolver_origin = "https://resolver.example.test/issuer".to_owned();
+    manifest
+}
+
+#[test]
+fn admits_public_ledger9_manifest_only_against_exact_signed_inputs() {
+    for network in [MidnightNetwork::Preview, MidnightNetwork::Preprod] {
+        let manifest = public_deployment(network);
+        let bytes = serde_json::to_vec(&manifest).expect("canonical manifest");
+        let digest = sha256_hex(&bytes);
+        let issuer_metadata = format!("{}{ISSUER_METADATA_PATH}", manifest.issuer_origin);
+        let resolver = manifest.issuer_resolver_origin.as_str();
+        let parse = |expected_digest: &str, network, metadata: &str, resolver: &str| {
+            PortalDeploymentManifest::from_public_bytes(
+                &bytes,
+                expected_digest,
+                network,
+                metadata,
+                resolver,
+            )
+        };
+        let admitted = parse(digest.as_str(), network, &issuer_metadata, resolver)
+            .expect("trusted public manifest");
+        assert!(admitted.uses_ledger9_jubjub_jwk());
+        assert!(admitted.is_public_network());
+        assert!(!admitted.is_ledger9_tailnet());
+        assert_eq!(admitted.issuer_did(), manifest.issuer_did);
+        assert!(PortalOid4vciClientFactory::new(admitted).is_ok());
+
+        assert_eq!(
+            parse(&"00".repeat(32), network, &issuer_metadata, resolver),
+            Err(PortalDeploymentManifestError::DigestMismatch)
+        );
+        let other_network = if network == MidnightNetwork::Preview {
+            MidnightNetwork::Preprod
+        } else {
+            MidnightNetwork::Preview
+        };
+        assert_eq!(
+            parse(&digest, other_network, &issuer_metadata, resolver),
+            Err(PortalDeploymentManifestError::InvalidIssuer)
+        );
+        assert_eq!(
+            parse(
+                &digest,
+                MidnightNetwork::Mainnet,
+                &issuer_metadata,
+                resolver
+            ),
+            Err(PortalDeploymentManifestError::InvalidIssuer)
+        );
+        for (metadata, did_resolver) in [
+            (
+                "https://elsewhere.example.test/.well-known/openid-credential-issuer",
+                resolver,
+            ),
+            (
+                "https://issuer.example.test/not-the-metadata-route",
+                resolver,
+            ),
+            (
+                &issuer_metadata,
+                "https://resolver.example.test/another-issuer",
+            ),
+        ] {
+            assert_eq!(
+                parse(&digest, network, metadata, did_resolver),
+                Err(PortalDeploymentManifestError::InvalidOrigin)
+            );
+        }
+        assert_eq!(
+            PortalDeploymentManifest::from_bytes(&bytes, &digest),
+            Err(PortalDeploymentManifestError::InvalidOrigin)
+        );
+    }
+}
+
+#[test]
+fn public_admission_rejects_legacy_provenance_and_local_routes() {
+    let network = MidnightNetwork::Preview;
+    let parse = |manifest: &PortalDeploymentManifest| {
+        let bytes = serde_json::to_vec(manifest).expect("canonical manifest");
+        PortalDeploymentManifest::from_public_bytes(
+            &bytes,
+            &sha256_hex(&bytes),
+            network,
+            &format!("{}{ISSUER_METADATA_PATH}", manifest.issuer_origin),
+            &manifest.issuer_resolver_origin,
+        )
+    };
+    let mut manifest = public_deployment(network);
+    manifest.integration_commit = BUNDLED_SOURCE.commit.to_owned();
+    manifest.integration_tree = BUNDLED_SOURCE.tree.to_owned();
+    manifest.provenance_sha256 = BUNDLED_SOURCE.provenance_sha256.to_owned();
+    assert_eq!(
+        parse(&manifest),
+        Err(PortalDeploymentManifestError::SourceLockMismatch)
+    );
+
+    for origin in [
+        "http://127.0.0.1:8090",
+        "https://127.0.0.1",
+        "https://[::1]",
+        "https://issuer.localhost.",
+    ] {
+        let mut manifest = public_deployment(network);
+        manifest.issuer_origin = origin.to_owned();
+        assert_eq!(
+            parse(&manifest),
+            Err(PortalDeploymentManifestError::InvalidOrigin)
+        );
+    }
 }
 
 fn offer(origin: &str) -> String {
@@ -357,8 +498,8 @@ fn exact_public_positive_and_negative_profile_fixtures_are_final_only() {
         .expect("credential response");
     let issued = parse_portal_credential_response(
         &response,
-        HOLDER_DID,
-        BINDING_METHOD,
+        FIXTURE_HOLDER_DID,
+        FIXTURE_BINDING_METHOD,
         "SYNTHETIC_NONCE",
         &Decoder,
     )
@@ -373,8 +514,8 @@ fn exact_public_positive_and_negative_profile_fixtures_are_final_only() {
         assert!(
             parse_portal_credential_response(
                 &bytes,
-                HOLDER_DID,
-                BINDING_METHOD,
+                FIXTURE_HOLDER_DID,
+                FIXTURE_BINDING_METHOD,
                 "SYNTHETIC_NONCE",
                 &Decoder
             )
@@ -397,8 +538,8 @@ fn credential_response_rejects_duplicate_fields_and_preserves_decoder_errors() {
     assert!(
         parse_portal_credential_response(
             duplicate.as_bytes(),
-            HOLDER_DID,
-            BINDING_METHOD,
+            FIXTURE_HOLDER_DID,
+            FIXTURE_BINDING_METHOD,
             "SYNTHETIC_NONCE",
             &Decoder,
         )
@@ -407,8 +548,8 @@ fn credential_response_rejects_duplicate_fields_and_preserves_decoder_errors() {
     assert_eq!(
         parse_portal_credential_response(
             &vec![b' '; MAX_CREDENTIAL_BYTES + 1],
-            HOLDER_DID,
-            BINDING_METHOD,
+            FIXTURE_HOLDER_DID,
+            FIXTURE_BINDING_METHOD,
             "SYNTHETIC_NONCE",
             &Decoder,
         ),
@@ -429,8 +570,8 @@ fn credential_response_rejects_duplicate_fields_and_preserves_decoder_errors() {
     assert_eq!(
         parse_portal_credential_response(
             too_deep.as_bytes(),
-            HOLDER_DID,
-            BINDING_METHOD,
+            FIXTURE_HOLDER_DID,
+            FIXTURE_BINDING_METHOD,
             "SYNTHETIC_NONCE",
             &Decoder,
         ),
@@ -439,8 +580,8 @@ fn credential_response_rejects_duplicate_fields_and_preserves_decoder_errors() {
     assert_eq!(
         parse_portal_credential_response(
             &response,
-            HOLDER_DID,
-            BINDING_METHOD,
+            FIXTURE_HOLDER_DID,
+            FIXTURE_BINDING_METHOD,
             "SYNTHETIC_NONCE",
             &UnavailableDecoder,
         ),
@@ -496,6 +637,34 @@ async fn unmanaged_authentication_is_rejected_before_token_nonce_or_credential_c
         })
         .await
         .expect_err("unmanaged authentication method must fail");
+    assert_eq!(error, IssuanceProtocolError::InvalidProof);
+    server.await.expect("server");
+    assert_eq!(journal.lock().expect("journal").len(), 2);
+}
+
+#[tokio::test]
+async fn wrong_network_holder_is_rejected_before_secret_posts() {
+    let (origin, journal, server) = spawn_server(2, StatusCode::OK).await;
+    let client = protocol(&origin);
+    let profile = ProtocolProfileId::parse("profile_1").expect("profile");
+    let prepared = client
+        .prepare(PrepareIssuanceRequest {
+            profile_id: profile.clone(),
+            offer: offer(&origin),
+        })
+        .await
+        .expect("prepare");
+    let error = client
+        .issue(ProtocolIssueRequest {
+            authority: authority(&profile, prepared.id.as_str()),
+            profile_id: profile,
+            issuance_id: prepared.id,
+            holder_did: HOLDER_DID.replacen(":undeployed:", ":preview:", 1),
+            method_id: AUTH_METHOD.replacen(":undeployed:", ":preview:", 1),
+            holder_binding_method_id: BINDING_METHOD.replacen(":undeployed:", ":preview:", 1),
+        })
+        .await
+        .expect_err("holder DID from another network must fail");
     assert_eq!(error, IssuanceProtocolError::InvalidProof);
     server.await.expect("server");
     assert_eq!(journal.lock().expect("journal").len(), 2);
@@ -705,6 +874,12 @@ fn token_and_nonce_responses_remain_strictly_typed() {
         Ok("nonce")
     );
     assert_eq!(
+        parse_nonce_response(br#"{"c_nonce":"nonce"}"#)
+            .as_ref()
+            .map(|value| value.as_str()),
+        Ok("nonce")
+    );
+    assert_eq!(
         parse_token_response(
             br#"{"access_token":"token","expires_in":300,"token_type":"B\u0065arer"}"#
         )
@@ -734,7 +909,6 @@ fn token_and_nonce_responses_remain_strictly_typed() {
         br#"{"c_nonce":7,"c_nonce_expires_in":300}"#,
         br#"{"c_nonce":"nonce","c_nonce_expires_in":300,"extra":true}"#,
         br#"{"c_nonce_expires_in":300}"#,
-        br#"{"c_nonce":"nonce"}"#,
     ] {
         assert_eq!(
             parse_nonce_response(response),

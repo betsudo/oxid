@@ -1,0 +1,9 @@
+appId: io.medianox.oxid
+name: Wallet status stays legible with private values hidden
+---
+- runFlow: ../subflows/launch-clean.yaml
+- runFlow: ../subflows/demo-profile.yaml
+- tapOn: "Wallet"
+- runFlow: ../subflows/wallet-status-rows.yaml
+- runFlow: ../subflows/open-menu.yaml
+- assertVisible: "Session privacy.*Private values hidden.*"

@@ -150,6 +150,14 @@ ADR status and delivery state answer different questions:
 | [0120](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0120-encode-network-free-midnight-dids-as-self-contained-state.md) Encode network-free Midnight DIDs as self-contained public state | Accepted | ADR-0003/0007/0008/0011/0036/0037/0047; issue #1134 | Canonical bounded long-form codec, protected-key creation, local resolution, headless contract, and network-free Dioxus journey implemented; legacy undeployed fixtures and reusable Ledger8 Rust replacement remain follow-up work |
 | [0121](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0121-adopt-private-docker-sandboxes-as-an-opt-in-pi-deploy-target.md) Adopt private Docker Sandboxes as an opt-in Pi deploy target | Accepted | ADR-0022/0096/0107; issues #198/#227/#655/#763 | Pins an opt-in, fail-closed private Docker Sandbox deploy target for isolated headless work while host-only signing, mobile, Tailnet, and repository mutation remain outside the sandbox |
 | [0122](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0122-compose-ledger-backed-midnight-dids-natively.md) Compose ledger-backed Midnight DIDs natively | Accepted | ADR-0015/0017/0037/0046/0118; issue #1137 | Replaces the external JavaScript composer with immutable Ledger8-compatible Rust deployment, maintenance, and generated Compact call composition across headless and mobile targets |
+| [0123](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0123-adopt-one-ledger9-ssi-cohort.md) Adopt one Ledger 9 SSI cohort | Accepted | ADR-0015/0118/0122; issues #1191–#1195 | Selects one immutable Ledger 9/Compact/ZK/identity graph, a read-only shared-stack attach contract, and a provider-first headless-to-iOS migration without compatibility shortcuts |
+| [0124](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0124-separate-public-midnight-routes-from-transport-authentication.md) Separate public Midnight routes from transport authentication | Proposed | ADR-0098/0118/0123; issue #1200 | Keeps PreProd profiles query-free and applies a runtime credential at exact native transport routes |
+
+## Draft proposals
+
+- [Coordinate ordered Midnight ledger operations](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/draft-coordinate-ordered-ledger-operations.md)
+  specifies finalized execution, indexed visibility, and restart recovery for
+  dependent writes, starting with native DID publication. [Issue #1232](https://github.com/betsudo/oxid/issues/1232)
 
 ## Current boundaries
 

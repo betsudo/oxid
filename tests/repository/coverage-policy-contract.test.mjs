@@ -100,6 +100,19 @@ const reviewedException = {
   removalCondition: "Remove when every executable changed line is covered.",
 };
 
+const nativeDidChangedLineException = {
+  id: "issue-1193-ledger9-did-changed-lines",
+  kind: "changed-lines",
+  packages: ["oxid-adapter-did-midnight", "oxid-composition"],
+  owner: "identity-maintainers",
+  issue: "https://github.com/MediaNoxLabs/oxid/issues/1193",
+  rationale: "PR #1196 moves the reviewed native DID runtime onto the pinned Ledger 9 cohort while #1193 completes the typed provider, finality, and resolver boundary. Focused runtime, composition, artifact-authentication, lint, and profile tests remain required, but the rewritten native call boundary and mobile composition surface do not yet meet the changed-line floor.",
+  compensatingTest: "Native DID adapter and composition tests, authenticated mobile artifact checks, strict clippy, strict UI profile validation, and the read-only Ledger 9 attach preflight remain required while #1193 closes the deterministic coverage gap.",
+  approval: "Bounded Ledger 9 migration exception tied to #1193; absolute package floors remain enforced and the repository floor is unchanged.",
+  expiry: "2026-12-18",
+  removalCondition: "Close #1193 with focused deterministic coverage for the Ledger 9 DID call, finality, resolver, and mobile composition paths, then remove this exception before expiry.",
+};
+
 test("policy pins the current-phase 70 percent floors, baseline placeholders, paths, diff semantics, and exceptions", async () => {
   const policy = await loadPolicy();
   const inventory = await discoverWorkspacePackageInventory(repoRoot);
@@ -129,7 +142,7 @@ test("policy pins the current-phase 70 percent floors, baseline placeholders, pa
     requireAncestor: true,
     range: "BASE...HEAD",
   });
-  assert.deepEqual(policy.exceptions, []);
+  assert.deepEqual(policy.exceptions, [nativeDidChangedLineException]);
 
   for (const mutation of [
     (copy) => { copy.packageFloorsPercent.core = 69; },

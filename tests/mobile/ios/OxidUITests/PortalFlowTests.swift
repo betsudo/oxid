@@ -42,6 +42,35 @@ final class PortalFlowTests: XCTestCase {
     }
 
     @MainActor
+    private func assertLocalPortalNamesHidden(in application: XCUIApplication) {
+        let maskedFirstName = application.buttons["Reveal First name locally"]
+        XCTAssertTrue(maskedFirstName.waitForExistence(timeout: 10))
+        XCTAssertFalse(application.staticTexts["John"].exists)
+        XCTAssertFalse(application.staticTexts["Doe"].exists)
+    }
+
+    @MainActor
+    private func exerciseLocalPortalNameReveal(in application: XCUIApplication) {
+        assertLocalPortalNamesHidden(in: application)
+        let reveal = application.buttons["Reveal First name locally"]
+        scrollTo(reveal, in: application)
+        reveal.tap()
+        XCTAssertTrue(application.staticTexts["John"].waitForExistence(timeout: 10))
+        XCTAssertFalse(application.staticTexts["Doe"].exists)
+
+        let hide = application.buttons["Hide First name"]
+        XCTAssertTrue(hide.waitForExistence(timeout: 10))
+        hide.tap()
+        XCTAssertTrue(application.staticTexts["John"].waitForNonExistence(timeout: 10))
+        assertLocalPortalNamesHidden(in: application)
+
+        // Leave the fixture claim visible so the restart test checks fresh masking.
+        reveal.tap()
+        XCTAssertTrue(application.staticTexts["John"].waitForExistence(timeout: 10))
+        XCTAssertFalse(application.staticTexts["Doe"].exists)
+    }
+
+    @MainActor
     private func application() -> XCUIApplication {
         let application = XCUIApplication(bundleIdentifier: applicationIdentifier)
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -85,20 +114,39 @@ final class PortalFlowTests: XCTestCase {
         }
         if createWallet.exists {
             createWallet.tap()
-            let publicDemo = application.buttons["Use public demo wallet"]
-            XCTAssertTrue(publicDemo.waitForExistence(timeout: 10))
-            publicDemo.tap()
             let createAndContinue = application.buttons["Create and continue"]
-            if !createAndContinue.waitForExistence(timeout: 3) {
-                createWallet.tap()
-            }
-            XCTAssertTrue(createAndContinue.waitForExistence(timeout: 7))
+            XCTAssertTrue(createAndContinue.waitForExistence(timeout: 10))
             createAndContinue.tap()
-            let enableProtection = application.buttons["Enable device protection"]
-            XCTAssertTrue(enableProtection.waitForExistence(timeout: 15))
-            enableProtection.tap()
+            WalletOnboardingFixture.completeDevelopmentRecoveryCeremony(
+                in: application,
+                timeout: 120
+            )
         }
         XCTAssertTrue(home.waitForExistence(timeout: 20))
+    }
+
+    private static func requestFixedGrant(for address: String) async throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:36301/fund")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "requestId": "ios-portal-\(UUID().uuidString.lowercased())",
+            "recipientAddress": address,
+        ])
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        guard http.statusCode == 200 else {
+            throw NSError(
+                domain: "OxidUITests.PortalFaucet",
+                code: http.statusCode,
+                userInfo: [NSLocalizedDescriptionKey: String(decoding: data, as: UTF8.self)]
+            )
+        }
+        let body = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        XCTAssertNotNil(body["result"], String(decoding: data, as: UTF8.self))
     }
 
     @MainActor
@@ -272,8 +320,7 @@ final class PortalFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testPrepareHolder() {
-        let application = application()
+    private func fundLocalHolder(in application: XCUIApplication) async throws {
         ensureProfile(in: application)
         application.buttons["Wallet"].tap()
         let activate = application.buttons["Activate protected Midnight account"]
@@ -282,22 +329,128 @@ final class PortalFlowTests: XCTestCase {
             activate.tap()
             XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 45))
         }
+        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 45))
+        application.buttons["Home"].tap()
+        let receive = application.buttons["Receive"]
+        XCTAssertTrue(receive.waitForExistence(timeout: 10))
+        receive.tap()
+        XCTAssertTrue(application.staticTexts["Receive assets"].waitForExistence(timeout: 10))
+
+        let addressPrefix = "Full validated raw Unshielded receive address "
+        let addressElement = application.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", addressPrefix))
+            .firstMatch
+        XCTAssertTrue(addressElement.waitForExistence(timeout: 15))
+        let address = String(addressElement.label.dropFirst(addressPrefix.count))
+        XCTAssertTrue(address.hasPrefix("mn_addr_undeployed1"))
+        try await Self.requestFixedGrant(for: address)
+        XCTAssertTrue(
+            application.staticTexts["Transfer confirmed"].waitForExistence(timeout: 180),
+            "The fresh Portal holder wallet did not observe its finalized NIGHT grant."
+        )
+        application.buttons["Close Receive"].firstMatch.tap()
+    }
+
+    @MainActor
+    private func openIdentities(in application: XCUIApplication) {
         application.buttons["Documents"].tap()
         let manage = application.buttons["Manage identities"]
         XCTAssertTrue(manage.waitForExistence(timeout: 10))
         scrollTo(manage, in: application)
         manage.tap()
+    }
+
+    @MainActor
+    private func startDidPublication(in application: XCUIApplication) {
         let createDid = application.buttons["Create a DID"]
         XCTAssertTrue(createDid.waitForExistence(timeout: 10))
         scrollTo(createDid, in: application)
         createDid.tap()
-        let confirmCreateDid = application.buttons["Create DID"]
+        let confirmCreateDid = application.buttons["Create Midnight DID"]
         XCTAssertTrue(confirmCreateDid.waitForExistence(timeout: 10))
         scrollTo(confirmCreateDid, in: application)
         confirmCreateDid.tap()
+    }
+
+    @MainActor
+    private func assertPublishedHolder(in application: XCUIApplication) {
         let copyDid = application.buttons["Copy DID"]
-        XCTAssertTrue(copyDid.waitForExistence(timeout: 30))
+        XCTAssertTrue(copyDid.waitForExistence(timeout: 1_500))
         XCTAssertTrue(application.staticTexts["Managed"].exists)
+        XCTAssertTrue(application.staticTexts["Standalone development · Midnight network"].exists)
+    }
+
+    @MainActor
+    func testPrepareHolder() async throws {
+        let application = application()
+        try await fundLocalHolder(in: application)
+        openIdentities(in: application)
+        startDidPublication(in: application)
+        assertPublishedHolder(in: application)
+    }
+
+    @MainActor
+    func testDidPublicationRecoversAcrossRestart() async throws {
+        let application = application()
+        try await fundLocalHolder(in: application)
+        openIdentities(in: application)
+        startDidPublication(in: application)
+        let partialProgress = application.staticTexts.matching(
+            NSPredicate(format: "label MATCHES %@", ".*\\([1-7] finalized, [0-7] observed\\).*")
+        ).firstMatch
+        XCTAssertTrue(
+            partialProgress.waitForExistence(timeout: 480),
+            "Publication did not expose partial finalized progress."
+        )
+        application.terminate()
+        XCTAssertTrue(application.wait(for: .notRunning, timeout: 15))
+        application.launch()
+        XCTAssertTrue(application.buttons["Documents"].waitForExistence(timeout: 30))
+        openIdentities(in: application)
+        let resume = application.buttons["Resume DID publication"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 30), "The pending publication was not restored.")
+        scrollTo(resume, in: application)
+        resume.tap()
+        let continuePublication = application.buttons["Continue DID publication"]
+        XCTAssertTrue(continuePublication.waitForExistence(timeout: 15))
+        scrollTo(continuePublication, in: application)
+        continuePublication.tap()
+        assertPublishedHolder(in: application)
+    }
+
+    @MainActor
+    func testFundedWalletRecoversAcrossRestart() {
+        let application = application()
+        let receive = application.buttons["Receive"]
+        let addressElement = application.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Full validated raw Unshielded receive address "))
+            .firstMatch
+        let dustReady = application.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", "DUST Ready", "DUST Ready, "))
+            .firstMatch
+
+        func readReceiveLabel() -> String {
+            application.buttons["Home"].tap()
+            XCTAssertTrue(receive.waitForExistence(timeout: 10))
+            receive.tap()
+            XCTAssertTrue(addressElement.waitForExistence(timeout: 15))
+            let label = addressElement.label
+            application.buttons["Close Receive"].firstMatch.tap()
+            return label
+        }
+
+        let before = readReceiveLabel()
+        application.buttons["Wallet"].tap()
+        XCTAssertTrue(dustReady.waitForExistence(timeout: 120), "Funded wallet did not reach DUST Ready.")
+        application.terminate()
+        XCTAssertTrue(application.wait(for: .notRunning, timeout: 15))
+        application.launch()
+        XCTAssertTrue(application.buttons["Wallet"].waitForExistence(timeout: 20))
+        application.buttons["Wallet"].tap()
+        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 45))
+        XCTAssertFalse(application.staticTexts["Restore this wallet to continue"].exists)
+        XCTAssertTrue(dustReady.waitForExistence(timeout: 180), "Funded wallet did not recover DUST after restart.")
+        XCTAssertTrue(readReceiveLabel() == before, "Public NIGHT receive address changed after restart.")
     }
 
     @MainActor
@@ -394,6 +547,52 @@ final class PortalFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testPasteAndIssue() {
+        let application = application()
+        ensureProfile(in: application)
+        application.buttons["Documents"].tap()
+        let addDocument = application.buttons["Add document"]
+        if addDocument.waitForExistence(timeout: 5) {
+            scrollTo(addDocument, in: application)
+            addDocument.tap()
+        }
+        let startAnotherOffer = application.buttons["Start another offer"]
+        if startAnotherOffer.waitForExistence(timeout: 5) {
+            scrollTo(startAnotherOffer, in: application)
+            startAnotherOffer.tap()
+        }
+
+        let offer = application.textViews["Credential offer URI"]
+        XCTAssertTrue(offer.waitForExistence(timeout: 15))
+        scrollTo(offer, in: application)
+        offer.tap()
+        offer.press(forDuration: 1)
+        let paste = application.menuItems["Paste"]
+        XCTAssertTrue(paste.waitForExistence(timeout: 10))
+        paste.tap()
+
+        let preview = application.buttons["Preview credential offer"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        XCTAssertTrue(preview.isEnabled)
+        scrollTo(preview, in: application)
+        preview.tap()
+
+        let consent = assertExactPreview(in: application)
+        scrollTo(consent, in: application)
+        consent.tap()
+        let issue = application.buttons["Accept and issue credential"]
+        XCTAssertTrue(issue.isEnabled)
+        scrollTo(issue, in: application)
+        issue.tap()
+        XCTAssertTrue(application.staticTexts[
+            "Credential issued, verified, and stored in the protected inventory."
+        ].waitForExistence(timeout: 100))
+        XCTAssertTrue(application.staticTexts["Saved to your wallet"].waitForExistence(timeout: 20))
+        assertSingleValidCredentialDetails(in: application)
+        exerciseLocalPortalNameReveal(in: application)
+    }
+
+    @MainActor
     func testRestored() {
         let application = application()
         restoredStatePhase("foreground")
@@ -410,6 +609,7 @@ final class PortalFlowTests: XCTestCase {
         application.buttons["Documents"].tap()
         restoredStatePhase("documents-selected")
         openSingleValidCredentialDetails(in: application)
+        assertLocalPortalNamesHidden(in: application)
         restoredStatePhase("restored-credential-visible")
         let marker = application.staticTexts["Credential reverification applied"]
         XCTAssertFalse(marker.exists)

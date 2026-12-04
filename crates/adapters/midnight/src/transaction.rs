@@ -16,15 +16,16 @@ use std::{
 use bech32::{Bech32m, primitives::decode::CheckedHrpstring};
 use midnight_base_crypto::{
     hash::HashOutput,
-    schnorr::{Signature, VerifyingKey},
+    schnorr::{Signature as SchnorrSignature, VerifyingKey},
     time::Timestamp,
 };
 use midnight_coin_structure::coin::{NIGHT, TokenType, UserAddress};
 use midnight_ledger::{
     dust::{DustPublicKey, DustSecretKey},
     structure::{
-        INITIAL_PARAMETERS, Intent, IntentHash, LedgerParameters, ProofPreimageMarker,
-        StandardTransaction, Transaction, UnshieldedOffer, UtxoOutput, UtxoSpend,
+        INITIAL_PARAMETERS, Intent, IntentHash, LedgerParameters, ProofPreimageMarker, Signature,
+        SignatureVerifyingKey, StandardTransaction, Transaction, UnshieldedOffer, UtxoOutput,
+        UtxoSpend,
     },
 };
 use midnight_serialize::Deserializable;
@@ -56,6 +57,7 @@ use crate::{
     SimulatedMidnightAccountSource, UnavailableMidnightAccountDeriver,
     UnavailableMidnightAccountSource, midnight_asset, network_by_id,
     shielded_sync::MidnightShieldedTransferRequest,
+    submission::MidnightPreBroadcastKind,
     submission_journal::{
         MidnightSubmissionJournalStore, StoredSubmissionJournalEntry, StoredSubmissionState,
         SubmissionJournalStoreError,
@@ -300,10 +302,21 @@ pub trait MidnightContractCallSubmissionPort: Send + Sync {
 }
 
 #[derive(Clone)]
+pub(crate) enum MidnightCompletionOrigin {
+    Transfer,
+    DustRegistration,
+    ContractCall {
+        profile_id: WalletProfileId,
+        draft_id: String,
+    },
+}
+
+#[derive(Clone)]
 pub(crate) struct MidnightCompletionRequest {
     pub(crate) transaction: LedgerTransaction,
     pub(crate) expires_at_seconds: u64,
     control: Arc<MidnightSubmissionControl>,
+    origin: MidnightCompletionOrigin,
 }
 
 impl MidnightCompletionRequest {
@@ -311,12 +324,43 @@ impl MidnightCompletionRequest {
         transaction: LedgerTransaction,
         expires_at_seconds: u64,
         control: Arc<MidnightSubmissionControl>,
+        origin: MidnightCompletionOrigin,
     ) -> Self {
         Self {
             transaction,
             expires_at_seconds,
             control,
+            origin,
         }
+    }
+
+    pub(crate) fn pre_broadcast_scope(&self) -> (MidnightPreBroadcastKind, &str, &str) {
+        let kind = match &self.origin {
+            MidnightCompletionOrigin::Transfer => MidnightPreBroadcastKind::Transfer,
+            MidnightCompletionOrigin::DustRegistration => {
+                MidnightPreBroadcastKind::DustRegistration
+            }
+            MidnightCompletionOrigin::ContractCall {
+                profile_id,
+                draft_id,
+            } => {
+                return (
+                    MidnightPreBroadcastKind::ContractCall,
+                    profile_id.as_str(),
+                    draft_id,
+                );
+            }
+        };
+        let attempt = &self.control.attempt;
+        (kind, attempt.profile_id.as_str(), attempt.draft_id.as_str())
+    }
+
+    pub(crate) fn network_id(&self) -> &str {
+        self.control.attempt.network_id.as_str()
+    }
+
+    pub(crate) fn planning_fingerprint(&self) -> [u8; 32] {
+        self.control.attempt.planning_fingerprint
     }
 
     pub(crate) fn cancellation_token(&self) -> Arc<AtomicBool> {
@@ -1106,6 +1150,10 @@ where
                     transaction: transaction.clone(),
                     expires_at_seconds,
                     control: Arc::clone(&control),
+                    origin: MidnightCompletionOrigin::ContractCall {
+                        profile_id: profile_id.clone(),
+                        draft_id: request.draft_id.clone(),
+                    },
                 },
                 dust_seed,
             )
@@ -1591,7 +1639,7 @@ where
     }
     let signature = decode_signature(&signature)?;
     let verifying_key = decode_verifying_key(account)?;
-    if !verifying_key.verify(&signing_payload, &signature) {
+    if !verify_signature(&verifying_key, &signing_payload, &signature) {
         return Err(WalletTransactionPortError::InvalidData);
     }
     let offer = if guaranteed {
@@ -1985,7 +2033,11 @@ where
         }
         let ledger_signature = decode_signature(&signature)?;
         let verifying_key = decode_verifying_key(&retained.account)?;
-        if !verifying_key.verify(retained.signing_payload.as_slice(), &ledger_signature) {
+        if !verify_signature(
+            &verifying_key,
+            retained.signing_payload.as_slice(),
+            &ledger_signature,
+        ) {
             return Err(WalletTransactionPortError::InvalidData);
         }
 
@@ -2108,6 +2160,7 @@ where
                                 transaction: transaction.clone(),
                                 expires_at_seconds,
                                 control: Arc::clone(&worker_control),
+                                origin: MidnightCompletionOrigin::Transfer,
                             },
                             dust_seed,
                         )
@@ -2684,12 +2737,13 @@ fn select_utxos(
 
 pub(crate) fn decode_verifying_key(
     account: &DerivedChainAccount,
-) -> Result<VerifyingKey, WalletTransactionPortError> {
+) -> Result<SignatureVerifyingKey, WalletTransactionPortError> {
     validate_account(account, account.network_id())?;
     VerifyingKey::deserialize(
         &mut Cursor::new(account.transaction_public_key().bytes()),
         0,
     )
+    .map(SignatureVerifyingKey::Schnorr)
     .map_err(|_| WalletTransactionPortError::InvalidData)
 }
 
@@ -2699,8 +2753,21 @@ pub(crate) fn decode_signature(
     if signature.bytes().len() != 64 {
         return Err(WalletTransactionPortError::InvalidData);
     }
-    Signature::deserialize(&mut Cursor::new(signature.bytes()), 0)
+    SchnorrSignature::deserialize(&mut Cursor::new(signature.bytes()), 0)
+        .map(Signature::Schnorr)
         .map_err(|_| WalletTransactionPortError::InvalidData)
+}
+
+pub(crate) fn verify_signature(
+    key: &SignatureVerifyingKey,
+    message: &[u8],
+    signature: &Signature,
+) -> bool {
+    matches!(
+        (key, signature),
+        (SignatureVerifyingKey::Schnorr(key), Signature::Schnorr(signature))
+            if key.verify(message, signature)
+    )
 }
 
 fn decode_recipient(
@@ -3681,6 +3748,127 @@ mod tests {
         assert_eq!(idempotent.transaction_hash, [7; 32]);
         assert_eq!(idempotent.block_hash, [9; 32]);
         assert_eq!(idempotent.block_height, 9);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn armed_contract_call_restart_reconciles_the_saved_hash_before_rebroadcast() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        struct CountedCompletion(Arc<AtomicUsize>);
+        impl MidnightTransactionCompleter for CountedCompletion {
+            fn complete(
+                &self,
+                _: MidnightCompletionRequest,
+                _: &[u8; 32],
+            ) -> Result<MidnightCompletionOutcome, WalletTransactionPortError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(WalletTransactionPortError::Unavailable)
+            }
+        }
+
+        struct ExactReconciler;
+        impl MidnightSubmissionReconciler for ExactReconciler {
+            fn reconcile(
+                &self,
+                entry: &StoredSubmissionJournalEntry,
+            ) -> Result<MidnightSubmissionReconciliation, WalletTransactionPortError> {
+                assert_eq!(entry.transaction_hash, [7; 32]);
+                assert_eq!(entry.anchor_block_hash, [8; 32]);
+                assert_eq!(entry.expires_at.value(), 1_800_000_000_000);
+                Ok(MidnightSubmissionReconciliation::Unresolved)
+            }
+        }
+
+        let completions = Arc::new(AtomicUsize::new(0));
+        let directory = std::env::temp_dir().join(format!(
+            "oxid-armed-contract-call-restart-{}",
+            std::process::id()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let config =
+            crate::MidnightSubmissionJournalConfig::new(directory.join("journal.json")).unwrap();
+        let reopen = || {
+            Arc::new(
+                crate::submission_journal::JsonMidnightSubmissionJournalStore::new(config.clone()),
+            )
+        };
+        let draft_id = "did-restart-armed";
+        let (journal_profile, journal_draft) =
+            contract_call_journal_ids(&profile(), draft_id).unwrap();
+        let expires_at = UnixTimestampMillis::new(1_800_000_000_000);
+        let updated_at = UnixTimestampMillis::new(2_000);
+
+        let control = MidnightSubmissionControl::new(
+            MidnightSubmissionAttempt {
+                profile_id: journal_profile,
+                network_id: network_id("undeployed").unwrap(),
+                draft_id: journal_draft,
+                planning_fingerprint: [6; 32],
+                expires_at,
+                updated_at,
+            },
+            reopen(),
+        );
+        let restore = || {
+            submittable_adapter(Arc::new(CountedCompletion(completions.clone())))
+                .with_submission_recovery(reopen(), Arc::new(ExactReconciler))
+        };
+        // No attempt is durable before begin_broadcast. Simulate the
+        // reread a recovered coordinator performs before rebuilding.
+        assert_eq!(
+            restore().reconcile_contract_call_submission(profile().as_str(), draft_id),
+            Err(WalletTransactionPortError::DraftNotFound)
+        );
+        // Simulate termination after arming the journal and before sending.
+        control
+            .begin_broadcast(42, [7; 32], [8; 32], WalletTransferSubmissionMode::Live)
+            .unwrap();
+        drop(control);
+
+        let restored = restore();
+        let unresolved = restored
+            .reconcile_contract_call_submission(profile().as_str(), draft_id)
+            .unwrap();
+        assert_eq!(
+            unresolved.state,
+            MidnightContractCallSubmissionState::OutcomeUnknown
+        );
+        assert_eq!(unresolved.transaction_hash, Some([7; 32]));
+        assert_eq!(
+            restore()
+                .contract_call_submission_status(profile().as_str(), draft_id)
+                .unwrap(),
+            unresolved
+        );
+        let funded = restored
+            .fund_contract_call(MidnightContractCallFundingRequest::new(
+                profile().as_str(),
+                "undeployed",
+                1_800_000_000,
+                true,
+                serialized_contract_call_with_night_shortfall(1),
+            ))
+            .unwrap()
+            .into_transaction();
+        assert_eq!(
+            restored.complete_contract_call(MidnightContractCallSubmissionRequest::new(
+                profile().as_str(),
+                "undeployed",
+                draft_id,
+                [6; 32],
+                expires_at,
+                updated_at,
+                funded,
+            )),
+            Err(WalletTransactionPortError::SubmissionOutcomeUnknown)
+        );
+        assert_eq!(completions.load(Ordering::SeqCst), 0);
+        std::fs::remove_file(config.path()).unwrap();
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]

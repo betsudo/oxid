@@ -5,12 +5,132 @@
     { pkgs, self', ... }:
     let
       midnightDidPackages = inputs.midnight-did-toolchain.packages.${pkgs.stdenv.hostPlatform.system};
+      rustToolchain = inputs.fenix.packages.${pkgs.stdenv.hostPlatform.system}.toolchainOf {
+        channel = "1.99.0";
+        sha256 = "sha256-zm3dyIY2T414ZRR3EhLOvptzG6gta4WZUcawzMUWtqI=";
+      };
+      rustPlatform = pkgs.makeRustPlatform {
+        cargo = rustToolchain.cargo;
+        rustc = rustToolchain.rustc;
+      };
+      compactSource =
+        (builtins.fromJSON (builtins.readFile ../../config/midnight-integration-compatibility.json))
+        .wallet.compact;
+      # Match both fields in nixpkgs' vendor lookup. One Ledger Git tree
+      # contains midnight-transient-crypto 2.2.0 and 3.1.0.
+      cargoVendorPath = pkgs.path + "/pkgs/build-support/rust";
+      cargoVendorSource = builtins.readFile (cargoVendorPath + "/import-cargo-lock.nix");
+      lookupByName = ''select(.name == "''${pkg.name}")'';
+      lookupByVersion = ''select(.name == "''${pkg.name}" and .version == "''${pkg.version}")'';
+      flatVendorLink = ''ln -s "$crate" $out/$(basename "$crate" | cut -c 34-)'';
+      flatGitSourceConfig = ''cat "$crate/.cargo-config" >> $out/.cargo/config.toml'';
+      # Keep the indentation of nixpkgs' enclosing string so its shell
+      # heredocs still start and end at column zero after Nix parses it.
+      indentVendorScript =
+        script: builtins.replaceStrings [ "\n" ] [ "\n              " ] (pkgs.lib.removeSuffix "\n" script);
+      versionedCargoVendor =
+        assert builtins.length (pkgs.lib.splitString lookupByName cargoVendorSource) == 3;
+        assert builtins.length (pkgs.lib.splitString flatVendorLink cargoVendorSource) == 2;
+        assert builtins.length (pkgs.lib.splitString flatGitSourceConfig cargoVendorSource) == 2;
+        import (
+          builtins.toFile "oxid-import-cargo-lock.nix" (
+            builtins.replaceStrings
+              [
+                lookupByName
+                flatVendorLink
+                flatGitSourceConfig
+                "  jq,\n"
+                "readFile ./replace-workspace-values.py"
+              ]
+              [
+                lookupByVersion
+                # Cargo directory sources are indexed by name and version.
+                # A Git package must not shadow its crates.io counterpart.
+                (indentVendorScript ''
+                  destination="$out"
+                  if [ -e "$crate/.cargo-config" ]; then
+                    sourceHash=$(sha256sum "$crate/.cargo-config" | cut -d' ' -f1)
+                    destination="$out/.cargo/git-$sourceHash"
+                    mkdir -p "$destination"
+                  fi
+                  ln -sT "$crate" "$destination/$(basename "$crate" | cut -c 34-)"
+                '')
+                (indentVendorScript ''
+                  sed "s/^replace-with = \"vendored-sources\"$/replace-with = \"vendored-git-$sourceHash\"/" \
+                    "$crate/.cargo-config" >> "$out/.cargo/config.toml"
+                  printf '\n[source.vendored-git-%s]\ndirectory = "cargo-vendor-dir/.cargo/git-%s"\n' \
+                    "$sourceHash" "$sourceHash" >> "$out/.cargo/config.toml"
+                '')
+                "  jq,\n  workspaceValuesSource,\n"
+                "workspaceValuesSource"
+              ]
+              cargoVendorSource
+          )
+        );
+      buildRustPackage = rustPlatform.buildRustPackage.override {
+        importCargoLock = pkgs.buildPackages.callPackage versionedCargoVendor {
+          inherit (rustToolchain) cargo;
+          workspaceValuesSource = builtins.readFile (cargoVendorPath + "/replace-workspace-values.py");
+          # The legacy crate includes a public parameter from a sibling
+          # directory in Ledger's Git tree. Preserve those bytes in its
+          # standalone vendored package.
+          runCommand =
+            name: attrs: script:
+            pkgs.buildPackages.runCommand name attrs (
+              script
+              + pkgs.lib.optionalString (name == "midnight-transient-crypto-2.2.0") ''
+                # The crates.io package has the same name and version. Only
+                # the Git vendor recipe sets tree to the crate source path.
+                if [[ -v tree ]]; then
+                  parameter=bls_midnight_2p14
+                  install -D -m 444 "$tree/../transient-crypto/static/$parameter" "$out/static/$parameter"
+                  chmod u+w "$out/src"
+                  substituteInPlace "$out/src/proofs.rs" \
+                    --replace-fail "../../transient-crypto/static/$parameter" "../static/$parameter"
+                fi
+              ''
+              # These ZK crates inherit the workspace license. The Git vendor
+              # recipe copies the crate directory and rewrites license-file
+              # to LICENSE, so carry the original workspace file into it.
+              + pkgs.lib.optionalString (builtins.elem name [
+                "midnight-circuits-7.3.0"
+                "midnight-zk-stdlib-2.4.0"
+              ]) ''
+                if [[ -v tree && ! -e "$out/LICENSE" ]]; then
+                  install -m 444 "$tree/../LICENSE" "$out/LICENSE"
+                fi
+              ''
+            );
+          # Compact's retained CI evidence mentions Nix store paths. Fetch the
+          # reviewed Git tree directly so the evidence does not enter a fetchgit
+          # fixed-output derivation. Keep the exact revision and NAR hash.
+          fetchgit =
+            source:
+            if source.url == compactSource.repository && source.rev == compactSource.revision then
+              (builtins.fetchTree {
+                type = "git";
+                inherit (source) url rev;
+                allRefs = true;
+                submodules = true;
+                narHash = source.sha256;
+              }).outPath
+            else
+              pkgs.fetchgit source;
+        };
+      };
       midnightDidCompactArtifacts = pkgs.callPackage ./midnight-did-compact-artifacts.nix { };
+      midnightDidLedger9Zkir = pkgs.callPackage ./midnight-did-ledger9-zkir.nix {
+        midnightIdentitySource = inputs.midnight-identity-ledger9;
+        zkirCompiler = inputs.midnight-zkir-ledger9.packages.${pkgs.stdenv.hostPlatform.system}.zkir;
+        publicParams =
+          inputs.midnight-zkir-ledger9.packages.${pkgs.stdenv.hostPlatform.system}.public-params;
+      };
       cargoOutputHashes = {
-        "midnight-base-crypto-1.0.1" = "sha256-KVp5T/m9NzzUwn4dnlp5IVy9DoticxIquio7ms6g+1Q=";
-        "midnight-compact-runtime-0.16.102" = "sha256-e+2iLWOlwQGpbrsJvNN5ryAxm2jzBlE6g+eQC8x3l6I=";
-        "midnight-did-domain-0.5.0" = "sha256-eMZ7YjJ1QrWsBJu1cWOPHsU3zeyNa49aAKmV7+ZTNq8=";
-        "midnight-proofs-0.7.3" = "sha256-FWFXBZAoYmJJYuAry70jAKXPGhn6qSA18luxg3XalO4=";
+        "midnight-base-crypto-1.1.1" = "sha256-vcEV7IsLsZtMH21ciGTwuUV94tc0lz6a3TBq2rifHnA=";
+        "midnight-compact-runtime-0.2.0" = "sha256-LYh/2+sspJ3dhtA4X8XywR4KXePmOhyGv0YJpXO9pHs=";
+        "midnight-did-domain-0.5.0" = "sha256-/JbzbQP5/w1hzMiIQYwRokCX6hIbjPl1c59Tyltg4k0=";
+        "midnight-proofs-0.8.2" = "sha256-zn4WN8z9q2Zxw4yOKm3ulI327CZV6UAJrhNNVIlHzWo=";
+        "midnight-zkir-3.2.1" = "sha256-gVoIbElLKV+CNpqLyvDoVr8er8b8b+86b2pOvqtpfHA=";
       };
       presentationCompactArtifacts = pkgs.callPackage ./presentation-compact-artifacts.nix {
         compactMidnight = midnightDidPackages.compact-midnight;
@@ -18,18 +138,7 @@
         midnightCircuitParams = midnightDidPackages.midnight-circuit-params;
         midnightVcSource = inputs.midnight-verifiable-credentials;
       };
-      passportVaultCompactArtifacts = pkgs.callPackage ./passport-vault-compact-artifacts.nix {
-        compactMidnight = midnightDidPackages.compact-midnight;
-        compactToolchain = midnightDidPackages.compact-toolchain;
-        midnightCircuitParams = midnightDidPackages.midnight-circuit-params;
-        midnightVcSource = inputs.midnight-verifiable-credentials;
-        passportVaultSource = ../../contracts/passport-vault;
-      };
-      passportVaultCallComposer = pkgs.callPackage ./passport-vault-call-composer.nix {
-        inherit passportVaultCompactArtifacts;
-        vaultContractStateFixture = ../../fixtures/passport-vault/contract-state-v1.hex;
-      };
-      oxidApp = pkgs.rustPlatform.buildRustPackage {
+      oxidApp = buildRustPackage {
         pname = "oxid";
         version = "0.2.0";
         src = pkgs.lib.cleanSource ../..;
@@ -43,9 +152,6 @@
           "oxid-app"
         ];
         cargoTestFlags = [ "--workspace" ];
-        OXID_PASSPORT_VAULT_ARTIFACTS_DIR = passportVaultCompactArtifacts;
-        OXID_PASSPORT_VAULT_COMPOSER = "${passportVaultCallComposer}/bin/oxid-passport-vault-call-composer";
-
         nativeBuildInputs = [ pkgs.pkg-config ] ++ linuxNativeBuildInputs;
         buildInputs = [ pkgs.openssl ] ++ linuxBuildInputs;
 
@@ -62,7 +168,7 @@
           mainProgram = "oxid-app";
         };
       };
-      brandCheck = pkgs.rustPlatform.buildRustPackage {
+      brandCheck = buildRustPackage {
         pname = "oxid-brand-check";
         version = "0.2.0";
         src = pkgs.lib.cleanSource ../..;
@@ -121,7 +227,7 @@
 
         brand-check = brandCheck;
 
-        headless = pkgs.rustPlatform.buildRustPackage {
+        headless = buildRustPackage {
           pname = "oxid-headless";
           version = "0.2.0";
           src = pkgs.lib.cleanSource ../..;
@@ -155,9 +261,7 @@
 
         midnight-did-compact-artifacts = midnightDidCompactArtifacts;
 
-        passport-vault-compact-artifacts = passportVaultCompactArtifacts;
-
-        passport-vault-call-composer = passportVaultCallComposer;
+        midnight-did-ledger9-zkir = midnightDidLedger9Zkir;
 
         dioxus-cli = pkgs.dioxus-cli;
 
@@ -180,8 +284,7 @@
         });
         presentation-compact-artifacts = presentationCompactArtifacts;
         midnight-did-compact-artifacts = midnightDidCompactArtifacts;
-        passport-vault-compact-artifacts = passportVaultCompactArtifacts;
-        passport-vault-call-composer = passportVaultCallComposer;
+        midnight-did-ledger9-zkir = midnightDidLedger9Zkir;
         brand-packs =
           pkgs.runCommand "oxid-brand-packs-check"
             {

@@ -7,20 +7,19 @@
 //! remain owned by `oxid-adapter-midnight`. Controller and maintenance secrets
 //! are borrowed only inside the custody callback and never cross this adapter.
 
-use std::{
-    fmt,
-    sync::{Arc, Mutex},
-};
+use std::{fmt, sync::Arc};
 
-use midnight_base_crypto::{hash::HashOutput, signatures::VerifyingKey, time::Timestamp};
-use midnight_compact_runtime::{ContractAddress, Fr, WitnessContext};
+use midnight_base_crypto::{schnorr::VerifyingKey, time::Timestamp};
+use midnight_compact_runtime as runtime;
 use midnight_did_jubjub_schnorr::derive_public_key_from_seed;
-use midnight_did_runtime::{
-    BackendError, DidAuthorizationSigner, DidPrivateStateStore, GeneratedDidExecutor,
-    LedgerDeploymentConfig,
+use midnight_did_runtime::ledger_contract;
+use midnight_ledger::structure::{
+    ContractDeploy, Intent, ProofPreimageMarker, Signature, StandardTransaction, Transaction,
 };
-use midnight_ledger::structure::{Intent, ProofPreimageMarker, StandardTransaction, Transaction};
-use midnight_onchain_state::state::ContractMaintenanceAuthority;
+use midnight_onchain_state::state::{
+    ContractMaintenanceAuthority, ContractMaintenanceVerifyingKey, ContractOperation,
+    ContractState, EntryPointBuf,
+};
 use midnight_storage::{DefaultDB, storage::HashMap as LedgerHashMap};
 use midnight_transient_crypto::{commitment::PedersenRandomness, curve::EmbeddedGroupAffine};
 use oxid_identity_application::DidLifecyclePortError;
@@ -33,6 +32,10 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::{
+    compact_artifacts::{
+        MidnightDidCompactArtifactError, MidnightDidCompactArtifacts, NATIVE_DID_CIRCUITS,
+        decode_verifier_key,
+    },
     custody::{controller_path, maintenance_path, recovery_path, replay_randomness_path},
     protected_randomness::{ProtectedDeterministicRng, derive_seed, maintenance_signing_key},
 };
@@ -42,12 +45,8 @@ const MAX_TRANSACTION_BYTES: usize = 16 * 1024 * 1024;
 const DEPLOY_NONCE_DOMAIN: &[u8] = b"oxid:did-deploy:contract-nonce:v1";
 const DEPLOY_INTENT_DOMAIN: &[u8] = b"oxid:did-deploy:intent-rng:v1";
 
-type LedgerTransaction = Transaction<
-    midnight_base_crypto::schnorr::Signature,
-    ProofPreimageMarker,
-    PedersenRandomness,
-    DefaultDB,
->;
+type LedgerTransaction = Transaction<Signature, ProofPreimageMarker, PedersenRandomness, DefaultDB>;
+type InitialOperations = LedgerHashMap<EntryPointBuf, ContractOperation, DefaultDB>;
 
 /// Stable inputs that must be journaled before a deployment is submitted.
 ///
@@ -185,12 +184,37 @@ impl NativeMidnightDidDeploymentPlan {
 /// Composes a contract deploy while keeping all controller material in custody.
 pub struct NativeMidnightDidDeploymentComposer {
     custody: Arc<dyn WalletDerivedSecretUsePort>,
+    initial_operations: Option<InitialOperations>,
 }
 
 impl NativeMidnightDidDeploymentComposer {
     #[must_use]
     pub const fn new(custody: Arc<dyn WalletDerivedSecretUsePort>) -> Self {
-        Self { custody }
+        Self {
+            custody,
+            initial_operations: None,
+        }
+    }
+
+    /// Installs the four native DID verifiers at construction, including deactivation.
+    /// Pin the artifact bundle alongside the replay recipe: its verifier table
+    /// contributes to the deployed address and the transaction fingerprint.
+    pub fn new_with_initial_verifiers(
+        custody: Arc<dyn WalletDerivedSecretUsePort>,
+        artifacts: &MidnightDidCompactArtifacts,
+    ) -> Result<Self, MidnightDidCompactArtifactError> {
+        let mut operations = InitialOperations::new();
+        for circuit in NATIVE_DID_CIRCUITS {
+            let verifier = decode_verifier_key(&artifacts.verifier_key(circuit)?)?;
+            operations = operations.insert(
+                EntryPointBuf(circuit.artifact_id().as_bytes().to_vec()),
+                ContractOperation::new(Some(verifier), None),
+            );
+        }
+        Ok(Self {
+            custody,
+            initial_operations: Some(operations),
+        })
     }
 
     pub fn compose(
@@ -242,6 +266,9 @@ impl NativeMidnightDidDeploymentComposer {
                     controller_public_key,
                     recovery_public_key,
                     maintenance_key.clone(),
+                    self.initial_operations
+                        .clone()
+                        .unwrap_or_else(InitialOperations::new),
                     secret,
                 ) {
                     Ok(plan) => result = Some(plan),
@@ -265,6 +292,7 @@ fn compose_with_protected_randomness(
     controller_public_key: EmbeddedGroupAffine,
     recovery_public_key: EmbeddedGroupAffine,
     maintenance_key: VerifyingKey,
+    initial_operations: InitialOperations,
     replay_secret: &[u8; 32],
 ) -> Result<NativeMidnightDidDeploymentPlan, DidLifecyclePortError> {
     let nonce = derive_seed(replay_secret, DEPLOY_NONCE_DOMAIN, &request.nonce_recipe)
@@ -276,22 +304,22 @@ fn compose_with_protected_randomness(
         recovery_public_key,
         timestamp_millis: request.created_at_millis,
     };
-    let executor = GeneratedDidExecutor::new(
-        NativeDidWitnesses,
-        Arc::new(NativeDidPrivateStateStore(Mutex::new(private_state))),
-        Arc::new(ConstructorOnlySigner),
-        ContractAddress::default(),
-    );
-    let deployment = executor.deployment_request().map_err(map_backend_error)?;
-    let deploy = deployment.to_contract_deploy(LedgerDeploymentConfig {
-        operations: LedgerHashMap::new(),
-        maintenance_authority: ContractMaintenanceAuthority {
+    let initial = ledger_contract::initial_state(
+        runtime::context::ConstructorContext::new(private_state),
+        &NativeDidWitnesses,
+    )
+    .map_err(|_| DidLifecyclePortError::InvalidOperation)?;
+    let contract = ContractState::new(
+        initial.ledger_state.get_ref().clone(),
+        initial_operations,
+        ContractMaintenanceAuthority {
             threshold: 1,
-            committee: vec![maintenance_key],
+            committee: vec![ContractMaintenanceVerifyingKey::Schnorr(maintenance_key)],
             counter: 0,
         },
-        nonce: HashOutput(*nonce),
-    });
+    );
+    let mut deploy_rng = ProtectedDeterministicRng::new(nonce);
+    let deploy = ContractDeploy::new(&mut deploy_rng, contract);
     let address = deploy.address().0.0;
     let did = MidnightDid::parse(format!(
         "did:midnight:{}:{}",
@@ -339,90 +367,80 @@ struct NativeDidPrivateState {
 #[derive(Clone, Copy)]
 struct NativeDidWitnesses;
 
-impl midnight_did_runtime::contract::Witnesses<NativeDidPrivateState> for NativeDidWitnesses {
-    fn get_schnorr_reduction<'a>(
+impl ledger_contract::Witnesses<NativeDidPrivateState> for NativeDidWitnesses {
+    fn getSchnorrReduction(
         &self,
-        _: &WitnessContext<midnight_did_runtime::contract::Ledger<'a>, NativeDidPrivateState>,
-        _: Fr,
-    ) -> (NativeDidPrivateState, (u8, u128)) {
-        unreachable!("unreachable for the pinned Ledger8 DID Compact output")
+        context: runtime::context::WitnessContext<
+            '_,
+            NativeDidPrivateState,
+            ledger_contract::LedgerView<'_>,
+        >,
+        challenge_hash: runtime::Field,
+    ) -> (
+        NativeDidPrivateState,
+        (
+            runtime::BoundedUint<127>,
+            runtime::WideUint<
+                1329227995784915872903807060280344575u128,
+                340282366920938463463374607431768211455u128,
+            >,
+        ),
+    ) {
+        let mut bytes = challenge_hash.as_le_bytes();
+        bytes.resize(32, 0);
+        let quotient = runtime::BoundedUint::new(bytes[31] as u128)
+            .expect("field quotient fits the generated bound");
+        bytes[31] = 0;
+        let remainder = runtime::WideUint::from_le_bytes(&bytes)
+            .expect("field remainder fits the generated bound");
+        (context.private_state.clone(), (quotient, remainder))
     }
 
-    fn local_controller_public_key<'a>(
+    fn localControllerPublicKey(
         &self,
-        context: &WitnessContext<midnight_did_runtime::contract::Ledger<'a>, NativeDidPrivateState>,
-    ) -> (NativeDidPrivateState, EmbeddedGroupAffine) {
+        context: runtime::context::WitnessContext<
+            '_,
+            NativeDidPrivateState,
+            ledger_contract::LedgerView<'_>,
+        >,
+    ) -> (NativeDidPrivateState, runtime::JubjubPoint) {
         (
             context.private_state.clone(),
-            context.private_state.controller_public_key,
+            context.private_state.controller_public_key.into(),
         )
     }
 
-    fn local_recovery_authority_public_key<'a>(
+    fn localRecoveryAuthorityPublicKey(
         &self,
-        context: &WitnessContext<midnight_did_runtime::contract::Ledger<'a>, NativeDidPrivateState>,
-    ) -> (NativeDidPrivateState, EmbeddedGroupAffine) {
+        context: runtime::context::WitnessContext<
+            '_,
+            NativeDidPrivateState,
+            ledger_contract::LedgerView<'_>,
+        >,
+    ) -> (NativeDidPrivateState, runtime::JubjubPoint) {
         (
             context.private_state.clone(),
-            context.private_state.recovery_public_key,
+            context.private_state.recovery_public_key.into(),
         )
     }
 
-    fn current_timestamp<'a>(
+    fn currentTimestamp(
         &self,
-        context: &WitnessContext<midnight_did_runtime::contract::Ledger<'a>, NativeDidPrivateState>,
-    ) -> (NativeDidPrivateState, u64) {
+        context: runtime::context::WitnessContext<
+            '_,
+            NativeDidPrivateState,
+            ledger_contract::LedgerView<'_>,
+        >,
+    ) -> (
+        NativeDidPrivateState,
+        runtime::BoundedUint<18446744073709551615>,
+    ) {
         (
             context.private_state.clone(),
-            context.private_state.timestamp_millis,
+            runtime::BoundedUint::new(context.private_state.timestamp_millis as u128)
+                .expect("u64 timestamp fits the generated bound"),
         )
     }
-}
-
-struct NativeDidPrivateStateStore(Mutex<NativeDidPrivateState>);
-
-impl DidPrivateStateStore<NativeDidPrivateState> for NativeDidPrivateStateStore {
-    fn load(&self) -> Result<NativeDidPrivateState, BackendError> {
-        self.0
-            .lock()
-            .map(|state| state.clone())
-            .map_err(|_| BackendError::Other("DID private-state lock poisoned".to_owned()))
-    }
-
-    fn store(&self, state: NativeDidPrivateState) -> Result<(), BackendError> {
-        *self
-            .0
-            .lock()
-            .map_err(|_| BackendError::Other("DID private-state lock poisoned".to_owned()))? =
-            state;
-        Ok(())
-    }
-}
-
-struct ConstructorOnlySigner;
-
-impl DidAuthorizationSigner for ConstructorOnlySigner {
-    fn sign_controller(
-        &self,
-        _: [Fr; 4],
-    ) -> Result<midnight_compact_runtime::SchnorrSignature, BackendError> {
-        Err(BackendError::Other(
-            "constructor must not request controller authorization".to_owned(),
-        ))
-    }
-
-    fn sign_recovery(
-        &self,
-        _: [Fr; 4],
-    ) -> Result<midnight_compact_runtime::SchnorrSignature, BackendError> {
-        Err(BackendError::Other(
-            "constructor must not request recovery authorization".to_owned(),
-        ))
-    }
-}
-
-fn map_backend_error(_: BackendError) -> DidLifecyclePortError {
-    DidLifecyclePortError::InvalidOperation
 }
 
 const fn map_security_error(error: WalletSecurityPortError) -> DidLifecyclePortError {
@@ -444,7 +462,7 @@ const fn map_security_error(error: WalletSecurityPortError) -> DidLifecyclePortE
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{io::Cursor, sync::Mutex};
 
     use oxid_wallet_application::{WalletDerivedSecretUsePort, WalletHdPath};
 
@@ -528,6 +546,33 @@ mod tests {
             first_transaction.as_slice()
         );
         assert_eq!(custody.paths.lock().expect("paths").len(), 8);
+    }
+
+    #[test]
+    fn composed_deploy_preserves_ledger_balance_across_serialization() {
+        let transaction =
+            NativeMidnightDidDeploymentComposer::new(Arc::new(RecordingCustody::new()))
+                .compose(&request())
+                .expect("deployment")
+                .into_transaction();
+        let mut cursor = Cursor::new(transaction.as_slice());
+        let decoded: LedgerTransaction = midnight_serialize::tagged_deserialize(&mut cursor)
+            .expect("decode deployment transaction");
+        assert_eq!(
+            usize::try_from(cursor.position()).expect("cursor"),
+            transaction.len()
+        );
+        decoded.balance(None).expect("deployment balance");
+
+        let mut encoded = Vec::new();
+        midnight_serialize::tagged_serialize(&decoded, &mut encoded)
+            .expect("re-encode deployment transaction");
+        let mut cursor = Cursor::new(encoded.as_slice());
+        let round_trip: LedgerTransaction = midnight_serialize::tagged_deserialize(&mut cursor)
+            .expect("decode round-trip deployment transaction");
+        round_trip
+            .balance(None)
+            .expect("round-trip deployment balance");
     }
 
     #[test]

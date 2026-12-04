@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use base64::{Engine as _, engine::general_purpose};
+use oxid_identity_application::MidnightNetwork;
 use sha2::{Digest as _, Sha256};
 
 use super::*;
@@ -124,6 +124,138 @@ fn deployment_manifest_requires_exact_digest_source_profile_and_canonical_public
             Some(PortalDeploymentManifestError::SourceLockMismatch)
         );
     }
+}
+
+#[test]
+fn ledger9_source_requires_pinned_local_or_authenticated_tailnet_routes() {
+    let tree = "4f9952cebd0e9cc8a82ec9d459d2eadc9cce8adb";
+    let provenance = "70f67a9f339ca0756ca4d10f5bef9dea769746094076288b8f571d93cb9c51fc";
+    let manifest = String::from_utf8(manifest_bytes("http://127.0.0.1:8090"))
+        .unwrap()
+        .replace(
+            PORTAL_INTEGRATION_COMMIT,
+            "154ad777456ab40ab2f46a8b94959ae63b14a459",
+        )
+        .replace(PORTAL_INTEGRATION_TREE, tree)
+        .replace(PORTAL_PROVENANCE_SHA256, provenance)
+        .replace(
+            r#""issuerResolverOrigin":"http://127.0.0.1:8090""#,
+            r#""issuerResolverOrigin":"http://127.0.0.1:9092""#,
+        );
+    let authenticate = |manifest: &str| {
+        let bytes = manifest.as_bytes();
+        PortalDeploymentManifest::from_bytes(bytes, &sha256(bytes))
+    };
+    let authenticated = authenticate(&manifest).expect("exact Ledger 9 manifest authenticates");
+    assert_eq!(authenticated.issuer_origin(), "http://127.0.0.1:8090");
+    assert_eq!(
+        authenticated.issuer_resolver_origin(),
+        "http://127.0.0.1:9092"
+    );
+    for (expected, replacement, error) in [
+        (
+            tree,
+            PORTAL_INTEGRATION_TREE,
+            PortalDeploymentManifestError::SourceLockMismatch,
+        ),
+        (
+            provenance,
+            PORTAL_PROVENANCE_SHA256,
+            PortalDeploymentManifestError::SourceLockMismatch,
+        ),
+        (
+            "http://127.0.0.1:8090",
+            "https://issuer.example",
+            PortalDeploymentManifestError::InvalidOrigin,
+        ),
+        (
+            "http://127.0.0.1:9092",
+            "http://127.0.0.1:9093",
+            PortalDeploymentManifestError::InvalidOrigin,
+        ),
+    ] {
+        assert_eq!(
+            authenticate(&manifest.replace(expected, replacement)).err(),
+            Some(error)
+        );
+    }
+
+    let tailnet_origin = "https://wallet-demo.example.ts.net:11003";
+    let tailnet_manifest = manifest
+        .replace("http://127.0.0.1:8090", tailnet_origin)
+        .replace(
+            "http://127.0.0.1:9092",
+            &format!("{tailnet_origin}/issuer-resolver"),
+        );
+    let authenticate_tailnet = |manifest: &str, origin: &str| {
+        let bytes = manifest.as_bytes();
+        PortalDeploymentManifest::from_tailnet_bytes(bytes, &sha256(bytes), origin)
+    };
+    let authenticated = authenticate_tailnet(&tailnet_manifest, tailnet_origin)
+        .expect("exact Ledger 9 Tailnet routes authenticate");
+    assert!(authenticated.is_ledger9_tailnet());
+    assert!(PortalOid4vciClientFactory::new(authenticated).is_ok());
+    assert_eq!(
+        authenticate(&tailnet_manifest).err(),
+        Some(PortalDeploymentManifestError::InvalidOrigin)
+    );
+    assert_eq!(
+        authenticate_tailnet(&tailnet_manifest, "https://other.example.ts.net:11003").err(),
+        Some(PortalDeploymentManifestError::InvalidOrigin)
+    );
+    assert_eq!(
+        authenticate_tailnet(
+            &tailnet_manifest.replace("/issuer-resolver", "/other"),
+            tailnet_origin
+        )
+        .err(),
+        Some(PortalDeploymentManifestError::InvalidOrigin)
+    );
+}
+
+#[test]
+fn rc6_portal_source_authenticates_the_exact_preprod_routes() {
+    let origin = "https://wallet-demo.example.ts.net:12015";
+    let resolver = format!("{origin}/issuer-resolver");
+    let metadata = format!("{origin}/.well-known/openid-credential-issuer");
+    let tree = "ebc4c13036a06a7200183b2bee64234f7f847f31";
+    let manifest = String::from_utf8(manifest_bytes(origin))
+        .expect("canonical manifest")
+        .replace("did:midnight:undeployed:", "did:midnight:preprod:")
+        .replace(
+            PORTAL_INTEGRATION_COMMIT,
+            "4ea7fb0d03f5e46e4251876f480ee65aadcc4401",
+        )
+        .replace(PORTAL_INTEGRATION_TREE, tree)
+        .replace(
+            PORTAL_PROVENANCE_SHA256,
+            "414d113c24f5442954286d2156b91a0dfd52a86e7607f7b3052d62c4878e96b5",
+        )
+        .replace(
+            &format!(r#""issuerResolverOrigin":"{origin}""#),
+            &format!(r#""issuerResolverOrigin":"{resolver}""#),
+        );
+    let authenticate = |manifest: &str, resolver: &str| {
+        let bytes = manifest.as_bytes();
+        PortalDeploymentManifest::from_public_bytes(
+            bytes,
+            &sha256(bytes),
+            MidnightNetwork::Preprod,
+            &metadata,
+            resolver,
+        )
+    };
+
+    let admitted = authenticate(&manifest, &resolver).expect("exact rc6 PreProd deployment");
+    assert!(admitted.uses_ledger9_jubjub_jwk());
+    assert_eq!(
+        authenticate(&manifest, "https://other.example/issuer-resolver").err(),
+        Some(PortalDeploymentManifestError::InvalidOrigin)
+    );
+    assert_eq!(
+        authenticate(&manifest.replace(tree, PORTAL_INTEGRATION_TREE), &resolver).err(),
+        Some(PortalDeploymentManifestError::SourceLockMismatch)
+    );
 }
 
 #[test]

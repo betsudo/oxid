@@ -3,12 +3,19 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    fenix.url = "github:nix-community/fenix";
     flake-parts.url = "github:hercules-ci/flake-parts";
     midnight-did-toolchain.url = "github:midnightntwrk/midnight-did/05b237a5e51f9c22853b424e7d4236dfa9384c24";
     midnight-verifiable-credentials = {
       url = "github:midnightntwrk/midnight-verifiable-credentials/39b1354212620b396e914b29603e6a38f2656546";
       flake = false;
     };
+    # Immutable Ledger 9 DID/VC source. Release requires it on develop.
+    midnight-identity-ledger9 = {
+      url = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1&ref=develop&submodules=1";
+      flake = false;
+    };
+    midnight-zkir-ledger9.url = "github:betsudo/midnight-zkir/13b5770a5182eb06520ded803065190e5ede3d47";
   };
 
   outputs =

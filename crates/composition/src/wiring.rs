@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
     any(
         all(not(target_os = "ios"), not(target_os = "android")),
         all(
-            feature = "mobile-portal",
+            any(feature = "mobile-portal", feature = "public-portal"),
             any(target_os = "ios", target_os = "android")
         )
     )
@@ -650,13 +650,43 @@ where
 {
     let key_operations: Arc<dyn WalletKeyOperationPort> = security.clone();
     let challenge_signing: Arc<dyn WalletJubjubChallengeSigningPort> = security.clone();
-    let did_lifecycle = Arc::new(StandaloneDidLifecycle::with_jubjub_challenge_signing(
-        key_operations,
-        challenge_signing,
-    ));
+    let did_lifecycle =
+        StandaloneDidLifecycle::with_jubjub_challenge_signing(key_operations, challenge_signing);
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            all(not(target_os = "ios"), not(target_os = "android")),
+            all(
+                feature = "mobile-portal",
+                any(target_os = "ios", target_os = "android")
+            )
+        )
+    ))]
+    let did_lifecycle = match &credential_profile {
+        HeadlessCredentialProfile::Portal(portal)
+            if portal.client_factory.deployment().uses_ledger9_jubjub_jwk() =>
+        {
+            did_lifecycle.with_ledger9_jubjub_jwk()
+        }
+        _ => did_lifecycle,
+    };
+    let did_lifecycle = Arc::new(did_lifecycle);
     let did_lifecycle_port: Arc<dyn DidLifecyclePort> = did_lifecycle.clone();
     let did_jubjub_challenge_signing: Arc<dyn DidJubjubChallengeSigningPort> = did_lifecycle;
-    let did_resolver = headless_did_resolver();
+    let did_resolver = match &credential_profile {
+        HeadlessCredentialProfile::Standalone => headless_did_resolver(),
+        #[cfg(all(
+            not(target_arch = "wasm32"),
+            any(
+                all(not(target_os = "ios"), not(target_os = "android")),
+                all(
+                    feature = "mobile-portal",
+                    any(target_os = "ios", target_os = "android")
+                )
+            )
+        ))]
+        HeadlessCredentialProfile::Portal(portal) => Arc::clone(&portal.issuer_resolver),
+    };
     let (
         compact_issuer_resolver,
         trust_anchor,
@@ -701,6 +731,7 @@ where
         security,
         midnight,
         IdentityAdapters {
+            backup_recovery_journal: None,
             did_repository: headless_did_repository(),
             did_resolver,
             did_lifecycle: did_lifecycle_port,
@@ -812,6 +843,7 @@ where
     let get_diagnostic_snapshot: Arc<dyn GetDiagnosticSnapshotUseCase> = diagnostics.clone();
     let clear_diagnostics: Arc<dyn ClearDiagnosticsUseCase> = diagnostics;
     let IdentityAdapters {
+        backup_recovery_journal,
         did_repository,
         did_resolver,
         did_lifecycle,
@@ -878,10 +910,40 @@ where
         Arc::new(UnavailablePortableWalletBackupDocuments);
     let presentation_credential_repository = Arc::clone(&credential_repository);
     let vault_credential_repository = Arc::clone(&credential_repository);
-    let standalone_passport_vault = !matches!(
+    #[cfg(all(feature = "mobile-portal-tailnet", target_os = "android"))]
+    let ledger9_tailnet_issuance = match &credential_issuance {
+        CredentialIssuanceComposition::Portal(factory) => factory.deployment().is_ledger9_tailnet(),
+        _ => false,
+    };
+    #[cfg(not(all(feature = "mobile-portal-tailnet", target_os = "android")))]
+    let ledger9_tailnet_issuance = false;
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(
+            not(any(target_os = "ios", target_os = "android")),
+            feature = "mobile-portal",
+            feature = "public-portal"
+        )
+    ))]
+    let public_portal_issuance = matches!(
         &credential_issuance,
-        CredentialIssuanceComposition::Unavailable
+        CredentialIssuanceComposition::Portal(factory) if factory.deployment().is_public_network()
     );
+    #[cfg(not(all(
+        not(target_arch = "wasm32"),
+        any(
+            not(any(target_os = "ios", target_os = "android")),
+            feature = "mobile-portal",
+            feature = "public-portal"
+        )
+    )))]
+    let public_portal_issuance = false;
+    let standalone_passport_vault = !ledger9_tailnet_issuance
+        && !public_portal_issuance
+        && !matches!(
+            &credential_issuance,
+            CredentialIssuanceComposition::Unavailable
+        );
     #[cfg(not(target_arch = "wasm32"))]
     let compact_presentation_proof_available = match &credential_presentation {
         CredentialPresentationComposition::StandaloneZk(_) => true,
@@ -912,7 +974,7 @@ where
         credential_repository.clone(),
         complete_associations,
         complete_random,
-        complete_wallet_recovery_journal(),
+        backup_recovery_journal.unwrap_or_else(complete_wallet_recovery_journal),
     ));
     let complete_backup = Arc::new(CompleteWalletBackupService::new(complete_backup_adapter));
     let create_wallet_profile = Arc::new(CreateWalletProfileService::new(
@@ -932,10 +994,10 @@ where
         Arc::clone(&clock),
     ));
     let protection_port = protection_for_security(Arc::clone(&security));
-    let protection = Arc::new(WalletProtectionService::with_approvals(
-        protection_port,
-        approvals.clone(),
-    ));
+    let protection = Arc::new(
+        WalletProtectionService::with_approvals(protection_port, approvals.clone())
+            .with_profile_associations(repository.clone()),
+    );
     let portable_backup = Arc::new(WalletPortableBackupService::new(Arc::clone(&security)));
     let sensitive_keys = Arc::new(oxid_wallet_application::WalletSensitiveKeyService::new(
         security.clone(),
@@ -992,9 +1054,12 @@ where
             publisher,
         )) as Arc<dyn PublishDidUseCase>
     });
-    let credential_issuance_authority = did_approvals
-        .as_ref()
-        .map(|_| Arc::new(CredentialIssuanceFlowService::new(clock.clone())));
+    // The protocol mints this single-use authority only after accepting the
+    // exact prepared offer. Authenticated Portal profiles need it without
+    // enabling generic DID signing, update, or deactivation.
+    let credential_issuance_authority =
+        (did_approvals.is_some() || ledger9_tailnet_issuance || public_portal_issuance)
+            .then(|| Arc::new(CredentialIssuanceFlowService::new(clock.clone())));
     let self_issued_authentication_authority = did_approvals
         .as_ref()
         .map(|_| Arc::new(SelfIssuedAuthenticationFlowService::new(clock.clone())));
@@ -1087,7 +1152,7 @@ where
             any(
                 all(not(target_os = "ios"), not(target_os = "android")),
                 all(
-                    feature = "mobile-portal",
+                    any(feature = "mobile-portal", feature = "public-portal"),
                     any(target_os = "ios", target_os = "android")
                 )
             )
@@ -1353,17 +1418,31 @@ where
     > = dust_registrations.clone();
     let dust_registration_recovery = repository.wallet_dust_registration_recovery_store();
     let wallet_dust_settlement = Arc::new(
-        WalletDustSettlementCapability::with_automatic_development_authority_and_recovery_store(
-            Arc::clone(&get_selected_wallet_realm_sync),
-            Arc::clone(&raw_sync_selected_wallet_realm),
-            Arc::clone(&get_wallet_dust_sync_status),
-            Arc::clone(&prepare_wallet_dust_registration),
-            authorize_development_wallet_dust_registration,
-            submit_development_wallet_dust_registration,
-            Arc::clone(&get_wallet_dust_registration_status),
-            Arc::clone(&reconcile_wallet_dust_registration_submission),
-            dust_registration_recovery,
-        )
+        if public_portal_issuance {
+            WalletDustSettlementCapability::with_recovery_store(
+                Arc::clone(&get_selected_wallet_realm_sync),
+                Arc::clone(&raw_sync_selected_wallet_realm),
+                Arc::clone(&get_wallet_dust_sync_status),
+                Arc::clone(&prepare_wallet_dust_registration),
+                Arc::clone(&authorize_wallet_dust_registration),
+                Arc::clone(&submit_wallet_dust_registration),
+                Arc::clone(&get_wallet_dust_registration_status),
+                Arc::clone(&reconcile_wallet_dust_registration_submission),
+                dust_registration_recovery,
+            )
+        } else {
+            WalletDustSettlementCapability::with_automatic_development_authority_and_recovery_store(
+                Arc::clone(&get_selected_wallet_realm_sync),
+                Arc::clone(&raw_sync_selected_wallet_realm),
+                Arc::clone(&get_wallet_dust_sync_status),
+                Arc::clone(&prepare_wallet_dust_registration),
+                authorize_development_wallet_dust_registration,
+                submit_development_wallet_dust_registration,
+                Arc::clone(&get_wallet_dust_registration_status),
+                Arc::clone(&reconcile_wallet_dust_registration_submission),
+                dust_registration_recovery,
+            )
+        }
         .expect("DUST settlement capability construction is infallible"),
     );
     let automatic_dust_reconciler = Arc::new(AutomaticDustRealmReconciler::new(

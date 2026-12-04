@@ -62,16 +62,17 @@ its owning upstream graph drops the crate.
 ## Midnight ledger maintenance advisory
 
 - `RUSTSEC-2025-0141` classifies `bincode 2.0.1` as unmaintained and reports no
-  vulnerability or patched version. The immutable Midnight ledger revision
-  `b85f5d8e503fd1d7a1b128bbc1d7156baf823a65` pulls it through
-  `midnight-zk-stdlib -> midnight-transient-crypto`.
-- Oxid does not call `bincode` directly. Replacing a serialization dependency
-  inside the consensus/proof dependency graph locally would create a larger
-  compatibility risk than this development-only exception.
-- Issue #10 tracks moving to an upstream Midnight revision or compatible graph
-  that removes `bincode`. This exception blocks production custody/release until
-  it is re-reviewed, and must be removed as soon as the selected upstream graph
-  no longer resolves the crate.
+  vulnerability or patched version. The 2026-11-20 Ledger 9 review used a
+  locked normal-edge inverse tree for the `preview-portal` iOS Simulator
+  target at `a9a953ed3fe85ab960ac66b17fa36d319db0c039`. It found
+  `midnight-zk-stdlib 1.3.0` in the mixed-era replay cohort and
+  `midnight-zk-stdlib 2.4.0` in the current proof cohort. Both depend on
+  `bincode 2.0.1`. It is present in the app's runtime dependency graph.
+- Keep the exception limited to development qualification pending a
+  production release decision. [#10](https://github.com/betsudo/oxid/issues/10)
+  tracks upstream replacement. Before dropping the exception, verify the old
+  dependency is absent and compare encoded historical replay state and native
+  Ledger 9 proof interoperability against the current pins.
 
 ## Subxt submission-graph advisories
 
@@ -92,6 +93,24 @@ its owning upstream graph drops the crate.
 - Enabling Subxt light-client support is forbidden under these exceptions. It
   requires an ADR/dependency review and removal or replacement of the affected
   packages first.
+- `RUSTSEC-2026-0344` affects `ruzstd 0.8.3`, which is locked through the same
+  optional light-client graph. The gate treats this exact advisory and version
+  as inactive only if a locked inverse Cargo tree is empty with all workspace
+  features, platforms, and dependency kinds enabled for inspection. A failed
+  graph query or any reachable path fails the gate. Remove this check when
+  Subxt stops resolving the affected decompressor. See #1197.
+
+## Temporary Ledger 9 Dalek exception
+
+- [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620.html)
+  affects the AVX-512 backend. For `curve25519-dalek 4.1.3`, that backend
+  requires nightly Rust on an eligible x86-64 CPU. Oxid's reviewed build
+  profiles use stable Rust. The active dependency is Midnight's
+  `midnight-curves`. Subxt's disabled light-client graph also locks 4.1.3.
+- The 5.x dependency is locked to the patched `5.1.0`. The gate accepts
+  only this advisory on `4.1.3` through December 30, 2026 UTC and reports the
+  exception on every affected run. [Oxid #1250](https://github.com/betsudo/oxid/issues/1250)
+  tracks the compatible upgrade and removal of the exception.
 
 ## Yanked crate versions
 

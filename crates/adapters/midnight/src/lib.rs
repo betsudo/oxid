@@ -9,17 +9,27 @@ mod dust_checkpoint;
 #[cfg(not(target_arch = "wasm32"))]
 mod dust_registration;
 #[cfg(not(target_arch = "wasm32"))]
+mod dust_replay;
+#[cfg(not(target_arch = "wasm32"))]
 mod dust_sync;
 #[cfg(not(target_arch = "wasm32"))]
 mod indexer;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "mixed-era-replay"))]
+mod legacy_replay_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_proving;
+#[cfg(not(target_arch = "wasm32"))]
+mod preprod_transport;
 #[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
 mod proof_benchmark;
+#[cfg(not(target_arch = "wasm32"))]
+mod replay_era;
 #[cfg(not(target_arch = "wasm32"))]
 mod shielded;
 #[cfg(not(target_arch = "wasm32"))]
 mod shielded_checkpoint;
+#[cfg(not(target_arch = "wasm32"))]
+mod shielded_replay;
 #[cfg(not(target_arch = "wasm32"))]
 mod shielded_sync;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,6 +46,8 @@ pub use checkpoint::{MidnightAccountCheckpointConfig, MidnightAccountCheckpointC
 #[cfg(not(target_arch = "wasm32"))]
 pub use dust_checkpoint::{MidnightDustCheckpointConfig, MidnightDustCheckpointConfigError};
 #[cfg(not(target_arch = "wasm32"))]
+pub use dust_registration::{MidnightDustRegistrationInput, MidnightDustRegistrationInputs};
+#[cfg(not(target_arch = "wasm32"))]
 pub use indexer::{
     LiveMidnightAccountSource, MidnightIndexerConfig, MidnightIndexerConfigError,
     live_midnight_wallet, live_midnight_wallet_with_checkpoints, protected_live_midnight_wallet,
@@ -48,6 +60,11 @@ pub use local_proving::{
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
 pub use local_proving::{MidnightLocalProvingFixtureReport, run_local_proving_fixture};
+#[cfg(not(target_arch = "wasm32"))]
+pub use preprod_transport::{
+    MidnightPreprodCredential, MidnightPreprodPreflightError, MidnightPublicChainPreflightError,
+    preflight_blockfrost_preprod,
+};
 #[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
 pub use proof_benchmark::{MidnightProofBenchmark, MidnightProofBenchmarkConfig};
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,8 +73,11 @@ pub use shielded_checkpoint::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use submission::{
-    MidnightChainIdentityError, MidnightProvingMode, MidnightRemoteProvingMaterialSource,
-    MidnightStandaloneConfig, MidnightStandaloneConfigError, authenticate_midnight_chain_identity,
+    MidnightChainIdentityError, MidnightPreBroadcast, MidnightPreBroadcastDenied,
+    MidnightPreBroadcastEvidence, MidnightPreBroadcastKind, MidnightProofServerVersionError,
+    MidnightProvingMode, MidnightRemoteProvingMaterialSource, MidnightStandaloneConfig,
+    MidnightStandaloneConfigError, MidnightStandaloneSubmissionOptions,
+    authenticate_midnight_chain_identity,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use submission_journal::{
@@ -1751,6 +1771,40 @@ where
     C: ClockPort + 'static,
     K: WalletDerivedSecretUsePort + WalletKeyDerivationPort + WalletKeyOperationPort + 'static,
 {
+    protected_standalone_midnight_wallet_with_submission_options(
+        config,
+        account_checkpoints,
+        dust_checkpoints,
+        shielded_checkpoints,
+        submission_journal,
+        MidnightStandaloneSubmissionOptions {
+            remote_proving_material,
+            ..MidnightStandaloneSubmissionOptions::default()
+        },
+        clock,
+        keys,
+    )
+}
+
+/// Composes native standalone submission with optional proving material and a
+/// caller-owned acknowledgement boundary for live transactions.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn protected_standalone_midnight_wallet_with_submission_options<C, K>(
+    config: MidnightStandaloneConfig,
+    account_checkpoints: Option<MidnightAccountCheckpointConfig>,
+    dust_checkpoints: Option<MidnightDustCheckpointConfig>,
+    shielded_checkpoints: Option<MidnightShieldedCheckpointConfig>,
+    submission_journal: Option<MidnightSubmissionJournalConfig>,
+    options: MidnightStandaloneSubmissionOptions,
+    clock: Arc<C>,
+    keys: Arc<K>,
+) -> MidnightWalletAdapter<LiveMidnightAccountSource<C>, ProtectedMidnightAccountDeriver<K>>
+where
+    C: ClockPort + 'static,
+    K: WalletDerivedSecretUsePort + WalletKeyDerivationPort + WalletKeyOperationPort + 'static,
+{
     let indexer = config.indexer().clone();
     let default_network = indexer.network_id().clone();
     let source = account_checkpoints.map_or_else(
@@ -1810,12 +1864,8 @@ where
     ));
     let completer = submission::LiveMidnightTransactionCompleter::new_with_dust_store(
         config, dust_store, clock,
-    );
-    let completer = if let Some(source) = remote_proving_material {
-        completer.with_remote_proving_material(source)
-    } else {
-        completer
-    };
+    )
+    .with_submission_options(options);
     MidnightWalletAdapter::with_default_network_deriver_and_completer(
         source,
         default_network,

@@ -648,6 +648,7 @@ pub(super) fn dust_registration_port_error(
         | WalletDustRegistrationPortError::AccountNotDerived
         | WalletDustRegistrationPortError::AccountNotSynchronized
         | WalletDustRegistrationPortError::NoEligibleNight
+        | WalletDustRegistrationPortError::InsufficientNightForRegistration
         | WalletDustRegistrationPortError::InsufficientRegistrationAllowance => {
             "failed_precondition"
         }
@@ -662,6 +663,7 @@ pub(super) fn dust_registration_port_error(
         WalletDustRegistrationPortError::AuthorizationChallengeMismatch => "invalid_argument",
         WalletDustRegistrationPortError::InvalidChainState => "invalid_chain_state",
         WalletDustRegistrationPortError::ProvingFailed => "proving_failed",
+        WalletDustRegistrationPortError::PreBroadcastDenied => "pre_broadcast_denied",
         WalletDustRegistrationPortError::SubmissionRejected => "submission_rejected",
         WalletDustRegistrationPortError::SubmissionOutcomeUnknown => "submission_outcome_unknown",
         WalletDustRegistrationPortError::Timeout => "timeout",
@@ -769,6 +771,9 @@ pub(super) fn transaction_port_error(
         ),
         WalletTransactionPortError::ProvingFailed => {
             Response::error(id, "proving_failed", "transaction proof generation failed")
+        }
+        WalletTransactionPortError::PreBroadcastDenied => {
+            Response::error(id, "pre_broadcast_denied", error.to_string())
         }
         WalletTransactionPortError::SubmissionRejected => Response::error(
             id,
@@ -957,6 +962,11 @@ pub(super) fn security_error(id: Option<String>, error: WalletSecurityError) -> 
             id,
             "invalid_argument",
             "active profile identifier is invalid",
+        ),
+        WalletSecurityError::RecoveryRequired => Response::error(
+            id,
+            "wallet_recovery_required",
+            "Restore this wallet to continue.",
         ),
         WalletSecurityError::Operation(error) => security_port_error(id, error),
     }

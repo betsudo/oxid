@@ -14,7 +14,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose};
 use futures::StreamExt as _;
 use oxid_adapter_platform_system::http_client_builder_for;
-use oxid_identity_application::GetDidRecordUseCase;
+use oxid_identity_application::{GetDidRecordUseCase, MidnightDid, MidnightNetwork};
 use oxid_protocol_application::{
     CredentialHolderProofPort, CredentialIssuanceProtocolPort, HolderProofRequest,
     IssuanceProtocolError, IssueCredentialPortFuture, IssuedCredentialBytes,
@@ -34,15 +34,28 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use super::{
-    EndpointPolicy, JwtProofs, ParsedOffer, PortalCredentialRequest, PortalMidnightRequest,
-    decode_json_string, host_is_loopback, map_get_did_error, map_holder_proof_error,
-    parse_issuer_metadata, parse_offer, parse_strict_json, required_object, required_string,
-    required_unique_strings, resolve_holder_binding, serialize_sensitive_json, validate_endpoint,
+    EndpointPolicy, JwtProofs, ParsedOffer, decode_json_string, host_is_loopback,
+    map_get_did_error, map_holder_proof_error, parse_issuer_metadata, parse_offer,
+    parse_strict_json, required_object, required_string, required_unique_strings,
+    resolve_holder_binding, serialize_sensitive_json, validate_endpoint,
 };
 
 #[path = "portal_response.rs"]
 mod response;
 use response::*;
+
+#[derive(Serialize)]
+struct PortalMidnightRequest<'a> {
+    #[serde(rename = "holderBindingMethod")]
+    holder_binding_method: &'a str,
+}
+
+#[derive(Serialize)]
+struct PortalCredentialRequest<'a> {
+    credential_configuration_id: &'a str,
+    midnight: PortalMidnightRequest<'a>,
+    proofs: JwtProofs<'a>,
+}
 
 struct SensitiveHttpBody(Zeroizing<Vec<u8>>);
 
@@ -57,6 +70,7 @@ pub const PORTAL_INTEGRATION_TREE: &str = "2d845d2293603dfd8adce5362c8a9941e6ba7
 pub const PORTAL_PROFILE_SOURCE_COMMIT: &str = "76e8edf394a4cb37ca822037272d543c68f25f71";
 pub const PORTAL_PROVENANCE_SHA256: &str =
     "63d2dd182f1a315d8fe7677ae6481aecebd2fd9cff709cc438b6c0261a3cf4c7";
+const ISSUER_METADATA_PATH: &str = "/.well-known/openid-credential-issuer";
 const PORTAL_CONFIGURATION_ID: &str = "digital_passport_v1";
 const PORTAL_FORMAT: &str = "midnight_cbor_phase1";
 const PORTAL_FAMILY: &str = "digital-passport";
@@ -78,6 +92,66 @@ const BUNDLED_SOURCE_LOCK: &[u8] = include_bytes!(
 const BUNDLED_PROVENANCE: &[u8] = include_bytes!(
     "../../../../fixtures/laceid-portal/25499870f84d77173c46e4af3021311decfb840b/openid4vci-final/provenance.json"
 );
+
+const LEDGER9_SOURCE: PortalSource = PortalSource {
+    commit: "154ad777456ab40ab2f46a8b94959ae63b14a459",
+    tree: "4f9952cebd0e9cc8a82ec9d459d2eadc9cce8adb",
+    provenance_sha256: "70f67a9f339ca0756ca4d10f5bef9dea769746094076288b8f571d93cb9c51fc",
+    lock: include_bytes!(
+        "../../../../fixtures/laceid-portal/154ad777456ab40ab2f46a8b94959ae63b14a459/source-lock.json"
+    ),
+    provenance: include_bytes!(
+        "../../../../fixtures/laceid-portal/154ad777456ab40ab2f46a8b94959ae63b14a459/openid4vci-final/provenance.json"
+    ),
+};
+const LEDGER9_SOURCES: &[PortalSource] = &[
+    LEDGER9_SOURCE,
+    PortalSource {
+        commit: "12b4b1baef544e514e6d35c6ba8b5b18bebf611c",
+        tree: "6aaa3b3cf557d6d28248269012925fd29d5f2cef",
+        provenance_sha256: "1f167d0f8eb0b9db543381afba49ffd75b0c5a77a5adc949a303f90bc2a6e748",
+        lock: include_bytes!(
+            "../../../../fixtures/laceid-portal/12b4b1baef544e514e6d35c6ba8b5b18bebf611c/source-lock.json"
+        ),
+        provenance: include_bytes!(
+            "../../../../fixtures/laceid-portal/12b4b1baef544e514e6d35c6ba8b5b18bebf611c/openid4vci-final/provenance.json"
+        ),
+    },
+    PortalSource {
+        commit: "4ea7fb0d03f5e46e4251876f480ee65aadcc4401",
+        tree: "ebc4c13036a06a7200183b2bee64234f7f847f31",
+        provenance_sha256: "414d113c24f5442954286d2156b91a0dfd52a86e7607f7b3052d62c4878e96b5",
+        lock: include_bytes!(
+            "../../../../fixtures/laceid-portal/4ea7fb0d03f5e46e4251876f480ee65aadcc4401/source-lock.json"
+        ),
+        provenance: include_bytes!(
+            "../../../../fixtures/laceid-portal/4ea7fb0d03f5e46e4251876f480ee65aadcc4401/openid4vci-final/provenance.json"
+        ),
+    },
+];
+const BUNDLED_SOURCE: PortalSource = PortalSource {
+    commit: PORTAL_INTEGRATION_COMMIT,
+    tree: PORTAL_INTEGRATION_TREE,
+    provenance_sha256: PORTAL_PROVENANCE_SHA256,
+    lock: BUNDLED_SOURCE_LOCK,
+    provenance: BUNDLED_PROVENANCE,
+};
+
+struct PortalSource {
+    commit: &'static str,
+    tree: &'static str,
+    provenance_sha256: &'static str,
+    lock: &'static [u8],
+    provenance: &'static [u8],
+}
+
+impl PortalSource {
+    fn matches(&self, manifest: &PortalDeploymentManifest) -> bool {
+        manifest.integration_commit == self.commit
+            && manifest.integration_tree == self.tree
+            && manifest.provenance_sha256 == self.provenance_sha256
+    }
+}
 
 /// Payload-free deployment/source-lock authentication errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +209,22 @@ pub struct PortalDeploymentManifest {
     issuer_resolver_origin: String,
     provenance_sha256: String,
     schema: String,
+    #[serde(skip)]
+    routes: PortalManifestRoutes,
+}
+
+// Only the canonical wire fields are signed. Admission policy is supplied by
+// the caller that authenticated the containing deployment profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum PortalManifestRoutes {
+    #[default]
+    Local,
+    Tailnet(String),
+    Public {
+        network: MidnightNetwork,
+        issuer_metadata_url: String,
+        resolver_url: String,
+    },
 }
 
 impl PortalDeploymentManifest {
@@ -181,6 +271,50 @@ impl PortalDeploymentManifest {
         bytes: &[u8],
         expected_sha256: &str,
     ) -> Result<Self, PortalDeploymentManifestError> {
+        Self::parse(bytes, expected_sha256, PortalManifestRoutes::Local)
+    }
+
+    /// The caller supplies the origin bound to the authenticated app build.
+    pub fn from_tailnet_bytes(
+        bytes: &[u8],
+        expected_sha256: &str,
+        public_origin: &str,
+    ) -> Result<Self, PortalDeploymentManifestError> {
+        Self::parse(
+            bytes,
+            expected_sha256,
+            PortalManifestRoutes::Tailnet(public_origin.to_owned()),
+        )
+    }
+
+    /// Admits Ledger 9 Portal bytes against the digest, network, and exact
+    /// HTTPS routes from an already-authenticated deployment profile.
+    pub fn from_public_bytes(
+        bytes: &[u8],
+        expected_sha256: &str,
+        network: MidnightNetwork,
+        issuer_metadata_url: &str,
+        resolver_url: &str,
+    ) -> Result<Self, PortalDeploymentManifestError> {
+        if !matches!(network, MidnightNetwork::Preview | MidnightNetwork::Preprod) {
+            return Err(PortalDeploymentManifestError::InvalidIssuer);
+        }
+        Self::parse(
+            bytes,
+            expected_sha256,
+            PortalManifestRoutes::Public {
+                network,
+                issuer_metadata_url: issuer_metadata_url.to_owned(),
+                resolver_url: resolver_url.to_owned(),
+            },
+        )
+    }
+
+    fn parse(
+        bytes: &[u8],
+        expected_sha256: &str,
+        routes: PortalManifestRoutes,
+    ) -> Result<Self, PortalDeploymentManifestError> {
         validate_sha256(expected_sha256)?;
         if bytes.is_empty() || bytes.len() > MAX_DEPLOYMENT_MANIFEST_BYTES {
             return Err(PortalDeploymentManifestError::InvalidManifest);
@@ -189,7 +323,7 @@ impl PortalDeploymentManifest {
             return Err(PortalDeploymentManifestError::DigestMismatch);
         }
         let mut deserializer = serde_json::Deserializer::from_slice(bytes);
-        let manifest = Self::deserialize(&mut deserializer)
+        let mut manifest = Self::deserialize(&mut deserializer)
             .map_err(|_| PortalDeploymentManifestError::InvalidManifest)?;
         deserializer
             .end()
@@ -199,18 +333,58 @@ impl PortalDeploymentManifest {
         if canonical != bytes {
             return Err(PortalDeploymentManifestError::InvalidManifest);
         }
+        manifest.routes = routes;
         manifest.validate()?;
         Ok(manifest)
     }
 
     fn validate(&self) -> Result<(), PortalDeploymentManifestError> {
-        if self.schema != "oxid-portal-deployment-v3"
-            || self.integration_commit != PORTAL_INTEGRATION_COMMIT
-            || self.integration_tree != PORTAL_INTEGRATION_TREE
-            || self.provenance_sha256 != PORTAL_PROVENANCE_SHA256
-        {
+        if self.schema != "oxid-portal-deployment-v3" {
             return Err(PortalDeploymentManifestError::SourceLockMismatch);
         }
+        let source = if BUNDLED_SOURCE.matches(self)
+            && !matches!(self.routes, PortalManifestRoutes::Public { .. })
+        {
+            &BUNDLED_SOURCE
+        } else if let Some(source) = LEDGER9_SOURCES.iter().find(|source| source.matches(self)) {
+            let routes_match = match &self.routes {
+                PortalManifestRoutes::Local => {
+                    self.issuer_origin == "http://127.0.0.1:8090"
+                        && self.issuer_resolver_origin == "http://127.0.0.1:9092"
+                }
+                PortalManifestRoutes::Tailnet(origin) => {
+                    let url = validate_transport_base(origin)?;
+                    url.scheme() == "https"
+                        && url.host_str().is_some_and(|host| host.ends_with(".ts.net"))
+                        && url
+                            .port()
+                            .is_some_and(|port| port >= 1024 && !matches!(port, 8443 | 10_000))
+                        && self.issuer_origin == *origin
+                        && self.issuer_resolver_origin == format!("{origin}/issuer-resolver")
+                }
+                PortalManifestRoutes::Public {
+                    network,
+                    issuer_metadata_url,
+                    resolver_url,
+                } => {
+                    let issuer = MidnightDid::parse(self.issuer_did.as_str())
+                        .map_err(|_| PortalDeploymentManifestError::InvalidIssuer)?;
+                    if issuer.network() != *network {
+                        return Err(PortalDeploymentManifestError::InvalidIssuer);
+                    }
+                    validate_public_https_route(&self.issuer_origin)?;
+                    validate_public_https_route(&self.issuer_resolver_origin)?;
+                    *issuer_metadata_url == format!("{}{ISSUER_METADATA_PATH}", self.issuer_origin)
+                        && *resolver_url == self.issuer_resolver_origin
+                }
+            };
+            if !routes_match {
+                return Err(PortalDeploymentManifestError::InvalidOrigin);
+            }
+            source
+        } else {
+            return Err(PortalDeploymentManifestError::SourceLockMismatch);
+        };
         validate_origin(&self.issuer_origin)?;
         validate_resolver_base(&self.issuer_resolver_origin)?;
         validate_issuer_did(&self.issuer_did)?;
@@ -235,8 +409,7 @@ impl PortalDeploymentManifest {
         {
             return Err(PortalDeploymentManifestError::InvalidJwk);
         }
-        authenticate_bundled_portal_source()?;
-        Ok(())
+        authenticate_portal_source(source)
     }
 
     #[must_use]
@@ -247,6 +420,21 @@ impl PortalDeploymentManifest {
     #[must_use]
     pub fn issuer_resolver_origin(&self) -> &str {
         &self.issuer_resolver_origin
+    }
+
+    #[must_use]
+    pub fn uses_ledger9_jubjub_jwk(&self) -> bool {
+        LEDGER9_SOURCES.iter().any(|source| source.matches(self))
+    }
+
+    #[must_use]
+    pub fn is_public_network(&self) -> bool {
+        matches!(self.routes, PortalManifestRoutes::Public { .. })
+    }
+
+    #[must_use]
+    pub fn is_ledger9_tailnet(&self) -> bool {
+        matches!(self.routes, PortalManifestRoutes::Tailnet(_)) && self.uses_ledger9_jubjub_jwk()
     }
 
     #[must_use]
@@ -273,10 +461,14 @@ impl PortalDeploymentManifest {
 /// Authenticates the exact raw upstream provenance and the immutable source
 /// pins compiled into this native adapter.
 pub fn authenticate_bundled_portal_source() -> Result<(), PortalDeploymentManifestError> {
-    if sha256_hex(BUNDLED_PROVENANCE) != PORTAL_PROVENANCE_SHA256 {
+    authenticate_portal_source(&BUNDLED_SOURCE)
+}
+
+fn authenticate_portal_source(source: &PortalSource) -> Result<(), PortalDeploymentManifestError> {
+    if sha256_hex(source.provenance) != source.provenance_sha256 {
         return Err(PortalDeploymentManifestError::SourceLockMismatch);
     }
-    let lock = parse_strict_json(BUNDLED_SOURCE_LOCK)
+    let lock = parse_strict_json(source.lock)
         .map_err(|_| PortalDeploymentManifestError::SourceLockMismatch)?;
     let lock = lock
         .as_object()
@@ -291,16 +483,16 @@ pub fn authenticate_bundled_portal_source() -> Result<(), PortalDeploymentManife
     ];
     if lock.len() != lock_keys.len()
         || !lock_keys.iter().all(|key| lock.contains_key(*key))
-        || lock["integrationCommit"] != PORTAL_INTEGRATION_COMMIT
-        || lock["integrationTree"] != PORTAL_INTEGRATION_TREE
+        || lock["integrationCommit"] != source.commit
+        || lock["integrationTree"] != source.tree
         || lock["profileSourceCommit"] != PORTAL_PROFILE_SOURCE_COMMIT
         || lock["provenancePath"] != "openid4vci-final/provenance.json"
-        || lock["provenanceSha256"] != PORTAL_PROVENANCE_SHA256
+        || lock["provenanceSha256"] != source.provenance_sha256
         || lock["schema"] != "oxid-portal-source-lock-v3"
     {
         return Err(PortalDeploymentManifestError::SourceLockMismatch);
     }
-    let value = parse_strict_json(BUNDLED_PROVENANCE)
+    let value = parse_strict_json(source.provenance)
         .map_err(|_| PortalDeploymentManifestError::SourceLockMismatch)?;
     if value["schema"] != "laceid-openid4vci-profile-provenance-v1"
         || value["portal"]["profileSourceCommit"] != PORTAL_PROFILE_SOURCE_COMMIT
@@ -374,6 +566,21 @@ fn validate_transport_base(value: &str) -> Result<Url, PortalDeploymentManifestE
     Ok(url)
 }
 
+fn validate_public_https_route(value: &str) -> Result<(), PortalDeploymentManifestError> {
+    let url = validate_transport_base(value)?;
+    let public_host = matches!(
+        url.host(),
+        Some(url::Host::Domain(host)) if {
+            let host = host.trim_end_matches('.');
+            host != "localhost" && !host.ends_with(".localhost")
+        }
+    );
+    if url.scheme() != "https" || !public_host {
+        return Err(PortalDeploymentManifestError::InvalidOrigin);
+    }
+    Ok(())
+}
+
 fn validate_issuer_did(value: &str) -> Result<(), PortalDeploymentManifestError> {
     let Some(identifier) = value.strip_prefix("did:midnight:") else {
         return Err(PortalDeploymentManifestError::InvalidIssuer);
@@ -414,6 +621,7 @@ pub trait PortalCredentialMaterialDecoder: Send + Sync {
         &self,
         signed_credential: &[u8],
         portal_private_json: &[u8],
+        expected_binding_method: &str,
     ) -> Result<Vec<u8>, PortalCredentialMaterialError>;
 }
 
@@ -612,7 +820,7 @@ impl PortalOid4vciClient {
         request: PrepareIssuanceRequest,
     ) -> Result<PreparedCredentialOffer, IssuanceProtocolError> {
         let offer = parse_portal_offer(&request.offer, self.deployment.issuer_origin())?;
-        let issuer_url = self.endpoint("/.well-known/openid-credential-issuer")?;
+        let issuer_url = self.endpoint(ISSUER_METADATA_PATH)?;
         let issuer_bytes = get_json(&self.client, issuer_url, MAX_METADATA_BYTES).await?;
         let issuer_metadata =
             parse_issuer_metadata(&issuer_bytes, EndpointPolicy::StandaloneLoopback)?;
@@ -693,6 +901,13 @@ impl PortalOid4vciClient {
         if secret.profile_id != request.profile_id.as_str()
             || request.method_id == request.holder_binding_method_id
         {
+            return Err(IssuanceProtocolError::InvalidProof);
+        }
+        let holder = MidnightDid::parse(request.holder_did.as_str())
+            .map_err(|_| IssuanceProtocolError::InvalidProof)?;
+        let issuer = MidnightDid::parse(self.deployment.issuer_did())
+            .map_err(|_| IssuanceProtocolError::InvalidMetadata)?;
+        if holder.network() == MidnightNetwork::Offchain || holder.network() != issuer.network() {
             return Err(IssuanceProtocolError::InvalidProof);
         }
         validate_managed_authentication_method(
