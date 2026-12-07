@@ -181,7 +181,7 @@ final class PortalFlowTests: XCTestCase {
         XCTAssertTrue(application.buttons["Dismiss identity request"].waitForNonExistence(timeout: 10))
         for heading in [
             "Who is issuing it?", "What will you receive?", "Which identity receives it?",
-            "Why add it?",
+            "Why add it?", "Unverified endpoint",
         ] {
             XCTAssertTrue(application.staticTexts[heading].exists, heading)
         }

@@ -315,6 +315,7 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(application.staticTexts["What will you receive?"].exists)
         XCTAssertTrue(application.staticTexts["Which identity receives it?"].exists)
         XCTAssertTrue(application.staticTexts["Why add it?"].exists)
+        XCTAssertTrue(application.staticTexts["Unverified endpoint"].exists)
         XCTAssertTrue(application.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "https://", "http://")
         ).firstMatch.exists)
@@ -549,7 +550,7 @@ final class ProfileFlowTests: XCTestCase {
         )
         for heading in [
             "Who is issuing it?", "What will you receive?",
-            "Which identity receives it?", "Why add it?",
+            "Which identity receives it?", "Why add it?", "Unverified endpoint",
         ] {
             XCTAssertTrue(application.staticTexts[heading].exists)
         }

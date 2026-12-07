@@ -396,7 +396,7 @@ try {
     );
     const questions = await evaluate(`[
       "Who is issuing it?", "What will you receive?", "Which identity receives it?",
-      "Why add it?"
+      "Why add it?", "Unverified endpoint"
     ].every((value) => document.body.innerText.includes(value))
       && Boolean(document.querySelector('code[data-ui-primitive="IssuerIdentityBlock"]')?.textContent.trim())`);
     if (!questions) throw new Error("Portal consent questions are incomplete");

@@ -9112,6 +9112,10 @@ fn CredentialsPage(
                                         p { class: "card-eyebrow", "Who" }
                                         h4 { "Who is issuing it?" }
                                         code { "data-ui-primitive": "IssuerIdentityBlock", title: "{preview.issuer}", "{preview.issuer}" }
+                                        div { class: "consent-trust",
+                                            span { class: "status-pill warning", "Unverified endpoint" }
+                                            p { "Issuer trust has not been verified." }
+                                        }
                                     }
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "What" }
@@ -12461,6 +12465,12 @@ mod tests {
         }
         assert!(source.contains("aria_busy: true"));
         assert!(source.contains("aria_describedby: \"credential-issuance-consent-guidance\""));
+        let issuer_review = source
+            .split_once("h4 { \"Who is issuing it?\" }")
+            .and_then(|(_, tail)| tail.split_once("h4 { \"What will you receive?\" }"))
+            .expect("issuance issuer review")
+            .0;
+        assert!(issuer_review.contains("Unverified endpoint"));
         let issuance_consent = source
             .split("id: \"credential-issuance-consent\"")
             .nth(1)
