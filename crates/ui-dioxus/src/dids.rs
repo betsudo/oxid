@@ -140,10 +140,12 @@ fn did_deployment_progress_text(
             Some(DidDeploymentFailure::AttemptLimitReached) => {
                 "DID publication paused after unsuccessful transactions"
             }
-            _ => "Preparing the next DID transaction",
+            _ => "Waiting to retry publication",
         },
-        DidDeploymentState::Submitting | DidDeploymentState::Confirming => "Waiting for finality",
-        DidDeploymentState::AwaitingVisibility => "Waiting for indexed state",
+        DidDeploymentState::Submitting | DidDeploymentState::Confirming => {
+            "Waiting for Midnight to confirm"
+        }
+        DidDeploymentState::AwaitingVisibility => "Waiting for the update to appear on Midnight",
         DidDeploymentState::OutcomeUnknown => "Recovering the previous submission",
         DidDeploymentState::Resolving => "Verifying the published DID",
         DidDeploymentState::Ready => "DID published",
@@ -402,9 +404,6 @@ pub(super) fn DidsPage(
                 .as_deref()
                 .and_then(MidnightNetwork::parse)
                 .is_some_and(|network| network != MidnightNetwork::Offchain);
-            let active_managed_did =
-                active_managed_issuance_methods(&records).map(|(did, _, _)| did);
-            let issuance_did_ready = active_managed_did.is_some();
             let publication_service = services.publish_did.clone();
             let publication_profile = profile_id.clone();
             let login_request = services.standalone_self_issued_request();
@@ -436,16 +435,16 @@ pub(super) fn DidsPage(
                             onclick: move |_| journey.set(DidJourney::Inventory),
                             span { aria_hidden: "true", "‹" }
                         }
-                        div {
-                            p { class: "eyebrow", "Managed identity" }
-                            h2 { "Create a DID" }
-                        }
+                        h2 { "Create a DID" }
                     }
                     article { class: "surface-card did-resolver-card did-task-card",
                         "data-testid": "identity-did-create",
-                    p { class: "card-eyebrow", "Managed identity" }
-                    h2 { "Create your identity" }
-                    p { class: "form-hint", "Publish a protected DID to the selected Midnight network. The wallet submits the ordered Ledger effects, waits for finality, and verifies the finished document through live resolution before it becomes available for credentials." }
+                    if let Some(network) = deployment_network.as_deref().filter(|_| ledger_deployment_available) {
+                        p { strong { "{ui::midnight_network(network)}" } }
+                        p { class: "form-hint", "Oxid verifies your DID on Midnight before you can use it for credentials." }
+                    } else {
+                        p { class: "form-hint", "Select a Midnight network to publish your DID." }
+                    }
                     if creation == DidCreationState::Ready {
                         if let Some(operation) = &retained_deployment {
                             p { class: "form-hint", "{did_deployment_progress_text(operation)}" }
@@ -558,8 +557,7 @@ pub(super) fn DidsPage(
                                                         return;
                                                     }
                                                     _ => {
-                                                        let reason = failure.map_or("unknown", |failure| failure.as_str());
-                                                        did_creation_notice.set(Some(format!("Waiting for Midnight to converge: {reason}. Progress is retained and will resume automatically.")));
+                                                        did_creation_notice.set(Some(progress));
                                                     }
                                                 }
                                             }
@@ -585,13 +583,6 @@ pub(super) fn DidsPage(
                                 });
                             },
                             if retained_deployment.is_some() { "Continue DID publication" } else { "Create Midnight DID" }
-                        }
-                        p { class: "form-hint",
-                            if let Some(network) = selected_network.read().as_deref() {
-                                "Selected network: {network}."
-                            } else {
-                                "Waiting for the selected Midnight network."
-                            }
                         }
                         button {
                             class: "secondary-action", r#type: "button", disabled: resolving,
@@ -653,12 +644,13 @@ pub(super) fn DidsPage(
                             "Create off-chain demo identity"
                         }
                     } else if creation == DidCreationState::Creating {
-                        p {
-                            class: "form-hint",
-                            role: "status",
-                            aria_busy: true,
-                            aria_live: "polite",
-                            "Creating DID…"
+                        if did_creation_notice.read().is_none() {
+                            p {
+                                class: "form-hint",
+                                role: "status",
+                                aria_live: "polite",
+                                "Creating DID…"
+                            }
                         }
                     } else if creation == DidCreationState::AwaitingConfirmation {
                         p { class: "form-hint", role: "status", aria_live: "polite", "Confirm before another protected DID creation command is sent." }
@@ -696,14 +688,6 @@ pub(super) fn DidsPage(
                     }
                     if let Some(message) = did_creation_notice.read().as_deref() {
                         p { class: "form-hint", role: "status", aria_live: "polite", "{message}" }
-                    }
-                    if issuance_did_ready {
-                        p {
-                            class: "credential-reverification-success",
-                            role: "status",
-                            aria_live: "polite",
-                            "A managed DID is ready. Open it from the identity list to review or update its public document."
-                        }
                     }
                     }
                 }
@@ -1479,6 +1463,15 @@ mod tests {
             .expect("production source");
         assert!(source.contains("identity-did-inventory"));
         assert!(source.contains("identity-did-create"));
+        let create = production_source
+            .split_once("if active_journey == DidJourney::Create")
+            .and_then(|(_, tail)| tail.split_once("if is_authentication_request"))
+            .expect("DID creation journey")
+            .0;
+        assert_eq!(create.matches("h2 { \"Create a DID\" }").count(), 1);
+        assert!(create.contains("ui::midnight_network(network)"));
+        assert!(create.contains("if did_creation_notice.read().is_none()"));
+        assert!(!create.contains("failure.as_str()"));
         assert!(source.contains("identity-did-resolve"));
         assert!(source.contains("identity-did-detail"));
         assert!(source.contains("identity-siop-review"));
