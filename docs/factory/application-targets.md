@@ -150,11 +150,12 @@ app session, and operations with separate consent still require their own
 approval.
 
 On the first authorized unlock of an existing wallet, Oxid re-encrypts the
-same protected vault under a Keystore key with the new timeout. The original
-encrypted record remains available if migration fails. Oxid keeps using the
-shorter authorization in that case, and a hardware-backed wallet stays
-hardware backed. An older APK would read the retained record from before
-migration and would miss keys added afterward.
+same protected vault under a Keystore key with the new timeout. It
+authenticates the staged record before publishing it. If migration fails,
+Oxid keeps the original vault and shorter authorization. After an interrupted
+save, it recovers the current slot's atomic backup with the original key.
+A hardware-backed wallet stays hardware backed. An older APK would read the
+retained record from before migration and would miss keys added afterward.
 
 Smoke that exact candidate on a disposable Android emulator without rebuilding
 or selecting a different artifact:

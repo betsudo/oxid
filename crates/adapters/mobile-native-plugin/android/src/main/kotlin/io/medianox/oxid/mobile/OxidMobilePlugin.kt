@@ -359,11 +359,6 @@ private object CustodyCoordinator {
     private const val VAULT_VERSION = 1
     private const val MAX_PLAINTEXT_BYTES = 512 * 1024
     private const val MAX_RECORD_BYTES = MAX_PLAINTEXT_BYTES * 2
-    private enum class VaultSlot(val revision: Int, val authorizationSeconds: Int) {
-        CURRENT(2, 30 * 60),
-        LEGACY(1, 30),
-    }
-
     private val aadDomain = "oxid-mobile-custody-v1\u0000".toByteArray(StandardCharsets.UTF_8)
     private val sessions = mutableMapOf<String, Long>()
     private data class PendingMaterial(
@@ -425,7 +420,7 @@ private object CustodyCoordinator {
                 deleteKey(profileId, slot)
                 return json("unavailable")
             }
-            if (!writeRecord(activity, profileId, slot, record)) {
+            if (!publishVault(activity, profileId, slot, record, key, plaintext)) {
                 deleteKey(profileId, slot)
                 return json("unavailable")
             }
@@ -453,7 +448,7 @@ private object CustodyCoordinator {
         val previousKey = key(profileId, slot) ?: return control("unlock", "unavailable")
         val previousProtection = protection(activity, profileId, slot)
             ?: return control("unlock", "unavailable")
-        val plaintext = decrypt(activity, profileId, slot, previousKey)
+        val plaintext = decrypt(profileId, recordFile(activity, profileId, slot), previousKey)
             ?: return control("unlock", "unavailable")
         val activeSlot = if (slot == VaultSlot.LEGACY &&
             migrateLegacyVault(activity, profileId, previousProtection, plaintext)
@@ -481,7 +476,7 @@ private object CustodyCoordinator {
         if (!active(profileId)) return control("load", "locked")
         val slot = recordSlot(activity, profileId) ?: return control("load", "invalid")
         val key = key(profileId, slot) ?: return control("load", "invalid")
-        val plaintext = decrypt(activity, profileId, slot, key) ?: run {
+        val plaintext = decrypt(profileId, recordFile(activity, profileId, slot), key) ?: run {
             sessions.remove(profileId)
             return control("load", "locked")
         }
@@ -603,7 +598,7 @@ private object CustodyCoordinator {
     private enum class RecordState { MISSING, PRESENT, INVALID }
 
     private fun recordSlot(activity: Activity, profileId: String): VaultSlot? =
-        VaultSlot.entries.firstOrNull { recordFile(activity, profileId, it).isFile }
+        VaultSlot.recoverable { recordFile(activity, profileId, it) }
 
     private fun recordState(activity: Activity, profileId: String): RecordState {
         val slot = recordSlot(activity, profileId)
@@ -626,6 +621,10 @@ private object CustodyCoordinator {
         plaintext: ByteArray,
     ): Boolean {
         val slot = VaultSlot.CURRENT
+        val file = recordFile(activity, profileId, slot)
+        // Android may have moved the current base file to .bak during a save.
+        // Never generate over the alias of a recoverable record.
+        if (hasRecoverableVaultRecord(file)) return false
         val (key, protection) = generateKey(profileId, slot) ?: return false
         // Keystore authorization parameters are immutable. Rewrap only after
         // the owner has authorized the old key, keeping the old record for rollback.
@@ -634,8 +633,8 @@ private object CustodyCoordinator {
         } else {
             encrypt(profileId, protection, key, plaintext)
         }
-        if (record != null && writeRecord(activity, profileId, slot, record)) return true
-        if (!recordFile(activity, profileId, slot).isFile) deleteKey(profileId, slot)
+        if (record != null && publishVault(activity, profileId, slot, record, key, plaintext)) return true
+        if (!hasRecoverableVaultRecord(file)) deleteKey(profileId, slot)
         return false
     }
 
@@ -719,13 +718,8 @@ private object CustodyCoordinator {
         }
     }
 
-    private fun decrypt(
-        activity: Activity,
-        profileId: String,
-        slot: VaultSlot,
-        key: SecretKey,
-    ): ByteArray? {
-        val record = readRecord(activity, profileId, slot) ?: return null
+    private fun decrypt(profileId: String, file: File, key: SecretKey): ByteArray? {
+        val record = readRecord(file) ?: return null
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, record.iv))
@@ -745,9 +739,9 @@ private object CustodyCoordinator {
         val ciphertext: ByteArray
     )
 
-    private fun readRecord(activity: Activity, profileId: String, slot: VaultSlot): SealedRecord? {
+    private fun readRecord(file: File): SealedRecord? {
         return runCatching {
-            val bytes = AtomicFile(recordFile(activity, profileId, slot)).readFully()
+            val bytes = AtomicFile(file).readFully()
             if (bytes.isEmpty() || bytes.size > MAX_RECORD_BYTES) return null
             val objectValue = JSONObject(String(bytes, StandardCharsets.UTF_8))
             val keys = objectValue.keys().asSequence().toSet()
@@ -764,6 +758,30 @@ private object CustodyCoordinator {
             }
             SealedRecord(protection, iv, ciphertext)
         }.getOrNull()
+    }
+
+    private fun publishVault(
+        activity: Activity,
+        profileId: String,
+        slot: VaultSlot,
+        record: JSONObject,
+        key: SecretKey,
+        expected: ByteArray,
+    ): Boolean {
+        val data = record.toString().toByteArray(StandardCharsets.UTF_8)
+        return try {
+            if (data.isEmpty() || data.size > MAX_RECORD_BYTES) return false
+            publishNewVaultRecord(recordFile(activity, profileId, slot), data) { staged ->
+                val verified = decrypt(profileId, staged, key) ?: return@publishNewVaultRecord false
+                try {
+                    MessageDigest.isEqual(verified, expected)
+                } finally {
+                    verified.fill(0)
+                }
+            }
+        } finally {
+            data.fill(0)
+        }
     }
 
     private fun writeRecord(
@@ -783,7 +801,8 @@ private object CustodyCoordinator {
             output.flush()
             output.fd.sync()
             atomic.finishWrite(output)
-            true
+            // finishWrite can log a failed rename and return normally.
+            runCatching { atomic.readFully().contentEquals(data) }.getOrDefault(false)
         } catch (_: Exception) {
             atomic.failWrite(output)
             false
@@ -805,7 +824,7 @@ private object CustodyCoordinator {
         profileId: String,
         slot: VaultSlot = recordSlot(activity, profileId) ?: VaultSlot.CURRENT,
     ): String? {
-        val record = readRecord(activity, profileId, slot) ?: return null
+        val record = readRecord(recordFile(activity, profileId, slot)) ?: return null
         record.ciphertext.fill(0)
         return record.protection
     }

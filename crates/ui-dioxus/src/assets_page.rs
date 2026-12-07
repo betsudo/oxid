@@ -162,6 +162,45 @@ pub(super) fn AssetsPage(
         });
     });
 
+    let on_network_selected = {
+        let services = services.clone();
+        let profile_id = active_profile.id.clone();
+        move |network_id: String| {
+            let Some(previous_networks) =
+                begin_wallet_network_selection(&mut state.write(), &network_id)
+            else {
+                return;
+            };
+            let services = services.clone();
+            let profile_id = profile_id.clone();
+            spawn(async move {
+                let result = run_ui_blocking(move || {
+                    services
+                        .select_wallet_network()
+                        .execute(SelectWalletNetworkCommand {
+                            profile_id: profile_id.clone(),
+                            network_id,
+                        })?;
+                    Ok::<_, WalletAccountError>(load_account_page(&services, &profile_id))
+                })
+                .await;
+                let error = match result {
+                    Ok(Ok(page)) => {
+                        state.set(page);
+                        on_realm_changed.call(());
+                        return;
+                    }
+                    Ok(Err(error)) => error.to_string(),
+                    Err(error) => error.to_string(),
+                };
+                state.set(AccountPageState::Failed {
+                    error,
+                    networks: Some(previous_networks),
+                });
+            });
+        }
+    };
+
     match state.read().clone() {
         AccountPageState::Loading => rsx! {
             section { class: "wallet-hero", "data-ui-primitive": "Card Skeleton",
@@ -185,11 +224,9 @@ pub(super) fn AssetsPage(
             if let Some(networks) = networks {
                 WalletNetworkPicker {
                     networks,
-                    profile_id: active_profile.id.clone(),
-                    state,
                     disabled: false,
                     observation_only,
-                    on_realm_changed,
+                    on_network_selected,
                 }
             }
             article { class: "empty-state surface-card", role: "alert", "data-ui-primitive": "ErrorState",
@@ -199,6 +236,9 @@ pub(super) fn AssetsPage(
                     class: "secondary-action",
                     r#type: "button",
                     onclick: move |_| {
+                        if !matches!(&*state.peek(), AccountPageState::Failed { .. }) {
+                            return;
+                        }
                         let services = services.clone();
                         let profile_id = active_profile.id.clone();
                         state.set(AccountPageState::Loading);
@@ -350,11 +390,9 @@ pub(super) fn AssetsPage(
 
                 WalletNetworkPicker {
                     networks: networks.clone(),
-                    profile_id: active_profile.id.clone(),
-                    state,
                     disabled: is_busy,
                     observation_only,
-                    on_realm_changed,
+                    on_network_selected,
                 }
 
                 if observation_only && protection_available && security.state_name() == "Uninitialized" {
@@ -404,6 +442,12 @@ pub(super) fn AssetsPage(
                             disabled: is_busy,
                             aria_label: "{activation_aria_label}",
                             onclick: move |_| {
+                                if !matches!(&*activate_state.peek(),
+                                    AccountPageState::Ready { account, busy: None, .. }
+                                        if account.network_id == activate_account.network_id)
+                                {
+                                    return;
+                                }
                                 activate_state.set(AccountPageState::Ready {
                                     networks: activate_networks.clone(),
                                     account: activate_account.clone(),
@@ -560,57 +604,50 @@ pub(super) fn AssetsPage(
     }
 }
 
+fn begin_wallet_network_selection(
+    page: &mut AccountPageState,
+    network_id: &str,
+) -> Option<WalletNetworkListView> {
+    let networks = match page {
+        AccountPageState::Ready {
+            networks,
+            busy: None,
+            ..
+        }
+        | AccountPageState::Failed {
+            networks: Some(networks),
+            ..
+        } => networks,
+        _ => return None,
+    };
+    if network_id == networks.selected_network_id
+        || !networks
+            .networks
+            .iter()
+            .any(|network| network.network_id == network_id)
+    {
+        return None;
+    }
+    let previous_networks = networks.clone();
+    *page = AccountPageState::Loading;
+    Some(previous_networks)
+}
+
 #[component]
 fn WalletNetworkPicker(
     networks: WalletNetworkListView,
-    profile_id: String,
-    state: Signal<AccountPageState>,
     disabled: bool,
     observation_only: bool,
-    on_realm_changed: EventHandler<()>,
+    on_network_selected: EventHandler<String>,
 ) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let mut selecting = use_signal(|| false);
-    let mut selection_error = use_signal(|| None::<String>);
-    let mut rejected_selections = use_signal(|| 0u32);
     rsx! {
         label { class: "network-field", "data-ui-primitive": "SegmentedControl",
             span { "Midnight network" }
             select {
-                key: "{networks.selected_network_id}-{rejected_selections}",
+                key: "{networks.selected_network_id}",
                 value: "{networks.selected_network_id}",
-                disabled: disabled || observation_only || selecting() || networks.networks.len() < 2,
-                onchange: move |event| {
-                    let network_id = event.value();
-                    let services = services.clone();
-                    let profile_id = profile_id.clone();
-                    selecting.set(true);
-                    selection_error.set(None);
-                    spawn(async move {
-                        let result = run_ui_blocking(move || {
-                            services.select_wallet_network().execute(SelectWalletNetworkCommand {
-                                profile_id: profile_id.clone(),
-                                network_id,
-                            })?;
-                            Ok::<_, WalletAccountError>(load_account_page(&services, &profile_id))
-                        }).await;
-                        selecting.set(false);
-                        match result {
-                            Ok(Ok(page)) => {
-                                state.set(page);
-                                on_realm_changed.call(());
-                            }
-                            Ok(Err(error)) => {
-                                rejected_selections += 1;
-                                selection_error.set(Some(error.to_string()));
-                            }
-                            Err(error) => {
-                                rejected_selections += 1;
-                                selection_error.set(Some(error.to_string()));
-                            }
-                        }
-                    });
-                },
+                disabled: disabled || observation_only || networks.networks.len() < 2,
+                onchange: move |event| on_network_selected.call(event.value()),
                 for network in networks.networks.iter() {
                     option {
                         key: "{network.network_id}",
@@ -622,9 +659,6 @@ fn WalletNetworkPicker(
             }
             if observation_only {
                 small { "The authenticated deployment fixes this recovered wallet to PreProd." }
-            }
-            if let Some(error) = selection_error() {
-                small { role: "alert", "{error}" }
             }
         }
     }
@@ -706,4 +740,44 @@ pub(super) fn wallet_account_activation_available(
         && !custody_recovery_required
         && (!observation_only || protection_state != "Uninitialized")
         && (protection_state != "Unlocked" || !protected_account)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_selection_retires_old_account_actions_before_the_worker_returns() {
+        let services = oxid_composition::compose_in_memory();
+        let profile_id = services
+            .create_wallet_profile()
+            .execute(CreateWalletProfileCommand {
+                display_name: "Wallet network switch".to_owned(),
+            })
+            .unwrap()
+            .id;
+        let networks = services
+            .list_wallet_networks()
+            .execute(WalletAccountQuery {
+                profile_id: profile_id.clone(),
+            })
+            .unwrap();
+        let mut page = AccountPageState::Ready {
+            account: Box::new(protected_account_placeholder(&networks).unwrap()),
+            networks: networks.clone(),
+            security: services
+                .get_wallet_security_status()
+                .execute(WalletProfileSecurityCommand { profile_id })
+                .unwrap(),
+            custody_recovery_required: false,
+            busy: None,
+        };
+
+        assert_eq!(
+            begin_wallet_network_selection(&mut page, "preprod"),
+            Some(networks),
+        );
+        assert_eq!(page, AccountPageState::Loading);
+        assert!(begin_wallet_network_selection(&mut page, "preprod").is_none());
+    }
 }
