@@ -142,6 +142,21 @@ This command does not select, boot, install to, or launch an Android target.
 The supervisor separately owns the reviewed Android 15+ 16 KiB target,
 page-size observation, install, launch, and smoke evidence.
 
+Android gives an explicitly unlocked wallet a 30-minute Keystore session.
+Background account, DUST, and shielded reconciliation use that authorization
+and pause without prompting when it expires. An explicit wallet unlock starts
+a selected-realm refresh. Closing the process or locking the wallet ends the
+app session, and operations with separate consent still require their own
+approval.
+
+On the first authorized unlock of an existing wallet, Oxid re-encrypts the
+same protected vault under a Keystore key with the new timeout. It
+authenticates the staged record before publishing it. If migration fails,
+Oxid keeps the original vault and shorter authorization. After an interrupted
+save, it recovers the current slot's atomic backup with the original key.
+A hardware-backed wallet stays hardware backed. An older APK would read the
+retained record from before migration and would miss keys added afterward.
+
 Smoke that exact candidate on a disposable Android emulator without rebuilding
 or selecting a different artifact:
 

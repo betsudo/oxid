@@ -48,14 +48,19 @@ pub fn App() -> Element {
                 return;
             };
             for _ in 0..30 {
-                if let Some(terminal) = terminal_state(initializer()) {
-                    state.set(terminal);
-                    return;
+                let initialize = initializer.clone();
+                let result = run_ui_blocking(move || initialize()).await;
+                match result.map(terminal_state) {
+                    Ok(Some(terminal)) => {
+                        state.set(terminal);
+                        return;
+                    }
+                    Ok(None) => tokio::time::sleep(Duration::from_millis(100)).await,
+                    Err(_) => {
+                        state.set(AndroidPlatformState::Failed);
+                        return;
+                    }
                 }
-                let _ = run_ui_blocking(|| {
-                    std::thread::sleep(Duration::from_millis(100));
-                })
-                .await;
             }
             state.set(AndroidPlatformState::Failed);
         }
