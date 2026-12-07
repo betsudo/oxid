@@ -176,7 +176,7 @@ where
     ) -> Result<WalletDustSyncSnapshot, WalletDustSyncPortError> {
         let path = dust_path(account_index)?;
         self.keys
-            .use_derived_secret(profile_id, &path, &mut |_| Ok(()))
+            .use_unlocked_derived_secret(profile_id, &path, &mut |_| Ok(()))
             .map_err(map_security_error)?;
         let key = Self::key(profile_id, network_id);
         let mut sessions = self
@@ -522,7 +522,7 @@ fn run_live_sync<C, K>(
         }
     };
     let mut sync_result = None;
-    let security_result = keys.use_derived_secret(profile_id, &path, &mut |seed| {
+    let security_result = keys.use_unlocked_derived_secret(profile_id, &path, &mut |seed| {
         sync_result = Some(sync_live_with_seed(
             config,
             checkpoints,

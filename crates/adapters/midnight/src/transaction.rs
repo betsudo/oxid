@@ -958,7 +958,7 @@ where
         let path = dust_path(account_index)?;
         let mut public_key = None;
         self.keys
-            .use_derived_secret(profile_id, &path, &mut |secret| {
+            .use_unlocked_derived_secret(profile_id, &path, &mut |secret| {
                 let secret_key = DustSecretKey::derive_secret_key(secret);
                 public_key = Some(DustPublicKey::from(secret_key));
                 Ok(())

@@ -354,7 +354,7 @@ where
             .map_err(|_| WalletAccountPortError::InvalidData)?;
             let mut derived = None;
             self.keys
-                .use_derived_secret(profile_id, &zswap_path, &mut |seed| {
+                .use_unlocked_derived_secret(profile_id, &zswap_path, &mut |seed| {
                     let keys = ZswapSecretKeys::from(ZswapSeed::from(*seed));
                     let mut payload = Vec::with_capacity(64);
                     keys.coin_public_key()

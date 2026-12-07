@@ -417,6 +417,33 @@ impl<C, N, B> MobileWalletSecurity<C, N, B> {
         decode_vault(profile_id, &plaintext)
     }
 
+    fn load_unlocked_vault(
+        &self,
+        profile_id: &WalletProfileId,
+    ) -> Result<MobileVault, WalletSecurityPortError>
+    where
+        B: SealedVaultPort,
+    {
+        let plaintext = self.backend.load(profile_id).map_err(map_vault_error)?;
+        decode_vault(profile_id, &plaintext)
+    }
+
+    fn with_derived_secret(
+        &self,
+        path: &WalletHdPath,
+        load: impl FnOnce() -> Result<MobileVault, WalletSecurityPortError>,
+        operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
+    ) -> Result<(), WalletSecurityPortError> {
+        let secret = {
+            let _gate = self.gate()?;
+            let vault = load()?;
+            derive_bip32_secret(vault.root.as_bytes(), path)?
+        };
+        // The authorized operation only borrows its zeroizing child key.
+        // Replay and proving can take minutes and must release the vault gate first.
+        operation(&secret)
+    }
+
     fn save_vault(
         &self,
         profile_id: &WalletProfileId,
@@ -707,7 +734,7 @@ where
             return Err(WalletSecurityPortError::UnsupportedAlgorithm);
         }
         let _gate = self.gate()?;
-        let mut vault = self.load_vault(profile_id)?;
+        let mut vault = self.load_unlocked_vault(profile_id)?;
         let stored_path = stored_path(&request.path);
         if let Some(existing) = vault.keys.iter().find(|key| {
             matches!(&key.material, StoredKeyMaterial::Derived { path } if path == &stored_path)
@@ -760,14 +787,16 @@ where
         path: &WalletHdPath,
         operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
     ) -> Result<(), WalletSecurityPortError> {
-        let secret = {
-            let _gate = self.gate()?;
-            let vault = self.load_vault(profile_id)?;
-            derive_bip32_secret(vault.root.as_bytes(), path)?
-        };
-        // The authorized operation only borrows its zeroizing child key.
-        // Replay and proving can take minutes and must release the vault gate first.
-        operation(&secret)
+        self.with_derived_secret(path, || self.load_vault(profile_id), operation)
+    }
+
+    fn use_unlocked_derived_secret(
+        &self,
+        profile_id: &WalletProfileId,
+        path: &WalletHdPath,
+        operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
+    ) -> Result<(), WalletSecurityPortError> {
+        self.with_derived_secret(path, || self.load_unlocked_vault(profile_id), operation)
     }
 }
 
@@ -1633,6 +1662,58 @@ mod tests {
     }
 
     #[test]
+    fn background_key_use_never_prompts_and_resumes_after_explicit_unlock() {
+        let backend = Arc::new(TestSealedVault::default());
+        let security = adapter(Arc::clone(&backend));
+        let profile = WalletProfileId::parse("profile_background_sync").expect("profile");
+        security.initialize(&profile).expect("initialize wallet");
+        security.lock(&profile).expect("simulate session expiry");
+        let path = night_external_path();
+        let request = || DeriveProtectedKeyRequest {
+            label: WalletKeyLabel::parse("NIGHT external").expect("label"),
+            algorithm: WalletKeyAlgorithm::Secp256k1Schnorr,
+            purpose: WalletKeyPurpose::Transaction,
+            path: path.clone(),
+        };
+        let assert_silent_lock = || {
+            assert_eq!(
+                security.derive(&profile, request()),
+                Err(WalletSecurityPortError::Locked)
+            );
+            assert_eq!(
+                security.use_unlocked_derived_secret(&profile, &path, &mut |_| {
+                    panic!("background work must not receive a key while locked")
+                }),
+                Err(WalletSecurityPortError::Locked)
+            );
+        };
+
+        assert_silent_lock();
+        assert!(backend.unlock_reasons.lock().expect("prompts").is_empty());
+
+        security.unlock(&profile).expect("explicit wallet unlock");
+        let descriptor = security.derive(&profile, request()).expect("NIGHT account");
+        security
+            .use_unlocked_derived_secret(&profile, &path, &mut |secret| {
+                assert_eq!(
+                    &public_key_from_secret(WalletKeyAlgorithm::Secp256k1Schnorr, secret)?,
+                    descriptor.public_key()
+                );
+                Ok(())
+            })
+            .expect("background use during the authorized session");
+
+        security
+            .lock(&profile)
+            .expect("simulate session expiry again");
+        assert_silent_lock();
+        assert_eq!(
+            *backend.unlock_reasons.lock().expect("prompts"),
+            [AUTHORIZATION_REASON]
+        );
+    }
+
+    #[test]
     fn owner_root_recovery_is_one_shot_authorized_and_survives_restart() {
         let backend = Arc::new(TestSealedVault::default());
         let profile = WalletProfileId::parse("profile_recovered").expect("profile");
@@ -1655,6 +1736,9 @@ mod tests {
         first.lock(&profile).expect("lock");
 
         let restarted = adapter(Arc::clone(&backend));
+        restarted
+            .unlock(&profile)
+            .expect("explicitly unlock recovered wallet");
         let path = night_external_path();
         let derived = restarted
             .derive(
@@ -1694,6 +1778,9 @@ mod tests {
         first.lock(&profile).expect("lock");
 
         let restarted = adapter(Arc::clone(&backend));
+        restarted
+            .unlock(&profile)
+            .expect("explicitly unlock recovered wallet");
         let path = night_external_path();
         let derived = restarted
             .derive(
