@@ -19,6 +19,7 @@ pub(super) fn AssetsPage(
     #[cfg(not(feature = "preprod-observation"))]
     let observation_only = false;
     let mut state = use_signal(|| AccountPageState::Loading);
+    let mut realm_with_current_dust = use_signal(|| None::<String>);
     let profile_id = active_profile.id.clone();
     let services_for_load = services.clone();
     use_effect(move || {
@@ -162,6 +163,16 @@ pub(super) fn AssetsPage(
                     account.network_id.as_str(),
                     "preprod" | "preview" | "mainnet"
                 );
+            let show_activation = wallet_account_activation_available(
+                observation_only,
+                protection_available,
+                security.state_name(),
+                protected_account,
+                custody_recovery_required,
+            ) && (send_entry
+                || !public_wallet
+                || security.state_name() != "Locked"
+                || realm_with_current_dust.read().as_deref() != Some(account.network_id.as_str()));
             let activation_label = if public_wallet {
                 if security.state_name() == "Locked" {
                     format!("Unlock {} wallet", account.network_name)
@@ -258,13 +269,7 @@ pub(super) fn AssetsPage(
                     }
                 }
 
-                if wallet_account_activation_available(
-                    observation_only,
-                    protection_available,
-                    security.state_name(),
-                    protected_account,
-                    custody_recovery_required,
-                ) {
+                if show_activation {
                     article { class: "surface-card development-card",
                         p { class: "card-eyebrow",
                             if public_wallet { "Wallet protection" } else if observation_only { "PreProd recovery" } else { "Standalone development" }
@@ -383,6 +388,11 @@ pub(super) fn AssetsPage(
                         secret_mode,
                         can_sync: protection_unlocked,
                         account_unavailable: unavailable,
+                        on_current_dust_changed: move |realm: Option<String>| {
+                            if *realm_with_current_dust.peek() != realm {
+                                realm_with_current_dust.set(realm);
+                            }
+                        },
                         on_account_updated: move |updated_account: WalletAccountView| {
                             if let AccountPageState::Ready {
                                 account, busy: None, ..

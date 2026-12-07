@@ -12,6 +12,7 @@ pub(super) fn AccountSyncCard(
     secret_mode: SecretModeController,
     can_sync: bool,
     account_unavailable: bool,
+    on_current_dust_changed: EventHandler<Option<String>>,
     on_account_updated: EventHandler<WalletAccountView>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
@@ -35,6 +36,17 @@ pub(super) fn AccountSyncCard(
         }
     });
     let state = use_signal(|| AccountSyncCardState::Loading);
+    use_effect(move || {
+        let realm_with_current_dust = match &*state.read() {
+            AccountSyncCardState::Ready { realm, .. }
+                if current_dust_balance(&realm.view.dust).is_some() =>
+            {
+                Some(realm.identity.realm.as_str().to_owned())
+            }
+            _ => None,
+        };
+        on_current_dust_changed.call(realm_with_current_dust);
+    });
     let load_services = services.clone();
     let load_profile = profile_id.clone();
     use_effect(move || {
@@ -336,17 +348,7 @@ pub(super) fn wallet_dust_status(
 ) -> (&'static str, &'static str) {
     let state =
         dust_authorization::settlement_matches_realm(realm, settlement).then_some(settlement.state);
-    let live_balance = match &realm.view.dust {
-        WalletRealmFamilyView::Ready(status)
-            if status.state == "synced" && status.failure.is_none() =>
-        {
-            status
-                .balance_atomic_units
-                .as_deref()
-                .and_then(|value| value.parse::<u128>().ok())
-        }
-        _ => None,
-    };
+    let live_balance = current_dust_balance(&realm.view.dust);
     let dust_locked = match &realm.view.dust {
         WalletRealmFamilyView::ProtectionLocked => true,
         WalletRealmFamilyView::Ready(status) => {
@@ -404,6 +406,17 @@ pub(super) fn wallet_dust_status(
                 _ => ("Updating balance", "syncing"),
             },
         },
+    }
+}
+
+fn current_dust_balance(family: &WalletRealmFamilyView<WalletDustSyncView>) -> Option<u128> {
+    match family {
+        WalletRealmFamilyView::Ready(status)
+            if status.state == "synced" && status.failure.is_none() =>
+        {
+            status.balance_atomic_units.as_deref()?.parse().ok()
+        }
+        _ => None,
     }
 }
 
