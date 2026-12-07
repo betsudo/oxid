@@ -49,6 +49,7 @@ mod native {
     use oxid_adapter_vc_midnight::{DigitalPassportDisclosureAdapter, MidnightCredentialVerifier};
     use oxid_credential_application::UnavailableCredentialInbox;
     use oxid_identity_application::MidnightNetwork;
+    use oxid_wallet_domain::ChainNetworkId;
 
     use super::super::AuthenticatedProductionDeployment;
     use super::public_portal_state_root;
@@ -121,6 +122,8 @@ mod native {
             Arc::clone(&clock),
             Arc::new(OsRandom),
         ));
+        let selected_network = ChainNetworkId::parse(network.as_str())
+            .map_err(|_| CompositionError::InvalidMidnightProfile)?;
         let midnight = Arc::new(
             protected_standalone_midnight_wallet_with_checkpoint_options_and_proving_material(
                 deployment.midnight.clone(),
@@ -132,7 +135,8 @@ mod native {
                 Arc::clone(&clock),
                 Arc::clone(&security),
             )
-            .with_profile_association_repository(profiles.clone()),
+            .with_profile_association_repository(profiles.clone())
+            .restricted_to_network(selected_network),
         );
         let lifecycle = Arc::new(
             StandaloneDidLifecycle::with_jubjub_challenge_signing(

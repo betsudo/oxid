@@ -132,9 +132,16 @@ fn wallet_status_separates_live_night_dust_balance_and_registration() {
         "a retained DUST amount is not spend-ready"
     );
 
+    settlement.state = WalletDustRegistrationSettlementState::Degraded;
+    realm.view.dust = WalletRealmFamilyView::ProtectionLocked;
+    assert_eq!(wallet_dust_status(&realm, &settlement).0, "Unlock to sync");
+    dust.failure = Some("protection_locked".to_owned());
+    realm.view.dust = WalletRealmFamilyView::Ready(dust.clone());
+    assert_eq!(wallet_dust_status(&realm, &settlement).0, "Unlock to sync");
+
+    dust.failure = None;
     dust.state = "synced".to_owned();
     realm.view.dust = WalletRealmFamilyView::Ready(dust);
-    settlement.state = WalletDustRegistrationSettlementState::Degraded;
     realm.generation += 1;
     assert_eq!(wallet_dust_status(&realm, &settlement).0, "Ready");
     settlement.identity.as_mut().unwrap().generation = realm.generation;
