@@ -8814,12 +8814,9 @@ fn CredentialsPage(
             let issuance_action_label = credential_issuance_action_label(issuance_action());
             rsx! {
                 section { class: "page-heading",
-                    p { class: "eyebrow", "Identity centre" }
                     h1 { "Credentials" }
-                    p { "Protected original bytes, searchable metadata, and explicit verification stages under the active profile." }
                 }
                 article { class: "surface-card credential-receive-card",
-                    p { class: "card-eyebrow", "OpenID4VCI 1.0 Final" }
                     h2 {
                         if issuance_succeeded {
                             "Credential added to wallet"
@@ -8829,45 +8826,30 @@ fn CredentialsPage(
                             "Accept a credential offer"
                         }
                     }
-                    p { class: "form-hint",
-                        if issuance_succeeded {
-                            "The offer review is closed. Your credential is in the protected inventory below."
-                        } else if issuance_terminal {
+                    if issuance_terminal && !issuance_succeeded {
+                        p { class: "form-hint",
                             "{credential_issuance_terminal_note(issuance_terminal_state.as_deref().unwrap_or_default())}"
-                        } else {
-                            "Preview an embedded offer before consent. The pre-authorized code, access token, nonce, and signed proof remain inside the protocol adapter."
                         }
                     }
-                    if let Some(review) = prepared_issuance.read().as_ref() {
-                        p {
-                            class: "form-hint",
-                            role: "status",
-                            aria_label: "Credential offer URI cleared after private admission",
-                            if review.state == "succeeded" {
-                                "The exchange is complete. The transient offer URI, grant, access token, nonce, and proof were cleared."
-                            } else if credential_issuance_review_is_terminal(Some(review)) {
-                                "The offer is closed. Its transient URI, one-time grant, and any protocol secrets were cleared."
-                            } else {
-                                "The offer is admitted to private review. Its URI and one-time grant were cleared instead of being shown in this field."
+                    if prepared_issuance.read().is_none() {
+                        if offer_draft.read().has_imported_offer() {
+                            p {
+                                class: "form-hint",
+                                aria_label: "Imported credential offer retained privately",
+                                "Offer received. Your one-time code is hidden."
                             }
-                        }
-                    } else if offer_draft.read().has_imported_offer() {
-                        p {
-                            class: "form-hint",
-                            aria_label: "Imported credential offer retained privately",
-                            "A credential offer was delivered by the operating system. Its one-time grant is hidden while you review it."
-                        }
-                    } else {
-                        label { r#for: "credential-offer", "Credential offer URI" }
-                        textarea {
-                            id: "credential-offer",
-                            aria_label: "Credential offer URI",
-                            maxlength: 32768,
-                            rows: 4,
-                            autocomplete: "off",
-                            spellcheck: false,
-                            value: "{offer_draft.read().rendered_editable_value()}",
-                            oninput: move |event| offer_draft.set(CredentialOfferDraft::editable(event.value())),
+                        } else {
+                            label { r#for: "credential-offer", "Credential offer URI" }
+                            textarea {
+                                id: "credential-offer",
+                                aria_label: "Credential offer URI",
+                                maxlength: 32768,
+                                rows: 4,
+                                autocomplete: "off",
+                                spellcheck: false,
+                                value: "{offer_draft.read().rendered_editable_value()}",
+                                oninput: move |event| offer_draft.set(CredentialOfferDraft::editable(event.value())),
+                            }
                         }
                     }
                     if credential_issuance_review_is_terminal(prepared_issuance.read().as_ref()) {
@@ -9120,7 +9102,7 @@ fn CredentialsPage(
                                     class: "credential-reverification-success",
                                     role: "status",
                                     aria_live: "polite",
-                                    "Credential stored. It is visible in the protected inventory below and ready for fresh reverification."
+                                    "Find it under Documents."
                                 }
                             } else if preview.state == "awaiting_consent" {
                                 p { class: "privacy-consent-exemption", "Details shown for authorization." }
@@ -9129,12 +9111,7 @@ fn CredentialsPage(
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "Who" }
                                         h4 { "Who is issuing it?" }
-                                        code { title: "{preview.issuer}", "{preview.issuer}" }
-                                        div { class: "consent-trust",
-                                            "data-ui-primitive": "IssuerIdentityBlock",
-                                            span { class: "status-pill warning", "Unverified endpoint" }
-                                            p { "Standalone mode has no production trust-registry or verified-domain signal." }
-                                        }
+                                        code { "data-ui-primitive": "IssuerIdentityBlock", title: "{preview.issuer}", "{preview.issuer}" }
                                     }
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "What" }
@@ -9148,13 +9125,12 @@ fn CredentialsPage(
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "From" }
                                         h4 { "Which identity receives it?" }
-                                        p { "Your active managed DID will authenticate the request and bind the document." }
-                                        p { class: "form-hint", "Protected methods stay inside wallet custody. Acceptance stops if no compatible DID is available." }
+                                        p { "This credential will be linked to your active DID." }
                                     }
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "Why" }
                                         h4 { "Why add it?" }
-                                        p { "Store this document in your protected wallet. You choose when it is used." }
+                                        p { "Save it to your wallet for later use." }
                                     }
                                 }
                                 p {
@@ -9162,7 +9138,7 @@ fn CredentialsPage(
                                     class: "form-hint",
                                     role: "status",
                                     aria_live: "polite",
-                                    "Review the offer and check consent before issuing. Accept remains disabled until consent is checked; no issuer secret call is made first."
+                                    "Confirm before receiving the credential."
                                 }
                                 label { class: "confirmation-check",
                                     input {

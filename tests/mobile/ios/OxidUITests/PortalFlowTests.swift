@@ -181,10 +181,13 @@ final class PortalFlowTests: XCTestCase {
         XCTAssertTrue(application.buttons["Dismiss identity request"].waitForNonExistence(timeout: 10))
         for heading in [
             "Who is issuing it?", "What will you receive?", "Which identity receives it?",
-            "Why add it?", "Unverified endpoint",
+            "Why add it?",
         ] {
             XCTAssertTrue(application.staticTexts[heading].exists, heading)
         }
+        XCTAssertTrue(application.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "https://", "http://")
+        ).firstMatch.exists)
         let consent = application.descendants(matching: .any)["Consent to credential issuance"]
         XCTAssertTrue(consent.waitForExistence(timeout: 10))
         XCTAssertEqual(consent.value as? String, "0")

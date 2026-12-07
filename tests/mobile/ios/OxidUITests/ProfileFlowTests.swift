@@ -315,7 +315,9 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(application.staticTexts["What will you receive?"].exists)
         XCTAssertTrue(application.staticTexts["Which identity receives it?"].exists)
         XCTAssertTrue(application.staticTexts["Why add it?"].exists)
-        XCTAssertTrue(application.staticTexts["Unverified endpoint"].exists)
+        XCTAssertTrue(application.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "https://", "http://")
+        ).firstMatch.exists)
         let consent = application.descendants(matching: .any)["Consent to credential issuance"]
         XCTAssertTrue(consent.waitForExistence(timeout: 5))
         consent.tap()
@@ -547,10 +549,13 @@ final class ProfileFlowTests: XCTestCase {
         )
         for heading in [
             "Who is issuing it?", "What will you receive?",
-            "Which identity receives it?", "Why add it?", "Unverified endpoint",
+            "Which identity receives it?", "Why add it?",
         ] {
             XCTAssertTrue(application.staticTexts[heading].exists)
         }
+        XCTAssertTrue(application.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "https://", "http://")
+        ).firstMatch.exists)
         if hadCredential {
             let refuseOffer = application.buttons["Refuse offer"]
             scrollTo(refuseOffer, in: application)
