@@ -1620,11 +1620,15 @@ mod tests {
             let use_profile = &profile;
             let use_security = &security;
             let replay = scope.spawn(move || {
-                use_security.use_derived_secret(use_profile, &night_external_path(), &mut |_| {
-                    entered.send(()).expect("signal admitted replay");
-                    release_rx.recv().expect("release replay");
-                    Ok(())
-                })
+                use_security.use_unlocked_derived_secret(
+                    use_profile,
+                    &night_external_path(),
+                    &mut |_| {
+                        entered.send(()).expect("signal admitted replay");
+                        release_rx.recv().expect("release replay");
+                        Ok(())
+                    },
+                )
             });
 
             if entered_rx.recv_timeout(timeout).is_err() {
@@ -1637,10 +1641,11 @@ mod tests {
                     .status(&profile)
                     .expect("read custody during replay");
                 let locked = security.lock(&profile).expect("lock custody during replay");
-                let next_use =
-                    security.use_derived_secret(&profile, &night_external_path(), &mut |_| {
-                        panic!("a new key use must not enter with locked custody")
-                    });
+                let next_use = security.use_unlocked_derived_secret(
+                    &profile,
+                    &night_external_path(),
+                    &mut |_| panic!("a new key use must not enter with locked custody"),
+                );
                 observed
                     .send((status, locked, next_use))
                     .expect("return custody results");
