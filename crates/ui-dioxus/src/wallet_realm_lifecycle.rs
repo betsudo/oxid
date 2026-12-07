@@ -500,6 +500,57 @@ mod tests {
         ));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_lifecycle_polls_wallet_reconciliation_off_the_calling_thread() {
+        use oxid_wallet_application::{
+            ReconcileSelectedWalletRealmUseCase, SelectedWalletRealmReconciliationFuture,
+            SelectedWalletRealmSyncError, WalletRealmLifecycleService,
+            WalletRealmReconciliationTrigger,
+        };
+        use std::{sync::mpsc, thread};
+
+        struct RecordingReconciler(mpsc::Sender<thread::ThreadId>);
+
+        impl ReconcileSelectedWalletRealmUseCase for RecordingReconciler {
+            fn execute(
+                &self,
+                _: SelectedWalletRealmSyncCommand,
+                _: WalletRealmReconciliationTrigger,
+            ) -> SelectedWalletRealmReconciliationFuture<'_> {
+                Box::pin(async move {
+                    self.0.send(thread::current().id()).expect("record worker");
+                    Err(SelectedWalletRealmSyncError::Unavailable)
+                })
+            }
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        let lifecycle = Arc::new(WalletRealmLifecycleService::new(
+            Arc::new(RecordingReconciler(sender)),
+            missing_facets(),
+        ));
+        let calling_thread = thread::current().id();
+        let input = WalletRealmLifecycleInput::Initialized {
+            identity: identity("profile_one", "preprod"),
+            now_millis: 0,
+            facets: missing_facets(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("calling event loop");
+        assert!(
+            runtime
+                .block_on(execute_with_timeout(lifecycle, input))
+                .is_err()
+        );
+        assert_ne!(
+            receiver.try_recv().expect("wallet query was polled"),
+            calling_thread
+        );
+    }
+
     #[test]
     fn driver_waits_for_policy_wakeup_and_rechecks_concurrent_work() {
         let mut scheduled = status(Some(identity("profile_one", "undeployed")));
