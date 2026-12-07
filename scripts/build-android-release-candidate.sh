@@ -62,6 +62,12 @@ case "$portal_profile" in
     ;;
   *) fail "OXID_MOBILE_PORTAL_PROFILE must be 'unavailable', 'preview', or 'preprod' for Android candidate builds" ;;
 esac
+if [ -n "${OXID_PRIVATE_PREPROD_PROJECT_ID_FILE+x}" ]; then
+  [ "$portal_profile" = preprod ] && [ -z "${CI+x}" ] \
+    || fail "private PreProd project ID inputs require a local PreProd build"
+  artifact_directory="$candidate_directory/preprod-private"
+  receipt_schema="oxid-android-preprod-private-receipt-v1"
+fi
 artifact="$artifact_directory/oxid-app-arm64-v8a-release.apk"
 receipt="$artifact_directory/receipt.json"
 

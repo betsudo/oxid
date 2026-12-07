@@ -99,6 +99,7 @@ pub fn compose_embedded_preprod_portal(
     reviewed_trust_root: &[u8],
     signed_profile: &[u8],
     portal_manifest: &[u8],
+    bundled_project_id: Option<&str>,
 ) -> Result<crate::services::ApplicationServices, StartupError> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -111,12 +112,17 @@ pub fn compose_embedded_preprod_portal(
         now,
         "preprod",
     )?;
-    let mut secret = oxid_adapter_mobile_native::read_preprod_project_id()
-        .map_err(|_| StartupError::PreprodCredentialUnavailable)?
-        .ok_or(StartupError::PreprodCredentialRequired)?;
-    let credential =
-        oxid_adapter_midnight::MidnightPreprodCredential::new(std::mem::take(&mut *secret))
-            .map_err(|_| StartupError::PreprodCredentialUnavailable)?;
+    let secret = match bundled_project_id {
+        Some(project_id) => project_id.to_owned(),
+        None => {
+            let mut secret = oxid_adapter_mobile_native::read_preprod_project_id()
+                .map_err(|_| StartupError::PreprodCredentialUnavailable)?
+                .ok_or(StartupError::PreprodCredentialRequired)?;
+            std::mem::take(&mut *secret)
+        }
+    };
+    let credential = oxid_adapter_midnight::MidnightPreprodCredential::new(secret)
+        .map_err(|_| StartupError::PreprodCredentialUnavailable)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

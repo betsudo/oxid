@@ -116,6 +116,12 @@ fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> 
 }
 
 #[cfg(feature = "preprod-portal")]
+fn bundled_preprod_project_id() -> Option<&'static str> {
+    let value = include_str!(concat!(env!("OUT_DIR"), "/private-preprod-access"));
+    (!value.is_empty()).then_some(value)
+}
+
+#[cfg(feature = "preprod-portal")]
 fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> {
     #[cfg(target_os = "android")]
     initialize_platform_transport()?;
@@ -123,6 +129,7 @@ fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> 
         include_bytes!(concat!(env!("OUT_DIR"), "/preprod-trust-root.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/preprod-signed-profile.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/portal-deployment.json")),
+        bundled_preprod_project_id(),
     )
 }
 
@@ -180,6 +187,9 @@ fn access_setup(_error: StartupError) -> Element {
 
 #[cfg(feature = "preprod-portal")]
 fn access_setup(error: StartupError) -> Element {
+    if bundled_preprod_project_id().is_some() {
+        return rsx! {};
+    }
     if matches!(
         error,
         StartupError::PreprodCredentialRequired
