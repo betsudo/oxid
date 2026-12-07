@@ -347,6 +347,19 @@ pub(super) fn wallet_dust_status(
         }
         _ => None,
     };
+    let dust_locked = match &realm.view.dust {
+        WalletRealmFamilyView::ProtectionLocked => true,
+        WalletRealmFamilyView::Ready(status) => {
+            status.failure.as_deref() == Some("protection_locked")
+        }
+        _ => false,
+    };
+    if dust_locked
+        || (live_balance.is_none()
+            && matches!(realm.view.account, WalletRealmFamilyView::ProtectionLocked))
+    {
+        return ("Unlock to sync", "stalled");
+    }
     match state {
         Some(DustSettlement::NotEligible) if live_balance.unwrap_or(0) == 0 => {
             ("Waiting for eligible NIGHT", "never_synced")

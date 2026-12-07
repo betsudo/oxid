@@ -123,6 +123,29 @@ pub(super) fn AssetsPage(
             let activate_networks = networks.clone();
             let activate_account = account.clone();
             let mut activate_state = state;
+            let public_wallet = !observation_only
+                && matches!(
+                    account.network_id.as_str(),
+                    "preprod" | "preview" | "mainnet"
+                );
+            let activation_label = if public_wallet {
+                if security.state_name() == "Locked" {
+                    format!("Unlock {} wallet", account.network_name)
+                } else {
+                    format!("Finish {} wallet setup", account.network_name)
+                }
+            } else if observation_only {
+                "Authorize and finish account".to_owned()
+            } else {
+                "Activate development wallet".to_owned()
+            };
+            let activation_aria_label = if public_wallet {
+                activation_label.as_str()
+            } else if observation_only {
+                "Finish recovered PreProd account"
+            } else {
+                "Activate protected Midnight account"
+            };
 
             rsx! {
                 section { class: "wallet-hero", "data-ui-primitive": "Card StatusPill",
@@ -209,9 +232,15 @@ pub(super) fn AssetsPage(
                     custody_recovery_required,
                 ) {
                     article { class: "surface-card development-card",
-                        p { class: "card-eyebrow", if observation_only { "PreProd recovery" } else { "Standalone development" } }
+                        p { class: "card-eyebrow",
+                            if public_wallet { "Wallet protection" } else if observation_only { "PreProd recovery" } else { "Standalone development" }
+                        }
                         h2 {
-                            if observation_only && security.state_name() == "Locked" {
+                            if public_wallet && security.state_name() == "Locked" {
+                                "Wallet locked"
+                            } else if public_wallet {
+                                "Set up wallet account"
+                            } else if observation_only && security.state_name() == "Locked" {
                                 "Unlock recovered PreProd wallet"
                             } else if observation_only {
                                 "Finish recovered PreProd account"
@@ -224,7 +253,11 @@ pub(super) fn AssetsPage(
                             }
                         }
                         p {
-                            if observation_only {
+                            if public_wallet && security.state_name() == "Locked" {
+                                "Use your device screen lock to resume syncing this wallet."
+                            } else if public_wallet {
+                                "Finish setting up the protected account for this network."
+                            } else if observation_only {
                                 "Native custody already holds the recovered root. Authorize account 0/address 0 derivation without entering the root again."
                             } else {
                                 "This opt-in simulator/emulator mode uses development-only custody. It is not production key protection."
@@ -234,7 +267,7 @@ pub(super) fn AssetsPage(
                             class: "primary-action",
                             r#type: "button",
                             disabled: is_busy,
-                            aria_label: if observation_only { "Finish recovered PreProd account" } else { "Activate protected Midnight account" },
+                            aria_label: "{activation_aria_label}",
                             onclick: move |_| {
                                 activate_state.set(AccountPageState::Ready {
                                     networks: activate_networks.clone(),
@@ -290,12 +323,11 @@ pub(super) fn AssetsPage(
                                     }
                                 });
                             },
-                            if is_busy {
-                                "Activating…"
-                            } else if observation_only {
-                                "Authorize and finish account"
-                            } else {
-                                "Activate development wallet"
+                            match busy {
+                                Some(AccountOperation::Unlocking) if public_wallet => "Unlocking…",
+                                Some(AccountOperation::Syncing) if public_wallet => "Updating balances…",
+                                Some(_) => "Activating…",
+                                None => activation_label.as_str(),
                             }
                         }
                     }
