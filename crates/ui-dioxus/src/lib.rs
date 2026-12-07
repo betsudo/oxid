@@ -2455,7 +2455,19 @@ enum AccountPageState {
         custody_recovery_required: bool,
         busy: Option<AccountOperation>,
     },
-    Failed(String),
+    Failed {
+        error: String,
+        networks: Option<WalletNetworkListView>,
+    },
+}
+
+impl AccountPageState {
+    fn failed(error: String) -> Self {
+        Self::Failed {
+            error,
+            networks: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3952,6 +3964,7 @@ fn WalletApp() -> Element {
                     },
                     Route::Receive => rsx! {},
                     Route::Wallet | Route::Send => rsx! { AssetsPage {
+                        key: "{active_profile.id}",
                         active_profile: active_profile.clone(),
                         secret_mode,
                         send_entry: content_route == Route::Send,
@@ -5872,7 +5885,7 @@ fn ActivityPage(active_profile: WalletProfileView) -> Element {
             state.set(
                 run_ui_blocking(move || load_account_page(&services, &profile_id))
                     .await
-                    .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
+                    .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
             );
         });
     });
@@ -5890,7 +5903,7 @@ fn ActivityPage(active_profile: WalletProfileView) -> Element {
                     h2 { "Loading wallet activity" }
                 }
             },
-            AccountPageState::Failed(error) => rsx! {
+            AccountPageState::Failed { error, .. } => rsx! {
                 article { class: "empty-state surface-card", role: "alert",
                     h2 { "Wallet activity unavailable" }
                     p { "{error}" }
@@ -5905,7 +5918,7 @@ fn ActivityPage(active_profile: WalletProfileView) -> Element {
                                 state.set(
                                     run_ui_blocking(move || load_account_page(&services, &profile_id))
                                         .await
-                                        .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
+                                        .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
                                 );
                             });
                         },
@@ -6137,7 +6150,11 @@ fn load_account_page(services: &WalletUiServices, profile_id: &str) -> AccountPa
     };
     let networks = match services.list_wallet_networks().execute(query.clone()) {
         Ok(networks) => networks,
-        Err(error) => return AccountPageState::Failed(error.to_string()),
+        Err(error) => return AccountPageState::failed(error.to_string()),
+    };
+    let fail = |error| AccountPageState::Failed {
+        error,
+        networks: Some(networks.clone()),
     };
     let security =
         match services
@@ -6146,7 +6163,7 @@ fn load_account_page(services: &WalletUiServices, profile_id: &str) -> AccountPa
                 profile_id: profile_id.to_owned(),
             }) {
             Ok(security) => security,
-            Err(error) => return AccountPageState::Failed(error.to_string()),
+            Err(error) => return fail(error.to_string()),
         };
     let (account, custody_recovery_required) = match services.get_wallet_account().execute(query) {
         Ok(account) => (account, false),
@@ -6157,13 +6174,17 @@ fn load_account_page(services: &WalletUiServices, profile_id: &str) -> AccountPa
                 account_placeholder_recovery_required(security.state_name(), &error)
                     .expect("guard proves the placeholder state");
             let Some(account) = protected_account_placeholder(&networks) else {
-                return AccountPageState::Failed(
-                    "selected Midnight network is unavailable".to_owned(),
-                );
+                return fail("selected Midnight network is unavailable".to_owned());
             };
             (account, custody_recovery_required)
         }
-        Err(error) => return AccountPageState::Failed(error.to_string()),
+        Err(WalletAccountError::Port(WalletAccountPortError::UnsupportedNetwork)) => {
+            return fail(
+                "No connection is configured for this network. Choose another network to continue."
+                    .to_owned(),
+            );
+        }
+        Err(error) => return fail(error.to_string()),
     };
     AccountPageState::Ready {
         networks,
@@ -6201,7 +6222,9 @@ fn load_home_page(
         AccountPageState::Ready {
             account, security, ..
         } => (account, security),
-        AccountPageState::Loading | AccountPageState::Failed(_) => return HomePageState::Failed,
+        AccountPageState::Loading | AccountPageState::Failed { .. } => {
+            return HomePageState::Failed;
+        }
     };
     let backup_receipt = services
         .get_wallet_backup_receipt

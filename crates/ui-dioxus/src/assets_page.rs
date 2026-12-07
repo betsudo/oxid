@@ -26,7 +26,7 @@ pub(super) fn AssetsPage(
             state.set(
                 run_ui_blocking(move || load_account_page(&services, &profile_id))
                     .await
-                    .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
+                    .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
             );
         });
     });
@@ -42,7 +42,7 @@ pub(super) fn AssetsPage(
                 p { class: "wallet-hero__hint", "Loading the selected Midnight account boundary…" }
             }
         },
-        AccountPageState::Failed(error) => rsx! {
+        AccountPageState::Failed { error, networks } => rsx! {
             section { class: "wallet-hero", "data-ui-primitive": "Card ErrorState",
                 p { class: "eyebrow", "Assets" }
                 div { class: "wallet-hero__number-row",
@@ -50,6 +50,16 @@ pub(super) fn AssetsPage(
                     span { "NIGHT" }
                 }
                 p { class: "wallet-hero__hint", "Account state could not be loaded safely." }
+            }
+            if let Some(networks) = networks {
+                WalletNetworkPicker {
+                    networks,
+                    profile_id: active_profile.id.clone(),
+                    state,
+                    disabled: false,
+                    observation_only,
+                    on_realm_changed,
+                }
             }
             article { class: "empty-state surface-card", role: "alert", "data-ui-primitive": "ErrorState",
                 h2 { "Midnight account unavailable" }
@@ -68,7 +78,7 @@ pub(super) fn AssetsPage(
                                 })
                                 .await
                                 .unwrap_or_else(|error| {
-                                    AccountPageState::Failed(error.to_string())
+                                    AccountPageState::failed(error.to_string())
                                 }),
                             );
                         });
@@ -107,11 +117,7 @@ pub(super) fn AssetsPage(
                 });
             #[cfg(not(feature = "ui-profile-dev"))]
             let lifecycle_label = None::<String>;
-            let selected_network_id = networks.selected_network_id.clone();
             let realm_card_key = format!("{}:{}", active_profile.id, account.network_id);
-            let select_services = services.clone();
-            let select_profile_id = active_profile.id.clone();
-            let mut select_state = state;
             let activate_services = services.clone();
             let activate_profile_id = active_profile.id.clone();
             let activate_networks = networks.clone();
@@ -178,62 +184,13 @@ pub(super) fn AssetsPage(
                     }
                 }
 
-                label { class: "network-field", "data-ui-primitive": "SegmentedControl",
-                    span { "Midnight network" }
-                    select {
-                        value: "{selected_network_id}",
-                        disabled: is_busy || observation_only,
-                        onchange: move |event| {
-                            let network_id = event.value();
-                            let services = select_services.clone();
-                            let profile_id = select_profile_id.clone();
-                            select_state.set(AccountPageState::Loading);
-                            spawn(async move {
-                                let result = run_ui_blocking(move || {
-                                    services
-                                        .select_wallet_network()
-                                        .execute(SelectWalletNetworkCommand {
-                                            profile_id: profile_id.clone(),
-                                            network_id,
-                                        })
-                                        .and_then(|selected| {
-                                            services
-                                                .get_wallet_account()
-                                                .execute(WalletAccountQuery { profile_id })
-                                                .map(|account| (selected, account))
-                                        })
-                                })
-                                .await;
-                                match result {
-                                    Ok(Ok((networks, account))) => {
-                                        select_state.set(AccountPageState::Ready {
-                                            networks,
-                                            account: Box::new(account),
-                                            security,
-                                            custody_recovery_required: false,
-                                            busy: None,
-                                        });
-                                        on_realm_changed.call(());
-                                    }
-                                    Ok(Err(error)) => select_state
-                                        .set(AccountPageState::Failed(error.to_string())),
-                                    Err(error) => select_state
-                                        .set(AccountPageState::Failed(error.to_string())),
-                                }
-                            });
-                        },
-                        for network in networks.networks.iter() {
-                            option {
-                                key: "{network.network_id}",
-                                value: "{network.network_id}",
-                                selected: network.selected,
-                                "{network.display_name}"
-                            }
-                        }
-                    }
-                    if observation_only {
-                        small { "The authenticated deployment fixes this recovered wallet to PreProd." }
-                    }
+                WalletNetworkPicker {
+                    networks: networks.clone(),
+                    profile_id: active_profile.id.clone(),
+                    state,
+                    disabled: is_busy,
+                    observation_only,
+                    on_realm_changed,
                 }
 
                 if observation_only && protection_available && security.state_name() == "Uninitialized" {
@@ -325,11 +282,11 @@ pub(super) fn AssetsPage(
                                                     custody_recovery_required: false,
                                                     busy: None,
                                                 }),
-                                                Ok(Err(error)) => activate_state.set(AccountPageState::Failed(error.to_string())),
-                                                Err(error) => activate_state.set(AccountPageState::Failed(error.to_string())),
+                                                Ok(Err(error)) => activate_state.set(AccountPageState::failed(error.to_string())),
+                                                Err(error) => activate_state.set(AccountPageState::failed(error.to_string())),
                                             }
                                         }
-                                        Err(error) => activate_state.set(AccountPageState::Failed(error)),
+                                        Err(error) => activate_state.set(AccountPageState::failed(error)),
                                     }
                                 });
                             },
@@ -417,6 +374,76 @@ pub(super) fn AssetsPage(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn WalletNetworkPicker(
+    networks: WalletNetworkListView,
+    profile_id: String,
+    state: Signal<AccountPageState>,
+    disabled: bool,
+    observation_only: bool,
+    on_realm_changed: EventHandler<()>,
+) -> Element {
+    let services = consume_context::<WalletUiServices>();
+    let mut selecting = use_signal(|| false);
+    let mut selection_error = use_signal(|| None::<String>);
+    let mut rejected_selections = use_signal(|| 0u32);
+    rsx! {
+        label { class: "network-field", "data-ui-primitive": "SegmentedControl",
+            span { "Midnight network" }
+            select {
+                key: "{networks.selected_network_id}-{rejected_selections}",
+                value: "{networks.selected_network_id}",
+                disabled: disabled || observation_only || selecting() || networks.networks.len() < 2,
+                onchange: move |event| {
+                    let network_id = event.value();
+                    let services = services.clone();
+                    let profile_id = profile_id.clone();
+                    selecting.set(true);
+                    selection_error.set(None);
+                    spawn(async move {
+                        let result = run_ui_blocking(move || {
+                            services.select_wallet_network().execute(SelectWalletNetworkCommand {
+                                profile_id: profile_id.clone(),
+                                network_id,
+                            })?;
+                            Ok::<_, WalletAccountError>(load_account_page(&services, &profile_id))
+                        }).await;
+                        selecting.set(false);
+                        match result {
+                            Ok(Ok(page)) => {
+                                state.set(page);
+                                on_realm_changed.call(());
+                            }
+                            Ok(Err(error)) => {
+                                rejected_selections += 1;
+                                selection_error.set(Some(error.to_string()));
+                            }
+                            Err(error) => {
+                                rejected_selections += 1;
+                                selection_error.set(Some(error.to_string()));
+                            }
+                        }
+                    });
+                },
+                for network in networks.networks.iter() {
+                    option {
+                        key: "{network.network_id}",
+                        value: "{network.network_id}",
+                        selected: network.selected,
+                        "{network.display_name}"
+                    }
+                }
+            }
+            if observation_only {
+                small { "The authenticated deployment fixes this recovered wallet to PreProd." }
+            }
+            if let Some(error) = selection_error() {
+                small { role: "alert", "{error}" }
             }
         }
     }

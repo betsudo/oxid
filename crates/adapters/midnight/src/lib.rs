@@ -407,6 +407,7 @@ pub struct MidnightWalletAdapter<S, D = UnavailableMidnightAccountDeriver> {
     hydrated_profiles: Mutex<HashSet<WalletProfileId>>,
     association_repository: Option<Arc<dyn WalletProfileAssociationRepository>>,
     default_network: Option<ChainNetworkId>,
+    fixed_network: Option<ChainNetworkId>,
     diagnostics: RwLock<Arc<dyn DiagnosticEventSinkPort>>,
     #[cfg(not(target_arch = "wasm32"))]
     completer: Arc<dyn transaction::MidnightTransactionCompleter>,
@@ -455,6 +456,7 @@ impl<S> MidnightWalletAdapter<S, UnavailableMidnightAccountDeriver> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: None,
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             #[cfg(not(target_arch = "wasm32"))]
             completer: Arc::new(transaction::UnavailableMidnightTransactionCompleter),
@@ -488,6 +490,7 @@ impl<S> MidnightWalletAdapter<S, UnavailableMidnightAccountDeriver> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: Some(default_network),
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             #[cfg(not(target_arch = "wasm32"))]
             completer: Arc::new(transaction::UnavailableMidnightTransactionCompleter),
@@ -530,6 +533,14 @@ impl<S, D> MidnightWalletAdapter<S, D> {
         repository: Arc<dyn WalletProfileAssociationRepository>,
     ) -> Self {
         self.association_repository = Some(repository);
+        self
+    }
+
+    /// Enforces the network selected by an explicit scoped build profile.
+    /// Keep persisted selections and coordinates available to unrestricted builds.
+    #[must_use]
+    pub fn restricted_to_network(mut self, network: ChainNetworkId) -> Self {
+        self.fixed_network = Some(network);
         self
     }
 
@@ -625,6 +636,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: None,
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             #[cfg(not(target_arch = "wasm32"))]
             completer: Arc::new(transaction::UnavailableMidnightTransactionCompleter),
@@ -660,6 +672,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: Some(default_network),
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             #[cfg(not(target_arch = "wasm32"))]
             completer: Arc::new(transaction::UnavailableMidnightTransactionCompleter),
@@ -696,6 +709,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: Some(default_network),
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             completer,
             dust_sync: Arc::new(dust_sync::UnavailableMidnightDustSyncController),
@@ -724,6 +738,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: None,
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             completer,
             dust_sync: Arc::new(dust_sync::UnavailableMidnightDustSyncController),
@@ -742,6 +757,9 @@ impl<S, D> MidnightWalletAdapter<S, D> {
         &self,
         profile_id: &WalletProfileId,
     ) -> Result<ChainNetworkId, WalletAccountPortError> {
+        if let Some(network) = &self.fixed_network {
+            return Ok(network.clone());
+        }
         self.hydrate_associations(profile_id)?;
         let selections = self
             .selections
@@ -1123,7 +1141,11 @@ where
     D: Send + Sync,
 {
     fn available_networks(&self) -> Result<Vec<ChainNetwork>, WalletAccountPortError> {
-        network_catalog()
+        let mut networks = network_catalog()?;
+        if let Some(fixed) = &self.fixed_network {
+            networks.retain(|network| network.id() == fixed);
+        }
+        Ok(networks)
     }
 
     fn selected_network(
@@ -1140,6 +1162,13 @@ where
     ) -> Result<ChainNetworkId, WalletAccountPortError> {
         if network_by_id(network_id)?.is_none() {
             return Err(WalletAccountPortError::UnsupportedNetwork);
+        }
+        if let Some(fixed) = &self.fixed_network {
+            return if fixed == network_id {
+                Ok(fixed.clone())
+            } else {
+                Err(WalletAccountPortError::UnsupportedNetwork)
+            };
         }
         self.hydrate_associations(profile_id)?;
         let previous = self
@@ -2470,6 +2499,124 @@ mod tests {
                 .expect("account rebinds")
                 .addresses()[0],
             expected_address
+        );
+    }
+
+    #[test]
+    fn unrestricted_network_selection_round_trips_per_profile() {
+        let repository = Arc::new(TestAssociationRepository::default());
+        let build = || {
+            MidnightWalletAdapter::with_deriver(
+                SimulatedMidnightAccountSource::new(Arc::new(FixedClock)),
+                ProtectedMidnightAccountDeriver::new(Arc::new(WalletSdkVectorKeys)),
+            )
+            .with_profile_association_repository(repository.clone())
+        };
+        let first = profile();
+        let second = WalletProfileId::parse("profile_second").expect("second profile");
+        let preprod = network_id("preprod").expect("PreProd ID");
+        let preview = network_id("preview").expect("Preview ID");
+        let local = network_id("undeployed").expect("local ID");
+        let adapter = build();
+        let local_account = adapter.derive_account(&first, 0, 0).expect("local account");
+        adapter
+            .select_network(&first, &preprod)
+            .expect("switch first profile to PreProd");
+        let preprod_account = adapter
+            .derive_account(&first, 0, 0)
+            .expect("PreProd account");
+        adapter
+            .select_network(&second, &preview)
+            .expect("switch second profile to Preview");
+        let preview_account = adapter
+            .derive_account(&second, 0, 0)
+            .expect("Preview account");
+        drop(adapter);
+
+        let reopened = build();
+        let catalog = reopened.available_networks().expect("network catalog");
+        assert_eq!(catalog.len(), 4);
+        assert_eq!(
+            reopened.selected_network(&first).expect("first selection"),
+            preprod
+        );
+        assert_eq!(
+            reopened
+                .selected_network(&second)
+                .expect("second selection"),
+            preview
+        );
+        assert_eq!(
+            &reopened
+                .account(&first)
+                .expect("PreProd account")
+                .addresses()[0],
+            preprod_account.receive_address()
+        );
+        assert_eq!(
+            &reopened
+                .account(&second)
+                .expect("Preview account")
+                .addresses()[0],
+            preview_account.receive_address()
+        );
+
+        reopened
+            .select_network(&first, &local)
+            .expect("return first profile to local");
+        assert_eq!(
+            &reopened
+                .account(&first)
+                .expect("reopened local account")
+                .addresses()[0],
+            local_account.receive_address()
+        );
+        assert_eq!(
+            reopened
+                .selected_network(&second)
+                .expect("second selection"),
+            preview
+        );
+    }
+
+    #[test]
+    fn explicitly_scoped_build_keeps_other_saved_selections_intact() {
+        let repository = Arc::new(TestAssociationRepository::default());
+        let profile = profile();
+        let mainnet = network_id("mainnet").expect("Mainnet ID");
+        let local = network_id("undeployed").expect("local ID");
+        let unrestricted =
+            unavailable_midnight_wallet().with_profile_association_repository(repository.clone());
+        unrestricted
+            .select_network(&profile, &local)
+            .expect("persist local selection");
+
+        let scoped = unavailable_midnight_wallet()
+            .with_profile_association_repository(repository.clone())
+            .restricted_to_network(mainnet.clone());
+        let catalog = scoped.available_networks().expect("scoped catalog");
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].id(), &mainnet);
+        assert_eq!(
+            scoped.selected_network(&profile).expect("scoped selection"),
+            mainnet
+        );
+        assert_eq!(
+            scoped.select_network(&profile, &local),
+            Err(WalletAccountPortError::UnsupportedNetwork)
+        );
+        assert_eq!(
+            scoped
+                .select_network(&profile, &mainnet)
+                .expect("accept only Mainnet"),
+            mainnet
+        );
+
+        let reopened =
+            unavailable_midnight_wallet().with_profile_association_repository(repository);
+        assert_eq!(
+            reopened.selected_network(&profile).expect("saved choice"),
+            local
         );
     }
 
