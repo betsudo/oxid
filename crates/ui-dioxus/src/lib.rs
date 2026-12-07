@@ -45,10 +45,11 @@ use activity_page::{
 };
 #[cfg(target_os = "android")]
 pub use android_platform::{AndroidPlatformInitialization, App};
-use assets_page::AssetsPage;
+use assets_page::{AssetsPage, load_account_page};
 #[cfg(test)]
 use assets_page::{
-    has_protected_account, wallet_account_activation_available, wallet_write_actions_available,
+    account_placeholder_recovery_required, has_protected_account, protected_account_placeholder,
+    wallet_account_activation_available, wallet_write_actions_available,
 };
 pub use brand::{BrandProfile, SecurityCopySnapshot, security_copy_snapshot};
 use credential_inventory::CredentialInventoryCard;
@@ -6144,75 +6145,6 @@ fn SubmissionRecoveryPane(profile_id: String) -> Element {
     }
 }
 
-fn load_account_page(services: &WalletUiServices, profile_id: &str) -> AccountPageState {
-    let query = WalletAccountQuery {
-        profile_id: profile_id.to_owned(),
-    };
-    let networks = match services.list_wallet_networks().execute(query.clone()) {
-        Ok(networks) => networks,
-        Err(error) => return AccountPageState::failed(error.to_string()),
-    };
-    let fail = |error| AccountPageState::Failed {
-        error,
-        networks: Some(networks.clone()),
-    };
-    let security =
-        match services
-            .get_wallet_security_status()
-            .execute(WalletProfileSecurityCommand {
-                profile_id: profile_id.to_owned(),
-            }) {
-            Ok(security) => security,
-            Err(error) => return fail(error.to_string()),
-        };
-    let (account, custody_recovery_required) = match services.get_wallet_account().execute(query) {
-        Ok(account) => (account, false),
-        Err(error)
-            if account_placeholder_recovery_required(security.state_name(), &error).is_some() =>
-        {
-            let custody_recovery_required =
-                account_placeholder_recovery_required(security.state_name(), &error)
-                    .expect("guard proves the placeholder state");
-            let Some(account) = protected_account_placeholder(&networks) else {
-                return fail("selected Midnight network is unavailable".to_owned());
-            };
-            (account, custody_recovery_required)
-        }
-        Err(WalletAccountError::Port(WalletAccountPortError::UnsupportedNetwork)) => {
-            return fail(
-                "No connection is configured for this network. Choose another network to continue."
-                    .to_owned(),
-            );
-        }
-        Err(error) => return fail(error.to_string()),
-    };
-    AccountPageState::Ready {
-        networks,
-        account: Box::new(account),
-        security,
-        custody_recovery_required,
-        busy: None,
-    }
-}
-
-fn account_placeholder_recovery_required(
-    security_state: &str,
-    error: &WalletAccountError,
-) -> Option<bool> {
-    match (security_state, error) {
-        (
-            "Uninitialized",
-            WalletAccountError::Port(WalletAccountPortError::ProtectionNotInitialized),
-        ) => Some(true),
-        ("Locked", WalletAccountError::Port(WalletAccountPortError::ProtectionLocked))
-        | ("Uninitialized", WalletAccountError::Port(WalletAccountPortError::NotFound)) => {
-            Some(false)
-        }
-        ("Unlocked", WalletAccountError::Port(WalletAccountPortError::NotFound)) => Some(false),
-        _ => None,
-    }
-}
-
 fn load_home_page(
     services: &WalletUiServices,
     profile_id: &str,
@@ -6256,31 +6188,6 @@ fn load_home_page(
         credentials,
         vault,
     }))
-}
-
-fn protected_account_placeholder(networks: &WalletNetworkListView) -> Option<WalletAccountView> {
-    let network = networks
-        .networks
-        .iter()
-        .find(|network| network.network_id == networks.selected_network_id)?;
-    Some(WalletAccountView {
-        chain: network.chain.clone(),
-        network_id: network.network_id.clone(),
-        network_name: network.display_name.clone(),
-        network_environment: network.environment.clone(),
-        account_id: None,
-        source: WalletAccountSource::Unavailable,
-        addresses: Vec::new(),
-        balances: Vec::new(),
-        sync: WalletSyncStatusView {
-            state: WalletSyncState::Unavailable,
-            current_cursor: None,
-            target_cursor: None,
-            chain_tip_height: None,
-            updated_at_millis: None,
-        },
-        transactions: Vec::new(),
-    })
 }
 
 #[component]
