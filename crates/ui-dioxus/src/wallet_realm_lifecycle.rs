@@ -81,10 +81,11 @@ pub(super) fn use_wallet_realm_lifecycle_driver(
 pub(super) fn background(lifecycle: &Arc<dyn ReconcileWalletRealmLifecycleUseCase>) {
     // Wry defers Dioxus signal writes until resume. Admit this payload-free
     // transition synchronously so late reconciliation cannot be published.
-    let _ =
-        futures::executor::block_on(lifecycle.execute(WalletRealmLifecycleInput::Backgrounded {
-            now_millis: monotonic_millis(),
-        }));
+    // Admission updates the in-memory policy immediately. Backgrounding
+    // invalidates in-flight work and admits no reconciliation to poll.
+    let _ = lifecycle.begin(WalletRealmLifecycleInput::Backgrounded {
+        now_millis: monotonic_millis(),
+    });
 }
 
 pub(super) async fn explicit_retry(
@@ -116,16 +117,14 @@ pub(super) async fn explicit_retry(
     if preflight_requires_idle_wait(&result, &status_after) {
         await_lifecycle_idle(Arc::clone(&lifecycle)).await?;
     }
-    let projection = result.projection.map_or_else(
-        || {
-            services
-                .get_selected_wallet_realm_sync()
-                .execute(command)
-                .map_err(|error| error.to_string())
-        },
-        Ok,
-    )?;
-    Ok(projection)
+    if let Some(projection) = result.projection {
+        return Ok(projection);
+    }
+    let query = services.get_selected_wallet_realm_sync();
+    run_ui_blocking(move || query.execute(command))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 fn preflight_selection_input(
@@ -360,48 +359,57 @@ fn initial_input(
 
 async fn execute_with_timeout(
     lifecycle: Arc<dyn ReconcileWalletRealmLifecycleUseCase>,
-    mut input: WalletRealmLifecycleInput,
+    input: WalletRealmLifecycleInput,
 ) -> Result<WalletRealmLifecycleResult, ()> {
-    let timeout_millis = lifecycle.status().map_err(|_| ())?.request_timeout_millis;
-    let mut expected_settlement = None;
-    // The policy retains at most one action preflight behind an admitted
-    // reconciliation. A timeout can therefore expose at most one follow-up
-    // drain. Keep one final bounded attempt for settling that follow-up.
-    for _ in 0..3 {
-        let execution = lifecycle.begin(input).map_err(|_| ())?;
-        let handle = execution.handle;
-        match tokio::time::timeout(Duration::from_millis(timeout_millis), execution.future).await {
-            Ok(Ok(result)) => {
-                let result = match expected_settlement {
-                    Some(expected)
-                        if !matches!(
-                            result.settlement,
-                            Some(WalletRealmLifecycleSettlement::TimedOut(ref settled))
-                                if settled == &expected
-                        ) =>
-                    {
-                        return Err(());
-                    }
-                    _ => result,
-                };
-                observe_successful_completion(&lifecycle, &result).await?;
-                return Ok(result);
-            }
-            Ok(Err(_)) => return Err(()),
-            Err(_) => {
-                let request = handle.request().map_err(|_| ())?.ok_or(())?;
-                let status = lifecycle.status().map_err(|_| ())?;
-                input = WalletRealmLifecycleInput::ReconciliationTimedOut {
-                    identity: request.identity.clone(),
-                    sequence: request.sequence,
-                    now_millis: monotonic_millis(),
-                    facets: status.facets,
-                };
-                expected_settlement = Some(request);
+    // The future can perform synchronous custody, checkpoint, and account
+    // operations before yielding. Poll it on a wallet worker with its own timer.
+    run_ui_future(async move {
+        let mut input = input;
+        let timeout_millis = lifecycle.status().map_err(|_| ())?.request_timeout_millis;
+        let mut expected_settlement = None;
+        // The policy retains at most one action preflight behind an admitted
+        // reconciliation. A timeout can therefore expose at most one follow-up
+        // drain. Keep one final bounded attempt for settling that follow-up.
+        for _ in 0..3 {
+            let execution = lifecycle.begin(input).map_err(|_| ())?;
+            let handle = execution.handle;
+            match tokio::time::timeout(Duration::from_millis(timeout_millis), execution.future)
+                .await
+            {
+                Ok(Ok(result)) => {
+                    let result = match expected_settlement {
+                        Some(expected)
+                            if !matches!(
+                                result.settlement,
+                                Some(WalletRealmLifecycleSettlement::TimedOut(ref settled))
+                                    if settled == &expected
+                            ) =>
+                        {
+                            return Err(());
+                        }
+                        _ => result,
+                    };
+                    observe_successful_completion(&lifecycle, &result).await?;
+                    return Ok(result);
+                }
+                Ok(Err(_)) => return Err(()),
+                Err(_) => {
+                    let request = handle.request().map_err(|_| ())?.ok_or(())?;
+                    let status = lifecycle.status().map_err(|_| ())?;
+                    input = WalletRealmLifecycleInput::ReconciliationTimedOut {
+                        identity: request.identity.clone(),
+                        sequence: request.sequence,
+                        now_millis: monotonic_millis(),
+                        facets: status.facets,
+                    };
+                    expected_settlement = Some(request);
+                }
             }
         }
-    }
-    Err(())
+        Err(())
+    })
+    .await
+    .map_err(|_| ())?
 }
 
 async fn observe_successful_completion(

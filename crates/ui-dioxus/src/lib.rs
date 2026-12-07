@@ -7068,24 +7068,26 @@ fn poll_transfer_cancellation(
             match status.state.as_str() {
                 "running" | "cancellation_requested" => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
-                    match services.get_wallet_transfer_submission_status().execute(
-                        WalletTransferSubmissionQuery {
-                            profile_id: profile_id.clone(),
-                            draft_id: draft_id.clone(),
-                        },
-                    ) {
-                        Ok(updated) => status = updated,
-                        Err(_) => break,
+                    let query_service = services.get_wallet_transfer_submission_status();
+                    let query = WalletTransferSubmissionQuery {
+                        profile_id: profile_id.clone(),
+                        draft_id: draft_id.clone(),
+                    };
+                    match run_ui_blocking(move || query_service.execute(query)).await {
+                        Ok(Ok(updated)) => status = updated,
+                        Ok(Err(_)) | Err(_) => break,
                     }
                 }
                 "cancelled" => {
-                    let retained = services
-                        .get_wallet_transfer_draft()
-                        .execute(WalletTransferDraftQuery {
-                            profile_id,
-                            draft_id,
-                        })
+                    let query_service = services.get_wallet_transfer_draft();
+                    let query = WalletTransferDraftQuery {
+                        profile_id,
+                        draft_id,
+                    };
+                    let retained = run_ui_blocking(move || query_service.execute(query).ok())
+                        .await
                         .ok()
+                        .flatten()
                         .map(Box::new);
                     panel.set(TransferPanelState::Failed {
                         message: "Transaction submission was cancelled before broadcast."

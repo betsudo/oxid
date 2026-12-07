@@ -760,9 +760,13 @@ where
         path: &WalletHdPath,
         operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
     ) -> Result<(), WalletSecurityPortError> {
-        let _gate = self.gate()?;
-        let vault = self.load_vault(profile_id)?;
-        let secret = derive_bip32_secret(vault.root.as_bytes(), path)?;
+        let secret = {
+            let _gate = self.gate()?;
+            let vault = self.load_vault(profile_id)?;
+            derive_bip32_secret(vault.root.as_bytes(), path)?
+        };
+        // The authorized operation only borrows its zeroizing child key.
+        // Replay and proving can take minutes and must release the vault gate first.
         operation(&secret)
     }
 }
@@ -1569,6 +1573,63 @@ mod tests {
             WalletHdPathComponent::new(0, false).expect("index"),
         ])
         .expect("path")
+    }
+
+    #[test]
+    fn in_flight_child_use_allows_status_and_lock_but_no_new_use_after_lock() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let security = adapter(Arc::new(TestSealedVault::default()));
+        let profile = WalletProfileId::parse("profile_concurrent_custody").expect("profile");
+        security.initialize(&profile).expect("initialize custody");
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (observed, observed_rx) = mpsc::channel();
+        let timeout = Duration::from_secs(3);
+
+        thread::scope(|scope| {
+            let use_profile = &profile;
+            let use_security = &security;
+            let replay = scope.spawn(move || {
+                use_security.use_derived_secret(use_profile, &night_external_path(), &mut |_| {
+                    entered.send(()).expect("signal admitted replay");
+                    release_rx.recv().expect("release replay");
+                    Ok(())
+                })
+            });
+
+            if entered_rx.recv_timeout(timeout).is_err() {
+                let _ = release.send(());
+                panic!("replay did not obtain its derived key");
+            }
+
+            let query = scope.spawn(|| {
+                let status = security
+                    .status(&profile)
+                    .expect("read custody during replay");
+                let locked = security.lock(&profile).expect("lock custody during replay");
+                let next_use =
+                    security.use_derived_secret(&profile, &night_external_path(), &mut |_| {
+                        panic!("a new key use must not enter with locked custody")
+                    });
+                observed
+                    .send((status, locked, next_use))
+                    .expect("return custody results");
+            });
+            let while_replaying = observed_rx.recv_timeout(timeout);
+            release.send(()).expect("allow replay to finish");
+            replay
+                .join()
+                .expect("join replay")
+                .expect("finish admitted replay");
+            query.join().expect("join custody query");
+
+            let (before, after, next_use) =
+                while_replaying.expect("custody remains responsive during replay");
+            assert_eq!(before.state(), WalletProtectionState::Unlocked);
+            assert_eq!(after.state(), WalletProtectionState::Locked);
+            assert_eq!(next_use, Err(WalletSecurityPortError::Locked));
+        });
     }
 
     #[test]
