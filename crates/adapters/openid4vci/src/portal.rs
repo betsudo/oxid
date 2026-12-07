@@ -907,8 +907,11 @@ impl PortalOid4vciClient {
             .map_err(|_| IssuanceProtocolError::InvalidProof)?;
         let issuer = MidnightDid::parse(self.deployment.issuer_did())
             .map_err(|_| IssuanceProtocolError::InvalidMetadata)?;
-        if holder.network() == MidnightNetwork::Offchain || holder.network() != issuer.network() {
+        if holder.network() == MidnightNetwork::Offchain {
             return Err(IssuanceProtocolError::InvalidProof);
+        }
+        if holder.network() != issuer.network() {
+            return Err(IssuanceProtocolError::HolderNetworkMismatch);
         }
         validate_managed_authentication_method(
             self.get_did.as_ref(),
@@ -1138,11 +1141,14 @@ fn parse_portal_offer(
         &["pre-authorized_code"],
         IssuanceProtocolError::InvalidOffer,
     )?;
-    if offer.issuer != expected_origin
-        || offer.configuration_ids != [PORTAL_CONFIGURATION_ID]
-        || offer.authorization_server.is_some()
-    {
+    if offer.authorization_server.is_some() {
         return Err(IssuanceProtocolError::InvalidOffer);
+    }
+    if offer.configuration_ids != [PORTAL_CONFIGURATION_ID] {
+        return Err(IssuanceProtocolError::UnsupportedCredential);
+    }
+    if offer.issuer != expected_origin {
+        return Err(IssuanceProtocolError::IssuerNotConfigured);
     }
     Ok(offer)
 }

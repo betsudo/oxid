@@ -356,6 +356,8 @@ pub(crate) fn protocol_failure(value: &str) -> &'static str {
         "verifier_rejected" => "The verifier rejected the presentation",
         "invalid_offer" => "The credential offer is not valid",
         "unsupported_offer" => "This credential offer is not supported",
+        "issuer_not_configured" => "This issuer is not configured in Oxid",
+        "holder_network_mismatch" => "Choose a wallet on the issuer’s Midnight network",
         "transaction_code_required" => "This offer requires an additional transaction code",
         "invalid_metadata" => "The issuer metadata is not valid",
         "unsupported_credential" => "This credential type is not supported",

@@ -31,6 +31,23 @@ Local and Tailnet use their existing manifest routes. Keep transport
 credentials, seeds, proofs, and offer contents out of profile bytes and run
 evidence.
 
+## Diagnose an offer from another deployment
+
+Compare the offer's public issuer URL with the issuer origin in the app
+artifact's admitted manifest. A Tailnet issuer and a hosted issuer on the
+same Midnight network are separate deployments. Oxid reports **This issuer
+is not configured in Oxid** before fetching metadata for an unconfigured
+issuer. If the selected holder DID belongs to another chain network, the
+app asks the user to switch wallets before exchanging the offer code.
+
+To qualify a hosted issuer, ask the deployment owner for a reviewed signed
+profile and exact manifest for that origin. The profile binds the network
+and genesis, and the manifest binds the issuer DID, its Jubjub assertion
+key, the resolver URL, and the deployment's source provenance. The public
+discovery endpoints describe the protocol and credential configurations.
+The signed inputs establish those deployment bindings. Verify the app
+receipt and use a fresh test offer only after admission succeeds.
+
 ## Build the Preview app
 
 The owner supplies three immutable public files:
