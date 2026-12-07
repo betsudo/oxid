@@ -45,11 +45,11 @@ mod native {
         JsonDidDeploymentOperationRepository, JsonDidRecordRepository,
     };
     use oxid_adapter_storage_json::JsonWalletProfileRepository;
-    use oxid_adapter_storage_mobile::MobileWalletSecurity;
+    use oxid_adapter_storage_mobile::{MobileDustRegistrationApproval, MobileWalletSecurity};
     use oxid_adapter_vc_midnight::{DigitalPassportDisclosureAdapter, MidnightCredentialVerifier};
     use oxid_credential_application::UnavailableCredentialInbox;
     use oxid_identity_application::MidnightNetwork;
-    use oxid_wallet_application::ChainNetworkId;
+    use oxid_wallet_application::{ChainNetworkId, WalletApprovalService};
 
     use super::super::AuthenticatedProductionDeployment;
     use super::public_portal_state_root;
@@ -61,7 +61,9 @@ mod native {
     use crate::passport_vault::PassportVaultRepositoryComposition;
     use crate::portal::PortalIdentityConfiguration;
     use crate::services::ApplicationServices;
-    use crate::wiring::{compose_with_identity_adapters, with_native_wallet_onboarding};
+    use crate::wiring::{
+        compose_with_identity_adapters_and_approvals, with_native_wallet_onboarding,
+    };
 
     use super::super::ProductionDeploymentCompositionError as CompositionError;
 
@@ -155,7 +157,7 @@ mod native {
                     MidnightCredentialVerifier::with_dynamic_preprod_compact_policy(
                         Arc::clone(&issuer_resolver),
                         Arc::clone(&issuer_resolver),
-                        clock,
+                        clock.clone(),
                     ),
                 ),
             ),
@@ -164,12 +166,21 @@ mod native {
                 Arc::new(MidnightCredentialVerifier::with_compact_policy(
                     Arc::clone(&issuer_resolver),
                     Arc::clone(&issuer_resolver),
-                    clock,
+                    clock.clone(),
                     trust_anchor,
                 )),
             ),
         };
-        let mut services = compose_with_identity_adapters(
+        let dust_network = ChainNetworkId::parse(network.as_str())
+            .map_err(|_| CompositionError::InvalidMidnightProfile)?;
+        let approvals = Arc::new(WalletApprovalService::with_trusted_port(
+            clock,
+            Arc::new(MobileDustRegistrationApproval::new(
+                dust_network,
+                Arc::clone(&security),
+            )),
+        ));
+        let mut services = compose_with_identity_adapters_and_approvals(
             Arc::clone(&profiles),
             Arc::clone(&security),
             Arc::clone(&midnight),
@@ -198,6 +209,8 @@ mod native {
             },
             PassportVaultRepositoryComposition::unavailable(),
             |security| security,
+            Some(approvals),
+            None,
         );
         services.deploy_did = native_did_deployment(
             &deployment.midnight,

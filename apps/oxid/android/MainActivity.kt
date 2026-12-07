@@ -86,6 +86,10 @@ class MainActivity : WryActivity() {
     }
 
     /** JNI entry points use the activity instance so Android resolves classes with the app loader. */
+    fun oxidReadPreprodProjectId(): String = oxidMobilePlugin.readPreprodProjectId()
+
+    fun oxidBeginPreprodProjectIdSetup(): String = oxidMobilePlugin.beginPreprodProjectIdSetup()
+
     fun oxidStartScanJson(): String = oxidMobilePlugin.startScanJson()
 
     fun oxidTakeScanResultJson(): String = oxidMobilePlugin.takeScanResultJson()

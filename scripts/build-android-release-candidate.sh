@@ -28,11 +28,11 @@ fail() {
   exit 1
 }
 
-validate_preview_input() {
+validate_portal_input() {
   local label="$1" path="$2" digest="$3"
   [[ "$path" = /* && -f "$path" && ! -L "$path" && "$digest" =~ ^[0-9a-f]{64}$ ]] \
     && [ "$(shasum -a 256 "$path" | awk '{print $1}')" = "$digest" ] \
-    || fail "Preview $label path or digest is invalid"
+    || fail "$portal_label $label path or digest is invalid"
 }
 
 portal_profile="${OXID_MOBILE_PORTAL_PROFILE:-unavailable}"
@@ -41,16 +41,26 @@ artifact_directory="$candidate_directory"
 receipt_schema="oxid-android-release-candidate-receipt-v1"
 case "$portal_profile" in
   unavailable) ;;
-  preview)
+  preview|preprod)
     command -v shasum >/dev/null 2>&1 || fail "required command 'shasum' is missing"
-    validate_preview_input "trust root" "${OXID_BUILD_PREVIEW_TRUST_ROOT_PATH:-}" "${OXID_BUILD_PREVIEW_TRUST_ROOT_SHA256:-}"
-    validate_preview_input "signed profile" "${OXID_BUILD_PREVIEW_SIGNED_PROFILE_PATH:-}" "${OXID_BUILD_PREVIEW_SIGNED_PROFILE_SHA256:-}"
-    validate_preview_input "Portal manifest" "${OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_PATH:-}" "${OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_SHA256:-}"
-    mobile_features="preview-portal"
-    artifact_directory="$candidate_directory/preview"
-    receipt_schema="oxid-android-preview-candidate-receipt-v1"
+    case "$portal_profile" in
+      preview) portal_label=Preview; profile_prefix=OXID_BUILD_PREVIEW ;;
+      preprod) portal_label=PreProd; profile_prefix=OXID_BUILD_PREPROD ;;
+    esac
+    trust_root_path_name="${profile_prefix}_TRUST_ROOT_PATH"
+    trust_root_digest_name="${profile_prefix}_TRUST_ROOT_SHA256"
+    signed_profile_path_name="${profile_prefix}_SIGNED_PROFILE_PATH"
+    signed_profile_digest_name="${profile_prefix}_SIGNED_PROFILE_SHA256"
+    trust_root_digest="${!trust_root_digest_name:-}"
+    signed_profile_digest="${!signed_profile_digest_name:-}"
+    validate_portal_input "trust root" "${!trust_root_path_name:-}" "$trust_root_digest"
+    validate_portal_input "signed profile" "${!signed_profile_path_name:-}" "$signed_profile_digest"
+    validate_portal_input "Portal manifest" "${OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_PATH:-}" "${OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_SHA256:-}"
+    mobile_features="$portal_profile-portal"
+    artifact_directory="$candidate_directory/$portal_profile"
+    receipt_schema="oxid-android-$portal_profile-candidate-receipt-v1"
     ;;
-  *) fail "OXID_MOBILE_PORTAL_PROFILE must be 'unavailable' or 'preview' for Android candidate builds" ;;
+  *) fail "OXID_MOBILE_PORTAL_PROFILE must be 'unavailable', 'preview', or 'preprod' for Android candidate builds" ;;
 esac
 artifact="$artifact_directory/oxid-app-arm64-v8a-release.apk"
 receipt="$artifact_directory/receipt.json"
@@ -109,8 +119,8 @@ aapt="$android_sdk/build-tools/$build_tools_version/aapt"
 zipalign="$android_sdk/build-tools/$build_tools_version/zipalign"
 [ -x "$aapt" ] && [ -x "$zipalign" ] || fail "Android build-tools $build_tools_version with aapt and zipalign is not installed"
 apksigner="$android_sdk/build-tools/$build_tools_version/apksigner"
-if [ "$portal_profile" = preview ] && [ ! -x "$apksigner" ]; then
-  fail "Android build-tools $build_tools_version with apksigner is required for Preview"
+if [ "$portal_profile" != unavailable ] && [ ! -x "$apksigner" ]; then
+  fail "Android build-tools $build_tools_version with apksigner is required for $portal_label"
 fi
 build_tools_properties="$android_sdk/build-tools/$build_tools_version/source.properties"
 [ -f "$build_tools_properties" ] || fail "Android build-tools $build_tools_version has no package revision"
@@ -137,9 +147,9 @@ dioxus_output="$(nix build .#dioxus-cli --no-link --print-out-paths)"
 dioxus_cli="$dioxus_output/bin/dx"
 [ -x "$dioxus_cli" ] || fail "Nix dioxus-cli output has no dx executable"
 
-if [ "$portal_profile" = preview ]; then
+if [ "$portal_profile" != unavailable ]; then
   did_artifacts_dir="$(nix build .#midnight-did-ledger9-zkir --no-link --print-out-paths)"
-  [ -f "$did_artifacts_dir/manifest.json" ] || fail "signed Preview candidate is missing the native DID artifact manifest"
+  [ -f "$did_artifacts_dir/manifest.json" ] || fail "signed $portal_label candidate is missing the native DID artifact manifest"
   did_manifest_sha256="$(shasum -a 256 "$did_artifacts_dir/manifest.json" | awk '{print $1}')"
   export OXID_MIDNIGHT_DID_ARTIFACTS_DIR="$did_artifacts_dir"
 fi
@@ -183,19 +193,20 @@ chmod 600 "$artifact"
 
 node scripts/android-verify-16k.mjs "$artifact"
 "$zipalign" -c -P 16 -v 4 "$artifact"
-preview_binding=null
-if [ "$portal_profile" = preview ]; then
-  signature_report="$("$apksigner" verify --print-certs "$artifact")" || fail "Preview APK signature verification failed"
+portal_binding=null
+if [ "$portal_profile" != unavailable ]; then
+  signature_report="$("$apksigner" verify --print-certs "$artifact")" || fail "$portal_label APK signature verification failed"
   signer_sha256="$(printf '%s\n' "$signature_report" | awk '/^Signer #[0-9]+ certificate SHA-256 digest: / { print $NF }')"
-  [[ "$signer_sha256" =~ ^[0-9a-f]{64}$ ]] || fail "Preview APK must have exactly one SHA-256 signer fingerprint"
-  preview_binding="$(jq -cn \
+  [[ "$signer_sha256" =~ ^[0-9a-f]{64}$ ]] || fail "$portal_label APK must have exactly one SHA-256 signer fingerprint"
+  portal_binding="$(jq -cn \
+    --arg network "$portal_profile" \
     --arg features "$mobile_features" \
-    --arg trustRootSha256 "$OXID_BUILD_PREVIEW_TRUST_ROOT_SHA256" \
-    --arg signedProfileSha256 "$OXID_BUILD_PREVIEW_SIGNED_PROFILE_SHA256" \
+    --arg trustRootSha256 "$trust_root_digest" \
+    --arg signedProfileSha256 "$signed_profile_digest" \
     --arg portalManifestSha256 "$OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_SHA256" \
     --arg didArtifactManifestSha256 "$did_manifest_sha256" \
     --arg signerSha256 "$signer_sha256" \
-    '{network:"preview",features:$features,trustRootSha256:$trustRootSha256,signedProfileSha256:$signedProfileSha256,portalManifestSha256:$portalManifestSha256,didArtifactManifestSha256:$didArtifactManifestSha256,signerSha256:$signerSha256}')"
+    '{network:$network,features:$features,trustRootSha256:$trustRootSha256,signedProfileSha256:$signedProfileSha256,portalManifestSha256:$portalManifestSha256,didArtifactManifestSha256:$didArtifactManifestSha256,signerSha256:$signerSha256}')"
 fi
 apk_badging="$("$aapt" dump badging "$artifact")" || fail "could not inspect APK badging"
 apk_package="$(printf '%s\n' "$apk_badging" | awk -F"'" '/^package: / { print $2; exit }')"
@@ -228,7 +239,7 @@ source_worktree_is_clean \
   || fail "source tree changed during build; refusing to publish receipt"
 
 jq -n \
-  --arg schema "$receipt_schema" --argjson preview "$preview_binding" \
+  --arg schema "$receipt_schema" --arg network "$portal_profile" --argjson portal "$portal_binding" \
   --arg head "$head" --arg tree "$tree" \
   --arg artifactSha256 "$artifact_sha256" --argjson artifactBytes "$artifact_bytes" \
   --arg nix "$nix_version" --arg nixpkgsRevision "$nixpkgs_revision" \
@@ -241,7 +252,7 @@ jq -n \
   --arg apkMinSdk "$apk_min_sdk" --arg apkTargetSdk "$apk_target_sdk" \
   --arg linkerFlags "$linker_flags" --arg rustProfile "android-release" \
   --arg gradleVariant "debug" --arg signing "generated-debug" \
-  '{schema:$schema,source:{head:$head,tree:$tree},artifact:{name:"oxid-app-arm64-v8a-release.apk",sha256:$artifactSha256,bytes:$artifactBytes,abis:$apkAbis},tools:{nix:$nix,nixpkgsRevision:$nixpkgsRevision,rustc:$rustc,cargo:$cargo,java:$java,javaMajor:$javaMajor,gradle:$gradle,android:{platforms:{application:{api:$applicationCompileSdk,revision:$applicationSdkPlatformRevision},nativePlugin:{api:$pluginCompileSdk,revision:$pluginSdkPlatformRevision}},inspectionBuildTools:$inspectionBuildTools,ndk:$ndk}},apk:{package:$apkPackage,abis:$apkAbis,compileSdk:$apkCompileSdk,minSdk:$apkMinSdk,targetSdk:$apkTargetSdk},build:{dioxus:{release:true,rustProfile:$rustProfile},androidWrapper:{gradleVariant:$gradleVariant,signing:$signing,androidGradlePlugin:$androidGradlePlugin,buildToolsSelection:$packagingBuildToolsSelection},linkerFlags:$linkerFlags},checks:{androidVerify16k:"pass",zipalignPage16k:"pass",apkBadging:"pass"}} | if $preview == null then . else . + {preview:$preview} end' \
+  '{schema:$schema,source:{head:$head,tree:$tree},artifact:{name:"oxid-app-arm64-v8a-release.apk",sha256:$artifactSha256,bytes:$artifactBytes,abis:$apkAbis},tools:{nix:$nix,nixpkgsRevision:$nixpkgsRevision,rustc:$rustc,cargo:$cargo,java:$java,javaMajor:$javaMajor,gradle:$gradle,android:{platforms:{application:{api:$applicationCompileSdk,revision:$applicationSdkPlatformRevision},nativePlugin:{api:$pluginCompileSdk,revision:$pluginSdkPlatformRevision}},inspectionBuildTools:$inspectionBuildTools,ndk:$ndk}},apk:{package:$apkPackage,abis:$apkAbis,compileSdk:$apkCompileSdk,minSdk:$apkMinSdk,targetSdk:$apkTargetSdk},build:{dioxus:{release:true,rustProfile:$rustProfile},androidWrapper:{gradleVariant:$gradleVariant,signing:$signing,androidGradlePlugin:$androidGradlePlugin,buildToolsSelection:$packagingBuildToolsSelection},linkerFlags:$linkerFlags},checks:{androidVerify16k:"pass",zipalignPage16k:"pass",apkBadging:"pass"}} | if $portal == null then . else . + {($network):$portal} end' \
   >"$receipt.tmp"
 chmod 600 "$receipt.tmp"
 mv "$receipt.tmp" "$receipt"

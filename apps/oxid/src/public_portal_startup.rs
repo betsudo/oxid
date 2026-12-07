@@ -106,6 +106,8 @@ async fn connect(startup: Startup) -> StartupState {
 
 #[cfg(feature = "preview-portal")]
 fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> {
+    #[cfg(target_os = "android")]
+    initialize_platform_transport()?;
     oxid_composition::compose_embedded_preview_portal(
         include_bytes!(concat!(env!("OUT_DIR"), "/preview-trust-root.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/preview-signed-profile.json")),
@@ -115,11 +117,24 @@ fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> 
 
 #[cfg(feature = "preprod-portal")]
 fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> {
+    #[cfg(target_os = "android")]
+    initialize_platform_transport()?;
     oxid_composition::compose_embedded_preprod_portal(
         include_bytes!(concat!(env!("OUT_DIR"), "/preprod-trust-root.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/preprod-signed-profile.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/portal-deployment.json")),
     )
+}
+
+#[cfg(target_os = "android")]
+fn initialize_platform_transport() -> Result<(), StartupError> {
+    if !matches!(
+        oxid_composition::initialize_android_tls(),
+        oxid_composition::AndroidTlsInitialization::Ready
+    ) {
+        return Err(StartupError::PublicPortalRuntimeUnavailable);
+    }
+    Ok(())
 }
 
 #[component]

@@ -42,6 +42,13 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 class OxidMobilePlugin(private val activity: Activity) {
+    private val preprodAccess = PreprodAccess(activity)
+
+    fun readPreprodProjectId(): String = preprodAccess.read()
+
+    fun beginPreprodProjectIdSetup(): String =
+        if (onUiThread { preprodAccess.present() }) "presented" else "unavailable"
+
     fun startScanJson(): String = ScannerState.start(activity)
 
     fun takeScanResultJson(): String = ScannerState.take()

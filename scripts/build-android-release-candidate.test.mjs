@@ -137,7 +137,7 @@ test("release-candidate source and artifact guards are statically fail-closed", 
   assert.doesNotMatch(script, /\[\[\s+-v\s+/, "macOS Bash 3.2 does not support [[ -v VAR ]]");
 });
 
-test("Preview candidate requires three exact pinned inputs and keeps its output isolated", async (t) => {
+test("Public Portal candidates require exact pinned inputs and keep their outputs isolated", async (t) => {
   const temporaryRoot = await mkdtemp(path.join(tmpdir(), "oxid-android-preview-"));
   t.after(() => rm(temporaryRoot, { recursive: true, force: true }));
   const scriptsDirectory = path.join(temporaryRoot, "scripts");
@@ -153,44 +153,48 @@ test("Preview candidate requires three exact pinned inputs and keeps its output 
   const link = path.join(temporaryRoot, "link.json");
   await writeFile(input, payload);
   await symlink(input, link);
-  const bindings = {
-    OXID_BUILD_PREVIEW_TRUST_ROOT_PATH: input,
-    OXID_BUILD_PREVIEW_TRUST_ROOT_SHA256: digest,
-    OXID_BUILD_PREVIEW_SIGNED_PROFILE_PATH: input,
-    OXID_BUILD_PREVIEW_SIGNED_PROFILE_SHA256: digest,
-    OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_PATH: input,
-    OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_SHA256: digest,
-  };
-  const execute = (overrides = {}) => run("bash", [scriptPath], temporaryRoot, cleanEnvironment({
-    OXID_MOBILE_PORTAL_PROFILE: "preview", ...bindings, ...overrides,
-  }), false);
-
-  for (const [variable, diagnostic] of [
-    ["OXID_BUILD_PREVIEW_TRUST_ROOT_SHA256", /Preview trust root path or digest is invalid/],
-    ["OXID_BUILD_PREVIEW_SIGNED_PROFILE_SHA256", /Preview signed profile path or digest is invalid/],
-    ["OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_SHA256", /Preview Portal manifest path or digest is invalid/],
-  ]) {
-    const result = await execute({ [variable]: "0".repeat(64) });
-    assert.equal(result.code, 1);
-    assert.match(result.stderr, diagnostic);
+  for (const [network, name] of [["preview", "Preview"], ["preprod", "PreProd"]]) {
+    const prefix = `OXID_BUILD_${network.toUpperCase()}`;
+    const bindings = {
+      [`${prefix}_TRUST_ROOT_PATH`]: input,
+      [`${prefix}_TRUST_ROOT_SHA256`]: digest,
+      [`${prefix}_SIGNED_PROFILE_PATH`]: input,
+      [`${prefix}_SIGNED_PROFILE_SHA256`]: digest,
+      OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_PATH: input,
+      OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_SHA256: digest,
+    };
+    const execute = (overrides = {}) => run("bash", [scriptPath], temporaryRoot, cleanEnvironment({
+      OXID_MOBILE_PORTAL_PROFILE: network, ...bindings, ...overrides,
+    }), false);
+    for (const [variable, label] of [
+      [`${prefix}_TRUST_ROOT_SHA256`, "trust root"],
+      [`${prefix}_SIGNED_PROFILE_SHA256`, "signed profile"],
+      ["OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_SHA256", "Portal manifest"],
+    ]) {
+      const result = await execute({ [variable]: "0".repeat(64) });
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, new RegExp(`${name} ${label} path or digest is invalid`));
+    }
+    const symlinkInput = await execute({ [`${prefix}_TRUST_ROOT_PATH`]: link });
+    assert.equal(symlinkInput.code, 1);
+    assert.match(symlinkInput.stderr, new RegExp(`${name} trust root path or digest is invalid`));
+    const matches = await execute();
+    assert.equal(matches.code, 1);
+    assert.match(matches.stderr, /source worktree is not clean/);
   }
-  const symlinkInput = await execute({ OXID_BUILD_PREVIEW_TRUST_ROOT_PATH: link });
-  assert.equal(symlinkInput.code, 1);
-  assert.match(symlinkInput.stderr, /Preview trust root path or digest is invalid/);
-  const unsupported = await execute({ OXID_MOBILE_PORTAL_PROFILE: "preprod" });
+  const unsupported = await run("bash", [scriptPath], temporaryRoot, cleanEnvironment({
+    OXID_MOBILE_PORTAL_PROFILE: "mainnet",
+  }), false);
   assert.equal(unsupported.code, 1);
-  assert.match(unsupported.stderr, /must be 'unavailable' or 'preview'/);
-  const matches = await execute();
-  assert.equal(matches.code, 1);
-  assert.match(matches.stderr, /source worktree is not clean/);
+  assert.match(unsupported.stderr, /must be 'unavailable', 'preview', or 'preprod'/);
 
   const source = await readFile(scriptPath, "utf8");
-  assert.match(source, /mobile_features="preview-portal"/);
-  assert.match(source, /artifact_directory="\$candidate_directory\/preview"/);
+  assert.match(source, /mobile_features="\$portal_profile-portal"/);
+  assert.match(source, /artifact_directory="\$candidate_directory\/\$portal_profile"/);
   assert.match(source, /lock_directory="\$candidate_directory\/\.build\.lock"/);
-  assert.match(source, /receipt_schema="oxid-android-preview-candidate-receipt-v1"/);
+  assert.match(source, /receipt_schema="oxid-android-\$portal_profile-candidate-receipt-v1"/);
   assert.match(source, /"\$apksigner" verify --print-certs "\$artifact"/);
-  assert.match(source, /if \$preview == null then \. else \. \+ \{preview:\$preview\} end/);
+  assert.match(source, /if \$portal == null then \. else \. \+ \{\(\$network\):\$portal\} end/);
 });
 
 test("Preview handoff rejects a wrong source or profile even for the exact APK", async (t) => {

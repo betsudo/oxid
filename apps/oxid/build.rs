@@ -165,7 +165,7 @@ fn authorize_public_portal_build(network: &str) {
     }
     assert!(
         env::var("CARGO_CFG_TARGET_OS")
-            .is_ok_and(|target| target == "ios" || (target == "android" && network == "preview")),
+            .is_ok_and(|target| matches!(target.as_str(), "ios" | "android")),
         "the selected public Portal profile is unavailable on this target"
     );
     let conflicting = [

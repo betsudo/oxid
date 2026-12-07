@@ -91,7 +91,10 @@ async fn authenticate_preview_deployment(
 }
 
 /// Startup for a signed PreProd Portal profile and its device-local access credential.
-#[cfg(all(feature = "preprod-portal", target_os = "ios"))]
+#[cfg(all(
+    feature = "preprod-portal",
+    any(target_os = "ios", target_os = "android")
+))]
 pub fn compose_embedded_preprod_portal(
     reviewed_trust_root: &[u8],
     signed_profile: &[u8],
@@ -144,7 +147,10 @@ async fn verify_public_prover(
         })
 }
 
-#[cfg(all(feature = "preprod-portal", target_os = "ios"))]
+#[cfg(all(
+    feature = "preprod-portal",
+    any(target_os = "ios", target_os = "android")
+))]
 pub fn begin_preprod_project_id_setup() -> Result<(), StartupError> {
     oxid_adapter_mobile_native::begin_preprod_project_id_setup()
         .map_err(|_| StartupError::PreprodCredentialUnavailable)

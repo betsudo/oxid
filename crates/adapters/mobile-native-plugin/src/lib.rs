@@ -26,13 +26,34 @@ pub enum NativeBridgeError {
 #[cfg(target_os = "ios")]
 pub fn read_preprod_project_id() -> Result<Option<Zeroizing<String>>, NativeBridgeError> {
     let plugin = OxidMobilePlugin::new().map_err(|_| NativeBridgeError::Unavailable)?;
-    let value = Zeroizing::new(
+    decode_preprod_project_id(
         ios_bridge::readPreprodProjectId(&plugin).map_err(|_| NativeBridgeError::Failed)?,
-    );
+    )
+}
+
+#[cfg(target_os = "android")]
+pub fn read_preprod_project_id() -> Result<Option<Zeroizing<String>>, NativeBridgeError> {
+    decode_preprod_project_id(call_android_activity("oxidReadPreprodProjectId")?)
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn decode_preprod_project_id(
+    value: String,
+) -> Result<Option<Zeroizing<String>>, NativeBridgeError> {
+    let value = Zeroizing::new(value);
     match value.as_str() {
         "missing" => Ok(None),
         "unavailable" => Err(NativeBridgeError::Unavailable),
         _ => Ok(Some(value)),
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn begin_preprod_project_id_setup() -> Result<(), NativeBridgeError> {
+    if call_android_activity("oxidBeginPreprodProjectIdSetup")? == "presented" {
+        Ok(())
+    } else {
+        Err(NativeBridgeError::Unavailable)
     }
 }
 

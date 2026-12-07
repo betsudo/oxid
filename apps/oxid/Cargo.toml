@@ -111,7 +111,7 @@ preview-portal = [
   "dep:oxid-adapter-deployment-profile",
   "oxid-composition/public-portal",
 ]
-# Signed PreProd issuer profile with device-local credential provisioning (iOS).
+# Signed PreProd issuer profile with device-local credential provisioning.
 preprod-portal = [
   "mobile",
   "dep:futures",

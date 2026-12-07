@@ -83,7 +83,10 @@ mod startup_links;
     any(target_os = "ios", target_os = "android")
 ))]
 pub use preview_startup::compose_embedded_preview_portal;
-#[cfg(all(feature = "preprod-portal", target_os = "ios"))]
+#[cfg(all(
+    feature = "preprod-portal",
+    any(target_os = "ios", target_os = "android")
+))]
 pub use preview_startup::{begin_preprod_project_id_setup, compose_embedded_preprod_portal};
 #[cfg(feature = "public-portal")]
 pub use startup_links::PublicPortalStartupLinks;

@@ -134,6 +134,29 @@ The build links a simulator-only Keychain identity into the simulator
 executable. Physical iOS builds use their provisioned application identifier
 and Keychain access group. [Apple Keychain entitlement guidance](https://developer.apple.com/documentation/security/errsecmissingentitlement)
 
+## Build the PreProd Android APK
+
+Use the same independently reviewed PreProd trust root, signed profile and
+Portal manifest variables as the iOS build.
+
+```bash
+OXID_MOBILE_PORTAL_PROFILE=preprod ./bootstrap.sh -- just android-release-build
+```
+
+The launcher writes an ARM64 APK and a private receipt under
+`target/android-release-candidate/preprod/`. Verify the receipt's source and
+APK digest and the five digests in `.preprod` before installing. Confirm
+that the APK signer matches the installed Oxid app and that the version
+supports an in-place upgrade. Install on the authorized phone with
+`adb -s "$AUTHORIZED_DEVICE" install -r`.
+
+On first launch, use **Enter project ID** to enter your Blockfrost PreProd ID
+in the Android password prompt. Save it and tap **Retry connection**. Oxid
+encrypts the credential with a dedicated Android Keystore key and stores it
+in the app's no-backup directory. The signed PreProd build uses a new
+genesis-scoped wallet area. Create or restore a PreProd wallet and fund it
+with test NIGHT only after the app authenticates the network and prover.
+
 ## Replay wallet history across the Ledger 9 upgrade
 
 The Preview and PreProd indexers retain legacy DUST and shielded history.
