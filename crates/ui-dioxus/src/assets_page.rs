@@ -12,6 +12,8 @@ pub(super) fn AssetsPage(
     on_realm_changed: EventHandler<()>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
+    let WalletRealmProjectionWake(mut projection_wake) =
+        consume_context::<WalletRealmProjectionWake>();
     #[cfg(feature = "preprod-observation")]
     let observation_only = services.wallet_root_recovery.is_some();
     #[cfg(not(feature = "preprod-observation"))]
@@ -28,6 +30,38 @@ pub(super) fn AssetsPage(
                     .await
                     .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
             );
+        });
+    });
+
+    let security_service = services.get_wallet_security_status();
+    let security_profile = active_profile.id.clone();
+    use_effect(move || {
+        let observation = projection_wake();
+        if !matches!(&*state.peek(), AccountPageState::Ready { busy: None, .. }) {
+            return;
+        }
+        let service = security_service.clone();
+        let profile_id = security_profile.clone();
+        spawn(async move {
+            let Ok(Ok(updated)) = run_ui_blocking(move || {
+                service.execute(WalletProfileSecurityCommand { profile_id })
+            })
+            .await
+            else {
+                return;
+            };
+            // A late observation must not overwrite an unlock in progress
+            // or protection status from a newer projection.
+            if *projection_wake.peek() != observation
+                || !matches!(&*state.peek(), AccountPageState::Ready {
+                    security, busy: None, ..
+                } if *security != updated)
+            {
+                return;
+            }
+            if let AccountPageState::Ready { security, .. } = &mut *state.write() {
+                *security = updated;
+            }
         });
     });
 
@@ -295,7 +329,7 @@ pub(super) fn AssetsPage(
                                             ) {
                                                 secret_mode.rearm();
                                             }
-                                            let service = services.sync_wallet_account();
+                                            let service = services.sync_selected_wallet_realm();
                                             activate_state.set(AccountPageState::Ready {
                                                 networks: networks.clone(),
                                                 account: account.clone(),
@@ -304,17 +338,26 @@ pub(super) fn AssetsPage(
                                                 busy: Some(AccountOperation::Syncing),
                                             });
                                             match run_ui_future(async move {
-                                                service.execute(WalletAccountQuery { profile_id }).await
+                                                service.execute(SelectedWalletRealmSyncCommand { profile_id }).await
                                             })
                                             .await
                                             {
-                                                Ok(Ok(account)) => activate_state.set(AccountPageState::Ready {
-                                                    networks,
-                                                    account: Box::new(account),
-                                                    security: updated_security,
-                                                    custody_recovery_required: false,
-                                                    busy: None,
-                                                }),
+                                                Ok(Ok(projection)) => {
+                                                    let account = match projection.view.account {
+                                                        WalletRealmFamilyView::Ready(updated) => Box::new(updated),
+                                                        _ => account,
+                                                    };
+                                                    activate_state.set(AccountPageState::Ready {
+                                                        networks,
+                                                        account,
+                                                        security: updated_security,
+                                                        custody_recovery_required: false,
+                                                        busy: None,
+                                                    });
+                                                    let generation = *projection_wake.peek();
+                                                    projection_wake.set(generation.wrapping_add(1));
+                                                    on_realm_changed.call(());
+                                                }
                                                 Ok(Err(error)) => activate_state.set(AccountPageState::failed(error.to_string())),
                                                 Err(error) => activate_state.set(AccountPageState::failed(error.to_string())),
                                             }
@@ -340,14 +383,14 @@ pub(super) fn AssetsPage(
                         secret_mode,
                         can_sync: protection_unlocked,
                         account_unavailable: unavailable,
-                        on_account_updated: move |updated_account| {
-                            state.set(AccountPageState::Ready {
-                                networks: networks.clone(),
-                                account: Box::new(updated_account),
-                                security,
-                                custody_recovery_required,
-                                busy: None,
-                            });
+                        on_account_updated: move |updated_account: WalletAccountView| {
+                            if let AccountPageState::Ready {
+                                account, busy: None, ..
+                            } = &mut *state.write()
+                                && account.network_id == updated_account.network_id
+                            {
+                                **account = updated_account;
+                            }
                         },
                     }
                 }}
