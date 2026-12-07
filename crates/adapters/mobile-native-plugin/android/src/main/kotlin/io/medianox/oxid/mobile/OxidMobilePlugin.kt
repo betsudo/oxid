@@ -17,6 +17,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.AtomicFile
 import android.util.Base64
+import android.util.Log
 import android.view.WindowManager
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
@@ -355,11 +356,14 @@ private object BackupDocumentCoordinator {
 
 private object CustodyCoordinator {
     private const val KEYSTORE = "AndroidKeyStore"
-    private const val KEY_PREFIX = "io.medianox.oxid.custody.v1."
     private const val VAULT_VERSION = 1
     private const val MAX_PLAINTEXT_BYTES = 512 * 1024
     private const val MAX_RECORD_BYTES = MAX_PLAINTEXT_BYTES * 2
-    private const val AUTH_DURATION_SECONDS = 30
+    private enum class VaultSlot(val revision: Int, val authorizationSeconds: Int) {
+        CURRENT(2, 30 * 60),
+        LEGACY(1, 30),
+    }
+
     private val aadDomain = "oxid-mobile-custody-v1\u0000".toByteArray(StandardCharsets.UTF_8)
     private val sessions = mutableMapOf<String, Long>()
     private data class PendingMaterial(
@@ -404,7 +408,8 @@ private object CustodyCoordinator {
             }
             val keyguard = activity.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
             if (!keyguard.isDeviceSecure) return json("unavailable")
-            val generated = generateKey(profileId) ?: return json("unavailable")
+            val slot = VaultSlot.CURRENT
+            val generated = generateKey(profileId, slot) ?: return json("unavailable")
             val key = generated.first
             val protection = generated.second
             if (!CustodyAuthorization.request(
@@ -413,18 +418,18 @@ private object CustodyCoordinator {
                     "Confirm the device credential to create device-bound wallet protection"
                 )
             ) {
-                deleteKey(profileId)
+                deleteKey(profileId, slot)
                 return json("authorization_denied")
             }
             val record = encrypt(profileId, protection, key, plaintext) ?: run {
-                deleteKey(profileId)
+                deleteKey(profileId, slot)
                 return json("unavailable")
             }
-            if (!writeRecord(activity, profileId, record)) {
-                deleteKey(profileId)
+            if (!writeRecord(activity, profileId, slot, record)) {
+                deleteKey(profileId, slot)
                 return json("unavailable")
             }
-            sessions[profileId] = sessionDeadline()
+            sessions[profileId] = sessionDeadline(slot)
             return json("succeeded", protection)
         } finally {
             plaintext.fill(0)
@@ -444,15 +449,26 @@ private object CustodyCoordinator {
         if (!CustodyAuthorization.request(activity, "Unlock Oxid", reason)) {
             return control("unlock", "authorization_denied")
         }
-        val plaintext = decrypt(activity, profileId) ?: return control("unlock", "unavailable")
-        sessions[profileId] = sessionDeadline()
+        val slot = recordSlot(activity, profileId) ?: return control("unlock", "unavailable")
+        val previousKey = key(profileId, slot) ?: return control("unlock", "unavailable")
+        val previousProtection = protection(activity, profileId, slot)
+            ?: return control("unlock", "unavailable")
+        val plaintext = decrypt(activity, profileId, slot, previousKey)
+            ?: return control("unlock", "unavailable")
+        val activeSlot = if (slot == VaultSlot.LEGACY &&
+            migrateLegacyVault(activity, profileId, previousProtection, plaintext)
+        ) VaultSlot.CURRENT else slot
+        sessions[profileId] = sessionDeadline(activeSlot)
+        val activeKey = if (activeSlot == slot) previousKey else key(profileId, activeSlot)
+        val keystoreSeconds = activeKey?.let(::keyInfo)?.userAuthenticationValidityDurationSeconds
+        Log.i("OxidCustody", "wallet_session_seconds=${activeSlot.authorizationSeconds} keystore_seconds=$keystoreSeconds")
         val activeGeneration = nextGeneration() ?: run {
             plaintext.fill(0)
             sessions.remove(profileId)
             return control("unlock", "failed")
         }
         pendingMaterial = PendingMaterial("unlock", profileId, activeGeneration, plaintext)
-        return control("unlock", "succeeded", protection(activity, profileId) ?: "operating_system")
+        return control("unlock", "succeeded", protection(activity, profileId) ?: previousProtection)
     }
 
     @Synchronized
@@ -463,7 +479,9 @@ private object CustodyCoordinator {
             return control("load", "not_initialized")
         }
         if (!active(profileId)) return control("load", "locked")
-        val plaintext = decrypt(activity, profileId) ?: run {
+        val slot = recordSlot(activity, profileId) ?: return control("load", "invalid")
+        val key = key(profileId, slot) ?: return control("load", "invalid")
+        val plaintext = decrypt(activity, profileId, slot, key) ?: run {
             sessions.remove(profileId)
             return control("load", "locked")
         }
@@ -479,13 +497,14 @@ private object CustodyCoordinator {
         try {
             if (!validProfileId(profileId) || !validPlaintext(plaintext)) return json("invalid")
             if (!active(profileId)) return json("locked")
-            val key = key(profileId) ?: return json("not_initialized")
-            val protection = protection(activity, profileId) ?: return json("invalid")
+            val slot = recordSlot(activity, profileId) ?: return json("not_initialized")
+            val key = key(profileId, slot) ?: return json("not_initialized")
+            val protection = protection(activity, profileId, slot) ?: return json("invalid")
             val record = encrypt(profileId, protection, key, plaintext) ?: run {
                 sessions.remove(profileId)
                 return json("locked")
             }
-            if (!writeRecord(activity, profileId, record)) return json("unavailable")
+            if (!writeRecord(activity, profileId, slot, record)) return json("unavailable")
             return json("succeeded", protection)
         } finally {
             plaintext.fill(0)
@@ -583,33 +602,62 @@ private object CustodyCoordinator {
 
     private enum class RecordState { MISSING, PRESENT, INVALID }
 
+    private fun recordSlot(activity: Activity, profileId: String): VaultSlot? =
+        VaultSlot.entries.firstOrNull { recordFile(activity, profileId, it).isFile }
+
     private fun recordState(activity: Activity, profileId: String): RecordState {
-        val hasRecord = recordFile(activity, profileId).isFile
-        val hasKey = runCatching {
-            KeyStore.getInstance(KEYSTORE).apply { load(null) }.containsAlias(alias(profileId))
-        }.getOrDefault(false)
-        return when {
-            hasRecord && hasKey -> RecordState.PRESENT
-            !hasRecord && !hasKey -> RecordState.MISSING
-            else -> RecordState.INVALID
-        }
+        val slot = recordSlot(activity, profileId)
+        val store = runCatching { KeyStore.getInstance(KEYSTORE).apply { load(null) } }
+            .getOrNull() ?: return RecordState.INVALID
+        return runCatching {
+            when {
+                slot != null && store.containsAlias(alias(profileId, slot)) -> RecordState.PRESENT
+                slot == null && VaultSlot.entries.none { store.containsAlias(alias(profileId, it)) } ->
+                    RecordState.MISSING
+                else -> RecordState.INVALID
+            }
+        }.getOrDefault(RecordState.INVALID)
     }
 
-    private fun generateKey(profileId: String): Pair<SecretKey, String>? {
-        val alias = alias(profileId)
+    private fun migrateLegacyVault(
+        activity: Activity,
+        profileId: String,
+        previousProtection: String,
+        plaintext: ByteArray,
+    ): Boolean {
+        val slot = VaultSlot.CURRENT
+        val (key, protection) = generateKey(profileId, slot) ?: return false
+        // Keystore authorization parameters are immutable. Rewrap only after
+        // the owner has authorized the old key, keeping the old record for rollback.
+        val record = if (previousProtection == "hardware_backed" && protection != previousProtection) {
+            null
+        } else {
+            encrypt(profileId, protection, key, plaintext)
+        }
+        if (record != null && writeRecord(activity, profileId, slot, record)) return true
+        if (!recordFile(activity, profileId, slot).isFile) deleteKey(profileId, slot)
+        return false
+    }
+
+    private fun generateKey(profileId: String, slot: VaultSlot): Pair<SecretKey, String>? {
+        val alias = alias(profileId, slot)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val strong = runCatching { generateKey(alias, true) }.getOrNull()
+            val strong = runCatching {
+                generateKey(alias, slot.authorizationSeconds, true)
+            }.getOrNull()
             if (strong != null) {
                 val protection = protection(strong)
                 if (protection != null) return Pair(strong, protection)
             }
-            deleteKey(profileId)
+            deleteKey(profileId, slot)
         }
-        val fallback = runCatching { generateKey(alias, false) }.getOrNull() ?: return null
+        val fallback = runCatching {
+            generateKey(alias, slot.authorizationSeconds, false)
+        }.getOrNull() ?: return null
         return protection(fallback)?.let { Pair(fallback, it) }
     }
 
-    private fun generateKey(alias: String, strongBox: Boolean): SecretKey {
+    private fun generateKey(alias: String, authorizationSeconds: Int, strongBox: Boolean): SecretKey {
         val builder = KeyGenParameterSpec.Builder(
             alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -621,12 +669,12 @@ private object CustodyCoordinator {
             .setInvalidatedByBiometricEnrollment(true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setUserAuthenticationParameters(
-                AUTH_DURATION_SECONDS,
+                authorizationSeconds,
                 KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
             )
         } else {
             @Suppress("DEPRECATION")
-            builder.setUserAuthenticationValidityDurationSeconds(AUTH_DURATION_SECONDS)
+            builder.setUserAuthenticationValidityDurationSeconds(authorizationSeconds)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && strongBox) {
             builder.setIsStrongBoxBacked(true)
@@ -636,14 +684,14 @@ private object CustodyCoordinator {
         return generator.generateKey()
     }
 
-    private fun key(profileId: String): SecretKey? = runCatching {
+    private fun key(profileId: String, slot: VaultSlot): SecretKey? = runCatching {
         KeyStore.getInstance(KEYSTORE).apply { load(null) }
-            .getKey(alias(profileId), null) as? SecretKey
+            .getKey(alias(profileId, slot), null) as? SecretKey
     }.getOrNull()
 
-    private fun deleteKey(profileId: String) {
+    private fun deleteKey(profileId: String, slot: VaultSlot) {
         runCatching {
-            KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(alias(profileId))
+            KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(alias(profileId, slot))
         }
     }
 
@@ -671,9 +719,13 @@ private object CustodyCoordinator {
         }
     }
 
-    private fun decrypt(activity: Activity, profileId: String): ByteArray? {
-        val record = readRecord(activity, profileId) ?: return null
-        val key = key(profileId) ?: return null
+    private fun decrypt(
+        activity: Activity,
+        profileId: String,
+        slot: VaultSlot,
+        key: SecretKey,
+    ): ByteArray? {
+        val record = readRecord(activity, profileId, slot) ?: return null
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, record.iv))
@@ -693,9 +745,9 @@ private object CustodyCoordinator {
         val ciphertext: ByteArray
     )
 
-    private fun readRecord(activity: Activity, profileId: String): SealedRecord? {
+    private fun readRecord(activity: Activity, profileId: String, slot: VaultSlot): SealedRecord? {
         return runCatching {
-            val bytes = recordFile(activity, profileId).readBytes()
+            val bytes = AtomicFile(recordFile(activity, profileId, slot)).readFully()
             if (bytes.isEmpty() || bytes.size > MAX_RECORD_BYTES) return null
             val objectValue = JSONObject(String(bytes, StandardCharsets.UTF_8))
             val keys = objectValue.keys().asSequence().toSet()
@@ -714,10 +766,15 @@ private object CustodyCoordinator {
         }.getOrNull()
     }
 
-    private fun writeRecord(activity: Activity, profileId: String, record: JSONObject): Boolean {
+    private fun writeRecord(
+        activity: Activity,
+        profileId: String,
+        slot: VaultSlot,
+        record: JSONObject,
+    ): Boolean {
         val data = record.toString().toByteArray(StandardCharsets.UTF_8)
         if (data.isEmpty() || data.size > MAX_RECORD_BYTES) return false
-        val file = recordFile(activity, profileId)
+        val file = recordFile(activity, profileId, slot)
         if (!file.parentFile!!.exists() && !file.parentFile!!.mkdirs()) return false
         val atomic = AtomicFile(file)
         val output = runCatching { atomic.startWrite() }.getOrNull() ?: return false
@@ -735,25 +792,30 @@ private object CustodyCoordinator {
         }
     }
 
-    private fun protection(key: SecretKey): String? {
-        return runCatching {
-            val factory = SecretKeyFactory.getInstance(key.algorithm, KEYSTORE)
-            val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
-            if (info.isInsideSecureHardware) "hardware_backed" else "operating_system"
-        }.getOrNull()
-    }
+    private fun keyInfo(key: SecretKey): KeyInfo? = runCatching {
+        val factory = SecretKeyFactory.getInstance(key.algorithm, KEYSTORE)
+        factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+    }.getOrNull()
 
-    private fun protection(activity: Activity, profileId: String): String? {
-        val record = readRecord(activity, profileId) ?: return null
+    private fun protection(key: SecretKey): String? =
+        keyInfo(key)?.let { if (it.isInsideSecureHardware) "hardware_backed" else "operating_system" }
+
+    private fun protection(
+        activity: Activity,
+        profileId: String,
+        slot: VaultSlot = recordSlot(activity, profileId) ?: VaultSlot.CURRENT,
+    ): String? {
+        val record = readRecord(activity, profileId, slot) ?: return null
         record.ciphertext.fill(0)
         return record.protection
     }
 
-    private fun recordFile(activity: Activity, profileId: String): File {
-        return File(File(activity.noBackupFilesDir, "oxid-custody-v1"), digest(profileId) + ".json")
+    private fun recordFile(activity: Activity, profileId: String, slot: VaultSlot): File {
+        return File(File(activity.noBackupFilesDir, "oxid-custody-v${slot.revision}"), digest(profileId) + ".json")
     }
 
-    private fun alias(profileId: String): String = KEY_PREFIX + digest(profileId)
+    private fun alias(profileId: String, slot: VaultSlot): String =
+        "io.medianox.oxid.custody.v${slot.revision}." + digest(profileId)
 
     private fun digest(value: String): String {
         return MessageDigest.getInstance("SHA-256")
@@ -774,8 +836,8 @@ private object CustodyCoordinator {
         return true
     }
 
-    private fun sessionDeadline(): Long =
-        SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(AUTH_DURATION_SECONDS.toLong())
+    private fun sessionDeadline(slot: VaultSlot): Long =
+        SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(slot.authorizationSeconds.toLong())
 
     private fun readDirect(source: ByteBuffer): ByteArray? {
         if (!source.isDirect || source.capacity() <= 0 ||

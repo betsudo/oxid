@@ -160,7 +160,7 @@ fi
 sealed_name=""
 for _attempt in $(seq 1 30); do
   sealed_name="$($adb_command -s "$device" shell run-as io.medianox.oxid \
-    ls no_backup/oxid-custody-v1 2>/dev/null | tr -d '\r' || true)"
+    ls no_backup/oxid-custody-v2 2>/dev/null | tr -d '\r' || true)"
   if [[ "$sealed_name" =~ ^[0-9a-f]{64}\.json$ ]]; then
     break
   fi
@@ -179,7 +179,7 @@ if [ -z "$active_profile_id" ] || [ "$sealed_name" != "$expected_sealed_name" ];
   exit 1
 fi
 sealed_record="$($adb_command -s "$device" exec-out run-as io.medianox.oxid \
-  cat "no_backup/oxid-custody-v1/$sealed_name" 2>/dev/null || true)"
+  cat "no_backup/oxid-custody-v2/$sealed_name" 2>/dev/null || true)"
 if ! jq -e '.version == 1 and (.protection == "operating_system" or .protection == "hardware_backed") and (.iv | length > 0) and (.ciphertext | length > 0)' \
   >/dev/null <<<"$sealed_record" || rg -q 'root_seed|secret|profile_' <<<"$sealed_record"; then
   echo "Android native custody did not retain only an opaque no-backup ciphertext record." >&2
@@ -187,7 +187,7 @@ if ! jq -e '.version == 1 and (.protection == "operating_system" or .protection 
 fi
 first_result="$(run_webview_mode native-custody)"
 post_activation_record="$($adb_command -s "$device" exec-out run-as io.medianox.oxid \
-  cat "no_backup/oxid-custody-v1/$sealed_name" 2>/dev/null || true)"
+  cat "no_backup/oxid-custody-v2/$sealed_name" 2>/dev/null || true)"
 post_activation_record_hash="$(printf '%s' "$post_activation_record" | shasum -a 256 | awk '{print $1}')"
 
 old_process_id="$($adb_command -s "$device" shell pidof io.medianox.oxid | tr -d '\r')"
@@ -230,7 +230,7 @@ restored_profile_document="$($adb_command -s "$device" shell run-as io.medianox.
   cat files/oxid/wallet-profiles.json 2>/dev/null || true)"
 restored_profile_id="$(jq -r '.activeProfileId // empty' <<<"$restored_profile_document")"
 restored_record="$($adb_command -s "$device" exec-out run-as io.medianox.oxid \
-  cat "no_backup/oxid-custody-v1/$sealed_name" 2>/dev/null || true)"
+  cat "no_backup/oxid-custody-v2/$sealed_name" 2>/dev/null || true)"
 restored_record_hash="$(printf '%s' "$restored_record" | shasum -a 256 | awk '{print $1}')"
 
 first_address="$(jq -r '.receiveAddress' <<<"$first_result")"
