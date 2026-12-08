@@ -209,6 +209,13 @@ ledger and PR comment without blocking a clean verdict.
    milestone promotion, direct factory PR, and release promotion to a human.
    Return a failed critical audit to remediation.
 
+   Direct review-ready issue PRs to `develop` can use a clean current-head
+   pre-approval checkpoint when the base policy permits review-ready delivery
+   and disables Copilot rounds. The develop audit uses this path only when
+   the detector reports an absent draft checkpoint as its sole failure and
+   the PR has no draft verdict. A recorded draft verdict keeps its existing
+   authority. Required CI, review freeze, and the human merge remain required.
+
 ## Assurance levels and target routing
 
 The planner is conservative and based on changed paths plus an explicit
