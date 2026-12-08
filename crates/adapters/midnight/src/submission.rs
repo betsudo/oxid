@@ -72,6 +72,7 @@ use crate::{
 const DUST_QUERY: &str = include_str!("../queries/dust_ledger_events.graphql");
 const MIXED_DUST_QUERY: &str = include_str!("../queries/mixed_dust_ledger_events.graphql");
 const CHAIN_TIP_QUERY: &str = include_str!("../queries/chain_tip.graphql");
+const CHAIN_IDENTITY_TIP_QUERY: &str = include_str!("../queries/chain_identity_tip.graphql");
 const DUST_BALANCE_SEGMENT: u16 = 0xFEED;
 use crate::preprod_transport::{
     INDEXER_ROUTE, INDEXER_SOCKET_ROUTE, MidnightPreprodCredential, MidnightPreprodPreflightError,
@@ -1022,7 +1023,6 @@ fn ensure_dust_sync_active(
 }
 
 pub(crate) struct ChainTip {
-    pub(crate) height: u64,
     pub(crate) timestamp: Timestamp,
     pub(crate) parameters: LedgerParameters,
 }
@@ -1040,18 +1040,18 @@ pub(super) async fn fetch_chain_tip_with_headers(
     endpoint: &str,
     headers: reqwest::header::HeaderMap,
 ) -> Result<ChainTip, WalletTransactionPortError> {
-    let body = fetch_chain_tip_body(endpoint, headers).await?;
+    let body = fetch_chain_tip_body(endpoint, headers, CHAIN_TIP_QUERY).await?;
     decode_chain_tip_body(&body)
 }
 
-/// Returns the Ledger 9 tip height, block hash, and runtime for node comparison.
+/// Returns the indexed tip height, block hash, and runtime without reading spend parameters.
 pub(super) async fn fetch_identified_chain_tip(
     route: MidnightTransportRoute<'_>,
 ) -> Result<(u64, [u8; 32], u32), WalletTransactionPortError> {
     let headers = route
         .headers()
         .map_err(|_| WalletTransactionPortError::Unavailable)?;
-    let body = fetch_chain_tip_body(route.endpoint(), headers).await?;
+    let body = fetch_chain_tip_body(route.endpoint(), headers, CHAIN_IDENTITY_TIP_QUERY).await?;
     decode_identified_chain_tip(&body)
 }
 
@@ -1059,30 +1059,35 @@ fn decode_identified_chain_tip(
     body: &[u8],
 ) -> Result<(u64, [u8; 32], u32), WalletTransactionPortError> {
     let root = parse_chain_tip_body(body)?;
-    let tip = decode_chain_tip(&root)?;
-    let hash = root
-        .pointer("/data/block/hash")
+    let block = chain_tip_block(&root)?;
+    let height = block
+        .get("height")
+        .and_then(Value::as_u64)
+        .ok_or(WalletTransactionPortError::InvalidChainState)?;
+    let hash = block
+        .get("hash")
         .and_then(Value::as_str)
         .ok_or(WalletTransactionPortError::InvalidChainState)?;
     let mut bytes = [0; 32];
     hex::decode_to_slice(hash.strip_prefix("0x").unwrap_or(hash), &mut bytes)
         .map_err(|_| WalletTransactionPortError::InvalidChainState)?;
-    let runtime = root
-        .pointer("/data/block/protocolVersion")
+    let runtime = block
+        .get("protocolVersion")
         .and_then(Value::as_u64)
         .and_then(|version| u32::try_from(version).ok())
         .ok_or(WalletTransactionPortError::InvalidChainState)?;
-    Ok((tip.height, bytes, runtime))
+    Ok((height, bytes, runtime))
 }
 
 async fn fetch_chain_tip_body(
     endpoint: &str,
     headers: reqwest::header::HeaderMap,
+    query: &str,
 ) -> Result<Vec<u8>, WalletTransactionPortError> {
     ensure_tls_provider()?;
     let endpoint = Url::parse(endpoint).map_err(|_| WalletTransactionPortError::Unavailable)?;
     let client = chain_tip_client(&endpoint)?;
-    let mut request = chain_tip_request(endpoint.as_str())?;
+    let mut request = chain_tip_request(endpoint.as_str(), query)?;
     request.headers_mut().extend(headers);
     let response = client
         .execute(request)
@@ -1094,9 +1099,12 @@ async fn fetch_chain_tip_body(
         .map_err(|_| WalletTransactionPortError::InvalidChainState)
 }
 
-fn chain_tip_request(endpoint: &str) -> Result<reqwest::Request, WalletTransactionPortError> {
+fn chain_tip_request(
+    endpoint: &str,
+    query: &str,
+) -> Result<reqwest::Request, WalletTransactionPortError> {
     let endpoint = Url::parse(endpoint).map_err(|_| WalletTransactionPortError::Unavailable)?;
-    let body = serde_json::to_vec(&json!({ "query": CHAIN_TIP_QUERY, "variables": {} }))
+    let body = serde_json::to_vec(&json!({ "query": query, "variables": {} }))
         .map_err(|_| WalletTransactionPortError::InvalidData)?;
     let mut request = reqwest::Request::new(Method::POST, endpoint);
     request.headers_mut().insert(
@@ -1138,7 +1146,9 @@ fn parse_chain_tip_body(body: &[u8]) -> Result<Value, WalletTransactionPortError
     serde_json::from_slice(body).map_err(|_| WalletTransactionPortError::InvalidChainState)
 }
 
-fn decode_chain_tip(root: &Value) -> Result<ChainTip, WalletTransactionPortError> {
+fn chain_tip_block(
+    root: &Value,
+) -> Result<&serde_json::Map<String, Value>, WalletTransactionPortError> {
     if root
         .get("errors")
         .and_then(Value::as_array)
@@ -1146,15 +1156,13 @@ fn decode_chain_tip(root: &Value) -> Result<ChainTip, WalletTransactionPortError
     {
         return Err(WalletTransactionPortError::InvalidChainState);
     }
-    let block = root
-        .pointer("/data/block")
+    root.pointer("/data/block")
         .and_then(Value::as_object)
-        .ok_or(WalletTransactionPortError::InvalidChainState)?;
-    let height = block
-        .get("height")
-        .and_then(Value::as_i64)
-        .and_then(|value| u64::try_from(value).ok())
-        .ok_or(WalletTransactionPortError::InvalidChainState)?;
+        .ok_or(WalletTransactionPortError::InvalidChainState)
+}
+
+fn decode_chain_tip(root: &Value) -> Result<ChainTip, WalletTransactionPortError> {
+    let block = chain_tip_block(root)?;
     let timestamp_millis = block
         .get("timestamp")
         .and_then(Value::as_i64)
@@ -1168,7 +1176,6 @@ fn decode_chain_tip(root: &Value) -> Result<ChainTip, WalletTransactionPortError
     let parameters = midnight_serialize::tagged_deserialize(&parameters_bytes[..])
         .map_err(|_| WalletTransactionPortError::InvalidChainState)?;
     Ok(ChainTip {
-        height,
         // Midnight indexer v4 exposes its DateTime scalar as Unix
         // milliseconds. The ledger Timestamp is second-granular.
         timestamp: Timestamp::from_secs(timestamp_millis / 1_000),
@@ -3175,7 +3182,6 @@ mod tests {
         }))
         .expect("valid chain tip decodes");
 
-        assert_eq!(tip.height, 5_255);
         assert_eq!(tip.timestamp, Timestamp::from_secs(1_750_000_000));
         assert_eq!(tip.parameters, INITIAL_PARAMETERS);
     }
@@ -3218,10 +3224,9 @@ mod tests {
         validate_chain_tip_status(StatusCode::OK).expect("successful status is accepted");
         let tip = decode_chain_tip_body(&body).expect("bounded chain tip succeeds");
 
-        assert_eq!(tip.height, 5_255);
         assert_eq!(tip.timestamp, Timestamp::from_secs(1_750_000_123));
         assert_eq!(tip.parameters, INITIAL_PARAMETERS);
-        let request = chain_tip_request("http://127.0.0.1:8088/api/v1/graphql")
+        let request = chain_tip_request("http://127.0.0.1:8088/api/v1/graphql", CHAIN_TIP_QUERY)
             .expect("chain tip request builds");
         assert_eq!(request.method(), reqwest::Method::POST);
         assert_eq!(request.url().path(), "/api/v1/graphql");
@@ -3242,7 +3247,7 @@ mod tests {
                     == Some(Value::String(CHAIN_TIP_QUERY.to_owned())))
         );
         assert_eq!(
-            chain_tip_request("://invalid").err(),
+            chain_tip_request("://invalid", CHAIN_TIP_QUERY).err(),
             Some(WalletTransactionPortError::Unavailable)
         );
         assert_eq!(
@@ -3252,22 +3257,33 @@ mod tests {
     }
 
     #[test]
-    fn preprod_identified_tip_requires_a_full_hash_and_ledger9_parameters() {
-        let mut parameters = Vec::new();
-        midnight_serialize::tagged_serialize(&INITIAL_PARAMETERS, &mut parameters).unwrap();
+    fn indexed_tip_identification_survives_an_unsupported_ledger_parameter_encoding() {
         let mut tip = json!({
             "data": { "block": {
                 "height": 42,
-                "timestamp": 1_750_000_000_000_u64,
                 "hash": "42".repeat(32),
-                "protocolVersion": 2_001_100_u32,
-                "ledgerParameters": hex::encode(parameters),
+                "protocolVersion": 2_001_300_u32,
             }}
         });
-        assert_eq!(
-            decode_identified_chain_tip(&serde_json::to_vec(&tip).unwrap()).unwrap(),
-            (42, [0x42; 32], 2_001_100),
-        );
+        let expected = (42, [0x42; 32], 2_001_300);
+        let body = serde_json::to_vec(&tip).unwrap();
+        assert_eq!(decode_identified_chain_tip(&body).unwrap(), expected);
+        tip["data"]["block"]["timestamp"] = json!(1_750_000_000_000_u64);
+        tip["data"]["block"]["ledgerParameters"] = json!("00");
+        let body = serde_json::to_vec(&tip).unwrap();
+        assert_eq!(decode_identified_chain_tip(&body).unwrap(), expected);
+        assert!(decode_chain_tip_body(&body).is_err());
+        let request =
+            chain_tip_request("https://indexer.example", CHAIN_IDENTITY_TIP_QUERY).unwrap();
+        let body: Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        let query = body["query"].as_str().unwrap();
+        assert!(!query.contains("ledgerParameters"));
+        assert!(!query.contains("timestamp"));
+
+        tip["errors"] = json!([{ "message": "query failed" }]);
+        assert!(decode_identified_chain_tip(&serde_json::to_vec(&tip).unwrap()).is_err());
+        tip.as_object_mut().unwrap().remove("errors");
         tip["data"]["block"]["hash"] = json!("1234");
         assert!(decode_identified_chain_tip(&serde_json::to_vec(&tip).unwrap()).is_err());
     }
@@ -4110,15 +4126,11 @@ mod tests {
                 let mut body = vec![0; length];
                 request.read_exact(&mut body).await.unwrap();
                 let request_body: Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(request_body["query"], CHAIN_TIP_QUERY);
-                let mut parameters = Vec::new();
-                midnight_serialize::tagged_serialize(&INITIAL_PARAMETERS, &mut parameters).unwrap();
+                assert_eq!(request_body["query"], CHAIN_IDENTITY_TIP_QUERY);
                 let response = json!({"data": {"block": {
                     "height": 50,
-                    "timestamp": 1_750_000_000_000_i64,
                     "hash": hex::encode([3; 32]),
-                    "protocolVersion": 2_001_100,
-                    "ledgerParameters": hex::encode(parameters)
+                    "protocolVersion": 2_001_100
                 }}})
                 .to_string();
                 let response = format!(

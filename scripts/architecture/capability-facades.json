@@ -159,7 +159,9 @@
         {
           "name": "diagnostics",
           "modulePathPrefixes": [
-            "crates/ui-dioxus/src/diagnostics"
+            "crates/ui-dioxus/src/diagnostics",
+            "crates/ui-dioxus/src/network_compatibility",
+            "crates/ui-dioxus/src/settings_about"
           ]
         },
         {
@@ -269,7 +271,7 @@
           "paths": [
             "crates/ui-dioxus/src/lib.rs"
           ],
-          "extraLineCeiling": 311,
+          "extraLineCeiling": 298,
           "issue": "#757",
           "reason": "Preserves the verified post-decomposition ratchet while the remaining excess is removed.",
           "expiresOn": "2027-01-31"

@@ -14,14 +14,21 @@ It cannot mint approval. A trusted composition root may explicitly inject a
 `TrustedWalletApprovalPort` with `with_trusted_port`. Implementations must obtain
 explicit approval for the exact structured intent through a trusted surface;
 request receipt, remote confirmation booleans, and caller-defined prose are not
-approval. There is no production approving implementation, environment switch,
-or development auto-approval path. Deterministic approving fixtures exist only under `cfg(test)` inside the
+approval. Production composition retains the unavailable general approval
+port. Signed mobile Preview and PreProd builds can supply the separate
+`DustRegistrationApprovalPort`. It receives an exact DUST draft and transition,
+checks the network, and obtains fresh device authentication for authorization
+and for submission. Direct signing, deletion, and transfer approval stay
+unavailable through this composition. Deterministic approving fixtures exist
+under `cfg(test)` inside the
 application tests and in `crates/composition/tests/direct_key_approval.rs`, a
 Cargo integration-test target exercising the production application boundary
 with real SHA-256 and recording custody. The repository test
 `tests/repository/wallet-approval-boundary-contract.test.mjs` scans tracked Rust
 sources, restricts injection/port references to the approval module and these
-explicit test fixtures (including the headless integration test support module), and pins the sole production implementation to unavailable.
+explicit test and development fixtures, and pins the general production
+implementation to unavailable. It scopes the DUST-specific adapter and
+composition to the signed native mobile profile.
 Negative fixtures cover incoming injection, alias imports, auto-approval and
 loss of the test-only fixture gate. Adding a trusted adapter requires deliberately
 updating this guard alongside its security review.

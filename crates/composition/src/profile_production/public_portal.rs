@@ -170,7 +170,7 @@ mod native {
         };
         let dust_network = ChainNetworkId::parse(network.as_str())
             .map_err(|_| CompositionError::InvalidMidnightProfile)?;
-        let approvals = Arc::new(WalletApprovalService::with_trusted_port(
+        let approvals = Arc::new(WalletApprovalService::with_dust_registration_approval(
             clock,
             Arc::new(MobileDustRegistrationApproval::new(
                 dust_network,

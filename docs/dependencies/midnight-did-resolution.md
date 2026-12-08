@@ -20,7 +20,7 @@ The adapter reuses already exact-pinned workspace dependencies:
   ambient operating-system CA-store dependency in Nix-packaged runtimes;
 - `tokio 1.53.1` for the bounded native HTTP worker runtime;
 - `futures 0.3.33` for executor-neutral one-shot completion and streaming;
-- `serde 1.0.229` and `serde_json 1.0.151` for strict external/persistence
+- `serde 1.0.229` and `serde_json 1.0.157` for strict external/persistence
   envelopes.
 
 Their license, maintenance, advisory, and target posture is already reviewed by

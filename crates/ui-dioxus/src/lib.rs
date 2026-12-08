@@ -38,6 +38,7 @@ mod receive;
 mod screen_privacy;
 mod selected_realm_sync;
 mod send_recipient;
+mod settings_about;
 mod wallet_onboarding;
 mod wallet_realm_lifecycle;
 mod wallet_realm_sync_services;
@@ -3550,25 +3551,7 @@ fn WalletApp() -> Element {
     let identity_link_wake = use_signal(|| 0_u64);
     let mut realm_lifecycle_wake = use_signal(|| WalletRealmLifecycleWake::INITIAL);
     let realm_projection_wake = use_signal(|| 0_u64);
-    let compatibility = try_consume_context::<NetworkCompatibilityUi>();
-    let mut previous_network = use_signal(|| None);
-    use_effect(move || {
-        if let Some(compatibility) = compatibility {
-            let report = (compatibility.report)();
-            let current = (
-                report.indexer_http,
-                report.indexer_stream,
-                report.ledger_api,
-                report.node,
-                report.write_block(),
-            );
-            if *previous_network.peek() != Some(current) {
-                previous_network.set(Some(current));
-                let next = realm_lifecycle_wake.peek().realm_changed();
-                realm_lifecycle_wake.set(next);
-            }
-        }
-    });
+    network_compatibility::use_network_compatibility_wake(realm_lifecycle_wake);
 
     use_context_provider(|| realm_lifecycle_wake);
     use_context_provider(|| WalletRealmProjectionWake(realm_projection_wake));
@@ -3945,16 +3928,9 @@ fn WalletApp() -> Element {
             }
 
             main { class: "page-content",
-                if matches!(content_route, Route::Wallet | Route::Send | Route::ManageIdentities)
-                    && let Some(notice) = compatibility.and_then(NetworkCompatibilityUi::write_notice)
-                {
-                    aside { class: "settings-card surface-card",
-                        p { role: "status", "{notice}" }
-                        button {
-                            class: "secondary-action", r#type: "button",
-                            onclick: move |_| navigation.write().push(Route::NetworkCompatibility),
-                            "Network status"
-                        }
+                if matches!(content_route, Route::Wallet | Route::Send | Route::ManageIdentities) {
+                    network_compatibility::NetworkCompatibilityNotice {
+                        on_open: move |_| navigation.write().push(Route::NetworkCompatibility),
                     }
                 }
                 match content_route {
@@ -9923,29 +9899,6 @@ fn SettingsPage(
     let deployment_profile_card = rsx! { DeploymentProfileCard {} };
     #[cfg(not(feature = "standalone-deployment-profile"))]
     let deployment_profile_card = rsx! {};
-    #[cfg(feature = "ui-profile-dev")]
-    let developer_tools_card = rsx! {
-        article { class: "settings-card surface-card",
-            div {
-                p { class: "card-eyebrow", "Development" }
-                h2 { "Developer tools" }
-                p { "Open capability diagnostics, the proof benchmark, and other explicitly composed development surfaces." }
-            }
-            button {
-                class: "secondary-action",
-                r#type: "button",
-                aria_label: "Open developer tools",
-                onclick: move |event| on_open_developer.call(event),
-                "Open developer tools"
-            }
-        }
-    };
-    #[cfg(not(feature = "ui-profile-dev"))]
-    let developer_tools_card = {
-        let _ = on_open_developer;
-        rsx! {}
-    };
-
     let screen_id = settings_screen_id(section);
     let view_state = match section {
         SettingsSection::Security | SettingsSection::Backup | SettingsSection::Recovery => {
@@ -10032,37 +9985,10 @@ fn SettingsPage(
             }
         }
         if section == SettingsSection::About {
-            article { class: "settings-card surface-card",
-                h2 { "Network compatibility" }
-                p { "Check the app and service versions for this wallet." }
-                button {
-                    class: "secondary-action", r#type: "button",
-                    onclick: move |event| on_open_network_compatibility.call(event),
-                    "Open network compatibility"
-                }
-            }
-            {developer_tools_card}
-            article { class: "settings-card surface-card",
-                div {
-                    p { class: "card-eyebrow", "Data collection" }
-                    h2 { "Local-first · telemetry off" }
-                    p { "No analytics or remote-storage adapter is active. Development simulation is local and production chain/identity adapters remain explicit capabilities." }
-                }
-                span { class: "status-pill success", "Enforced" }
-            }
-            article { class: "settings-card surface-card",
-                div {
-                    p { class: "card-eyebrow", "About" }
-                    h2 { "Diagnostics" }
-                    p { "Review composed capabilities and bounded local runtime health without exposing wallet payloads." }
-                }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    aria_label: "Open diagnostics",
-                    onclick: move |event| on_open_diagnostics.call(event),
-                    "Open diagnostics"
-                }
+            settings_about::SettingsAbout {
+                on_open_network_compatibility,
+                on_open_diagnostics,
+                on_open_developer,
             }
             }
         }

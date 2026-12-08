@@ -225,6 +225,7 @@ impl<O: WalletApprovalOperation> fmt::Debug for WalletApprovalCapability<O> {
 /// trusted prompt runs outside the lock so invalidation never waits for a user.
 pub struct WalletApprovalService {
     port: Arc<dyn TrustedWalletApprovalPort>,
+    dust_registration: Option<Arc<dyn DustRegistrationApprovalPort>>,
     clock: Arc<dyn ClockPort>,
     issuer: Arc<()>,
     generation: Mutex<Option<u64>>,
@@ -240,6 +241,19 @@ impl WalletApprovalService {
         Self::with_trusted_port(clock, Arc::new(UnavailableApproval))
     }
 
+    /// Signed mobile Portal composition may obtain device approval for DUST
+    /// registration. Other operations retain the default unavailable port.
+    #[must_use]
+    pub fn with_dust_registration_approval(
+        clock: Arc<dyn ClockPort>,
+        port: Arc<dyn DustRegistrationApprovalPort>,
+    ) -> Self {
+        Self {
+            dust_registration: Some(port),
+            ..Self::new(clock)
+        }
+    }
+
     /// Only a trusted composition root may inject an approving port. This is
     /// dependency injection, not a runtime switch exposed to incoming adapters.
     #[must_use]
@@ -249,6 +263,7 @@ impl WalletApprovalService {
     ) -> Self {
         Self {
             port,
+            dust_registration: None,
             clock,
             issuer: Arc::new(()),
             generation: Mutex::new(Some(0)),
@@ -283,7 +298,16 @@ impl WalletApprovalService {
         if issued_at >= expires_at {
             return Err(WalletApprovalError::Expired);
         }
-        self.port.approve(&request.intent)?;
+        match (&self.dust_registration, &request.intent) {
+            (Some(port), WalletApprovalIntent::AuthorizeDustRegistration { profile, preview }) => {
+                port.approve(DustRegistrationApprovalStep::Authorize, profile, preview)?;
+            }
+            (Some(port), WalletApprovalIntent::SubmitDustRegistration { profile, preview }) => {
+                port.approve(DustRegistrationApprovalStep::Submit, profile, preview)?;
+            }
+            _ => self.port.approve(&request.intent)?,
+        }
+
         let current = self
             .generation
             .lock()

@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 
 pub use oxid_platform_ports::{ComponentVersions, NetworkCheck, NetworkCompatibility};
 
-use super::{WalletUiServices, run_ui_blocking};
+use super::{WalletRealmLifecycleWake, WalletUiServices, run_ui_blocking};
 
 #[derive(Clone, Copy)]
 pub struct NetworkCompatibilityUi {
@@ -18,6 +18,49 @@ pub struct NetworkCompatibilityUi {
 impl NetworkCompatibilityUi {
     pub(crate) fn write_notice(self) -> Option<&'static str> {
         write_notice((self.report)())
+    }
+}
+
+pub(super) fn use_network_compatibility_wake(
+    mut realm_lifecycle_wake: Signal<WalletRealmLifecycleWake>,
+) {
+    let compatibility = try_consume_context::<NetworkCompatibilityUi>();
+    let mut previous_network = use_signal(|| None);
+    use_effect(move || {
+        if let Some(compatibility) = compatibility {
+            let report = (compatibility.report)();
+            let current = (
+                report.indexer_http,
+                report.indexer_stream,
+                report.ledger_api,
+                report.node,
+                report.write_block(),
+            );
+            if *previous_network.peek() != Some(current) {
+                previous_network.set(Some(current));
+                let next = realm_lifecycle_wake.peek().realm_changed();
+                realm_lifecycle_wake.set(next);
+            }
+        }
+    });
+}
+
+#[component]
+pub(super) fn NetworkCompatibilityNotice(on_open: EventHandler<MouseEvent>) -> Element {
+    let Some(notice) = try_consume_context::<NetworkCompatibilityUi>()
+        .and_then(NetworkCompatibilityUi::write_notice)
+    else {
+        return rsx! {};
+    };
+    rsx! {
+        aside { class: "settings-card surface-card",
+            p { role: "status", "{notice}" }
+            button {
+                class: "secondary-action", r#type: "button",
+                onclick: move |event| on_open.call(event),
+                "Network status"
+            }
+        }
     }
 }
 
@@ -85,13 +128,11 @@ pub fn NetworkCompatibilityPage() -> Element {
                             onclick: move |_| source.on_refresh.call(()),
                             if (source.checking)() { "Checking…" } else { "Check again" }
                         }
-                        if report.node == NetworkCheck::AccessRequired
-                            && let Some(set_access) = source.on_set_access
-                        {
+                        if let Some(set_access) = source.on_set_access {
                             button {
                                 class: "secondary-action", r#type: "button",
                                 onclick: move |_| set_access.call(()),
-                                "Enter project ID"
+                                {if report.node == NetworkCheck::AccessRequired { "Enter project ID" } else { "Update project ID" }}
                             }
                         }
                     }
@@ -151,6 +192,35 @@ pub fn NetworkCompatibilityPage() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dioxus::dioxus_core::Mutation;
+
+    #[test]
+    fn rejected_project_id_can_be_replaced_from_network_compatibility() {
+        fn harness() -> Element {
+            let report = use_signal(|| NetworkCompatibility {
+                node: NetworkCheck::Unavailable,
+                ..NetworkCompatibility::default()
+            });
+            let checking = use_signal(|| false);
+            let on_refresh = use_callback(|()| {});
+            let on_set_access = Some(use_callback(|()| {}));
+            use_context_provider(|| NetworkCompatibilityUi {
+                network: "PreProd",
+                report,
+                checking,
+                on_refresh,
+                on_set_access,
+            });
+            rsx! { NetworkCompatibilityPage {} }
+        }
+
+        let mut dom = VirtualDom::new(harness);
+        assert!(dom.rebuild_to_vec().edits.iter().any(|edit| matches!(
+            edit,
+            Mutation::CreateTextNode { value, .. }
+                if value == "Update project ID"
+        )));
+    }
 
     #[test]
     fn distinguishes_a_prover_failure_from_a_transaction_incompatibility() {
