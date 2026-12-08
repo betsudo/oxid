@@ -228,6 +228,7 @@ pub trait WalletJubjubChallengeSigningPort: Send + Sync {
 }
 
 /// Focused outgoing port for HD derivation without exposing root or child secrets.
+/// It may run during account refresh and must never request user presence.
 pub trait WalletKeyDerivationPort: Send + Sync {
     fn derive(
         &self,
@@ -249,6 +250,18 @@ pub trait WalletDerivedSecretUsePort: Send + Sync {
         path: &WalletHdPath,
         operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
     ) -> Result<(), WalletSecurityPortError>;
+
+    /// Use a child from an already authorized session. Called by background
+    /// reconciliation, which must receive `Locked` without requesting user presence.
+    /// Adapters whose ordinary key use can prompt must override this method.
+    fn use_unlocked_derived_secret(
+        &self,
+        profile_id: &WalletProfileId,
+        path: &WalletHdPath,
+        operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
+    ) -> Result<(), WalletSecurityPortError> {
+        self.use_derived_secret(profile_id, path, operation)
+    }
 }
 
 /// Public status returned to incoming adapters.

@@ -778,7 +778,7 @@ try {
     await clickButton("Use demo OID4VCI offer");
     await clickButton("Preview credential offer");
     await waitFor(
-      "document.body.innerText.includes('Credential offer preview') && document.body.innerText.includes('Digital Passport') && document.body.innerText.includes('Who is issuing it?') && document.body.innerText.includes('What will you receive?') && document.body.innerText.includes('Which identity receives it?') && document.body.innerText.includes('Why add it?') && document.body.innerText.includes('Unverified endpoint')",
+      "document.body.innerText.includes('Credential offer preview') && document.body.innerText.includes('Digital Passport') && document.body.innerText.includes('Who is issuing it?') && document.body.innerText.includes('What will you receive?') && document.body.innerText.includes('Which identity receives it?') && document.body.innerText.includes('Why add it?') && document.body.innerText.includes('Unverified endpoint') && Boolean(document.querySelector('code[data-ui-primitive=\"IssuerIdentityBlock\"]')?.textContent.trim())",
       "four-question OID4VCI credential offer preview",
     );
     await evaluate(`(() => {

@@ -185,6 +185,9 @@ final class PortalFlowTests: XCTestCase {
         ] {
             XCTAssertTrue(application.staticTexts[heading].exists, heading)
         }
+        XCTAssertTrue(application.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "https://", "http://")
+        ).firstMatch.exists)
         let consent = application.descendants(matching: .any)["Consent to credential issuance"]
         XCTAssertTrue(consent.waitForExistence(timeout: 10))
         XCTAssertEqual(consent.value as? String, "0")

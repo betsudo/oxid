@@ -331,7 +331,7 @@ impl CredentialIssuanceProtocolPort for StandaloneOid4vciIssuer {
             let offer = parse_offer(&request.offer)?;
             let issuer_metadata = standalone_issuer_metadata()?;
             if offer.issuer != issuer_metadata.issuer {
-                return Err(IssuanceProtocolError::InvalidMetadata);
+                return Err(IssuanceProtocolError::IssuerNotConfigured);
             }
             if !offer
                 .configuration_ids

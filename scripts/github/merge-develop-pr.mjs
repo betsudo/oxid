@@ -2,16 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { assertReviewActionAllowed, currentReviewControl } from "./review-control.mjs";
 import { verifyReleaseQualification } from "./verify-release-qualification.mjs";
 import { MILESTONE_BRANCH_PATTERN } from "../lib/delivery-target.mjs";
+import { resolveDevLoopsPackageRoot } from "../lib/dev-loop-runtime.mjs";
 
 const DEVELOP_BASE = "develop";
-const REPOSITORY = "MediaNoxLabs/oxid";
+const REPOSITORIES = ["MediaNoxLabs/oxid", "betsudo/oxid"];
+const MISSING_DRAFT_CHECKPOINT = "missing visible clean draft_gate comment";
 const BLOCKING_TITLE_MARKERS = /(?:\[?\bWIP\b\]?|\bDRAFT\b|DO NOT MERGE|🚧)/i;
 const CLOSING_ISSUE = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#([1-9]\d*)\b/i;
 const ELIGIBLE_MERGE_STATES = new Set(["CLEAN", "UNSTABLE"]);
@@ -37,7 +39,7 @@ export function parseMergeDevelopArgs(argv) {
     strict: true,
   });
   if (values.help) return { help: true };
-  if (values.repo !== REPOSITORY) throw new Error(`--repo must be ${REPOSITORY}`);
+  if (!REPOSITORIES.includes(values.repo)) throw new Error(`--repo must be ${REPOSITORIES.join(" or ")}`);
   const pr = Number(values.pr);
   if (!Number.isInteger(pr) || pr < 1) throw new Error("--pr must be a positive integer");
   const execute = values.execute === true;
@@ -103,7 +105,88 @@ function ghJson(run, args, cwd, label) {
   return parseJson(run("gh", args, { cwd, label }), label);
 }
 
-export function auditDevelopMerge(options, { cwd = process.cwd(), run = defaultRun } = {}) {
+async function inspectReadyFirstEvidence({ cwd, headSha, comments, reviews }) {
+  const { packageRoot } = await resolveDevLoopsPackageRoot({ cwd });
+  const [{ loadDevLoopConfig }, { summarizeGateReviewComments, summarizeGateReviewCommentMarkers },
+    { normalizePrReviewsPayload }] = await Promise.all([
+    import(pathToFileURL(path.join(packageRoot, "../@dev-loops/core/src/config/config.mjs")).href),
+    import(pathToFileURL(path.join(packageRoot, "scripts/_core-helpers.mjs")).href),
+    import(pathToFileURL(path.join(packageRoot, "scripts/github/_gate-finding-surface.mjs")).href),
+  ]);
+  const { config, errors } = await loadDevLoopConfig({ repoRoot: cwd });
+  if (errors.length > 0) throw new Error("could not validate the ready-first review policy");
+  const verdicts = [...comments.flat(), ...normalizePrReviewsPayload(reviews)];
+  const markers = summarizeGateReviewCommentMarkers(verdicts, { headSha });
+  const draftGate = summarizeGateReviewComments(verdicts).draft_gate;
+  return { config, draftGate, draftGateMarker: markers.draft_gate, preApprovalGateMarker: markers.pre_approval_gate };
+}
+
+function readGatePages(run, endpoint, cwd) {
+  const pages = ghJson(run, ["api", "--paginate", "--slurp", endpoint], cwd, "verify complete review evidence");
+  if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) {
+    throw new Error("invalid paginated gate evidence");
+  }
+  return pages;
+}
+
+export async function auditGateEvidence({
+  options, root, run = defaultRun, devLoops, pr, baseSha, inspectEvidence = inspectReadyFirstEvidence,
+}) {
+  try {
+    run(process.execPath, [devLoops, "gate", "detect-evidence", "--repo", options.repo, "--pr", String(options.pr), "--silent"], {
+      cwd: root,
+      label: "verify current-head gate evidence and resolved conversations",
+    });
+    return "draft-and-pre-approval";
+  } catch (error) {
+    // The pinned detector checks more than the two visible checkpoints. Allow
+    // ready-first handoff only when its sole failure is an absent draft gate.
+    let refusal;
+    try {
+      refusal = JSON.parse(error.cause?.stderr ?? "");
+    } catch {
+      throw error;
+    }
+    const failures = refusal?.preMergeGateCheck?.failures;
+    if (MILESTONE_BRANCH_PATTERN.test(pr.headRefName ?? "")
+      || refusal?.ok !== false
+      || refusal?.preMergeGateCheck?.ok !== false
+      || refusal?.repo !== options.repo
+      || refusal?.pr !== options.pr
+      || refusal?.currentHeadSha !== pr.headRefOid
+      || refusal?.evidenceState !== "not_established"
+      || refusal?.staleRunnerCheck?.ok !== true
+      || !Array.isArray(failures)
+      || failures.length !== 1
+      || failures[0] !== MISSING_DRAFT_CHECKPOINT) {
+      throw error;
+    }
+
+    run("git", ["cat-file", "-e", `${baseSha}:.devloops`], { cwd: root, label: "require the base review policy" });
+    run("git", ["diff", "--quiet", baseSha, "--", ".devloops"], { cwd: root, label: "verify review policy matches develop" });
+    // The pinned CLI may treat a failed PR review read as issue-comments-only.
+    // The ready-first exception requires both authoritative streams.
+    const comments = readGatePages(run, `repos/${options.repo}/issues/${options.pr}/comments?per_page=100`, root);
+    const reviews = readGatePages(run, `repos/${options.repo}/pulls/${options.pr}/reviews?per_page=100`, root);
+    const { config, draftGate, draftGateMarker, preApprovalGateMarker: checkpoint } =
+      await inspectEvidence({ cwd: root, headSha: pr.headRefOid, comments, reviews });
+    if (config?.workflow?.requireDraftFirst !== false
+      || config?.refinement?.maxCopilotRounds !== 0
+      || draftGate?.visible === true
+      || draftGateMarker?.visible === true
+      || checkpoint?.visible !== true
+      || checkpoint?.contractComplete !== true
+      || checkpoint?.headSha !== pr.headRefOid
+      || checkpoint?.verdict !== "clean") {
+      throw error;
+    }
+    return "ready-first-pre-approval";
+  }
+}
+
+export async function auditDevelopMerge(options, {
+  cwd = process.cwd(), run = defaultRun, inspectEvidence = inspectReadyFirstEvidence,
+} = {}) {
   const root = run("git", ["rev-parse", "--show-toplevel"], { cwd, label: "resolve repository root" }).trim();
   const prFields = "state,baseRefName,baseRefOid,headRefName,headRefOid,isDraft,isCrossRepository,mergeable,mergeStateStatus,title,body";
   const pr = ghJson(run, ["pr", "view", String(options.pr), "--repo", options.repo, "--json", prFields], root, "read pull request facts");
@@ -130,10 +213,7 @@ export function auditDevelopMerge(options, { cwd = process.cwd(), run = defaultR
 
   const devLoops = path.join(root, "scripts", "dev-loops.mjs");
   run(process.execPath, [devLoops, "gates"], { cwd: root, label: "validate repository dev-loop policy" });
-  run(process.execPath, [devLoops, "gate", "detect-evidence", "--repo", options.repo, "--pr", String(options.pr), "--silent"], {
-    cwd: root,
-    label: "verify current-head gate evidence and resolved conversations",
-  });
+  const reviewEvidence = await auditGateEvidence({ options, root, run, devLoops, pr, baseSha: localBase, inspectEvidence });
 
   const comments = ghJson(run, ["api", `repos/${options.repo}/issues/${options.pr}/comments`, "--paginate", "--slurp"], root, "read review-control comments").flat();
   const control = currentReviewControl(comments, pr.headRefOid, { required: true });
@@ -147,10 +227,10 @@ export function auditDevelopMerge(options, { cwd = process.cwd(), run = defaultR
     throw new Error("pull request head or develop base changed during the merge audit");
   }
 
-  return { ok: true, repo: options.repo, pr: options.pr, issue: eligibility.issue, headSha: pr.headRefOid, baseSha: localBase, checks: checks.length };
+  return { ok: true, repo: options.repo, pr: options.pr, issue: eligibility.issue, headSha: pr.headRefOid, baseSha: localBase, checks: checks.length, reviewEvidence };
 }
 
-export function runCli(argv = process.argv.slice(2), runtime = {}) {
+export async function runCli(argv = process.argv.slice(2), runtime = {}) {
   const options = parseMergeDevelopArgs(argv);
   if (options.help) {
     (runtime.stdout ?? process.stdout).write(
@@ -158,7 +238,7 @@ export function runCli(argv = process.argv.slice(2), runtime = {}) {
     );
     return;
   }
-  const result = auditDevelopMerge(options, runtime);
+  const result = await auditDevelopMerge(options, runtime);
   (runtime.stdout ?? process.stdout).write(`${JSON.stringify({ ...result, merged: false })}\n`);
 }
 
@@ -168,7 +248,7 @@ function isDirectRun(metaUrl) {
 
 if (isDirectRun(import.meta.url)) {
   try {
-    runCli();
+    await runCli();
   } catch (error) {
     process.stderr.write(`[merge-develop-pr] ${error.message}\n`);
     process.exitCode = 1;

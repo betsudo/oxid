@@ -45,10 +45,11 @@ use activity_page::{
 };
 #[cfg(target_os = "android")]
 pub use android_platform::{AndroidPlatformInitialization, App};
-use assets_page::AssetsPage;
+use assets_page::{AssetsPage, load_account_page};
 #[cfg(test)]
 use assets_page::{
-    has_protected_account, wallet_account_activation_available, wallet_write_actions_available,
+    account_placeholder_recovery_required, has_protected_account, protected_account_placeholder,
+    wallet_account_activation_available, wallet_write_actions_available,
 };
 pub use brand::{BrandProfile, SecurityCopySnapshot, security_copy_snapshot};
 use credential_inventory::CredentialInventoryCard;
@@ -2455,7 +2456,19 @@ enum AccountPageState {
         custody_recovery_required: bool,
         busy: Option<AccountOperation>,
     },
-    Failed(String),
+    Failed {
+        error: String,
+        networks: Option<WalletNetworkListView>,
+    },
+}
+
+impl AccountPageState {
+    fn failed(error: String) -> Self {
+        Self::Failed {
+            error,
+            networks: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3952,6 +3965,7 @@ fn WalletApp() -> Element {
                     },
                     Route::Receive => rsx! {},
                     Route::Wallet | Route::Send => rsx! { AssetsPage {
+                        key: "{active_profile.id}",
                         active_profile: active_profile.clone(),
                         secret_mode,
                         send_entry: content_route == Route::Send,
@@ -5872,7 +5886,7 @@ fn ActivityPage(active_profile: WalletProfileView) -> Element {
             state.set(
                 run_ui_blocking(move || load_account_page(&services, &profile_id))
                     .await
-                    .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
+                    .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
             );
         });
     });
@@ -5890,7 +5904,7 @@ fn ActivityPage(active_profile: WalletProfileView) -> Element {
                     h2 { "Loading wallet activity" }
                 }
             },
-            AccountPageState::Failed(error) => rsx! {
+            AccountPageState::Failed { error, .. } => rsx! {
                 article { class: "empty-state surface-card", role: "alert",
                     h2 { "Wallet activity unavailable" }
                     p { "{error}" }
@@ -5905,7 +5919,7 @@ fn ActivityPage(active_profile: WalletProfileView) -> Element {
                                 state.set(
                                     run_ui_blocking(move || load_account_page(&services, &profile_id))
                                         .await
-                                        .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
+                                        .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
                                 );
                             });
                         },
@@ -6131,67 +6145,6 @@ fn SubmissionRecoveryPane(profile_id: String) -> Element {
     }
 }
 
-fn load_account_page(services: &WalletUiServices, profile_id: &str) -> AccountPageState {
-    let query = WalletAccountQuery {
-        profile_id: profile_id.to_owned(),
-    };
-    let networks = match services.list_wallet_networks().execute(query.clone()) {
-        Ok(networks) => networks,
-        Err(error) => return AccountPageState::Failed(error.to_string()),
-    };
-    let security =
-        match services
-            .get_wallet_security_status()
-            .execute(WalletProfileSecurityCommand {
-                profile_id: profile_id.to_owned(),
-            }) {
-            Ok(security) => security,
-            Err(error) => return AccountPageState::Failed(error.to_string()),
-        };
-    let (account, custody_recovery_required) = match services.get_wallet_account().execute(query) {
-        Ok(account) => (account, false),
-        Err(error)
-            if account_placeholder_recovery_required(security.state_name(), &error).is_some() =>
-        {
-            let custody_recovery_required =
-                account_placeholder_recovery_required(security.state_name(), &error)
-                    .expect("guard proves the placeholder state");
-            let Some(account) = protected_account_placeholder(&networks) else {
-                return AccountPageState::Failed(
-                    "selected Midnight network is unavailable".to_owned(),
-                );
-            };
-            (account, custody_recovery_required)
-        }
-        Err(error) => return AccountPageState::Failed(error.to_string()),
-    };
-    AccountPageState::Ready {
-        networks,
-        account: Box::new(account),
-        security,
-        custody_recovery_required,
-        busy: None,
-    }
-}
-
-fn account_placeholder_recovery_required(
-    security_state: &str,
-    error: &WalletAccountError,
-) -> Option<bool> {
-    match (security_state, error) {
-        (
-            "Uninitialized",
-            WalletAccountError::Port(WalletAccountPortError::ProtectionNotInitialized),
-        ) => Some(true),
-        ("Locked", WalletAccountError::Port(WalletAccountPortError::ProtectionLocked))
-        | ("Uninitialized", WalletAccountError::Port(WalletAccountPortError::NotFound)) => {
-            Some(false)
-        }
-        ("Unlocked", WalletAccountError::Port(WalletAccountPortError::NotFound)) => Some(false),
-        _ => None,
-    }
-}
-
 fn load_home_page(
     services: &WalletUiServices,
     profile_id: &str,
@@ -6201,7 +6154,9 @@ fn load_home_page(
         AccountPageState::Ready {
             account, security, ..
         } => (account, security),
-        AccountPageState::Loading | AccountPageState::Failed(_) => return HomePageState::Failed,
+        AccountPageState::Loading | AccountPageState::Failed { .. } => {
+            return HomePageState::Failed;
+        }
     };
     let backup_receipt = services
         .get_wallet_backup_receipt
@@ -6233,31 +6188,6 @@ fn load_home_page(
         credentials,
         vault,
     }))
-}
-
-fn protected_account_placeholder(networks: &WalletNetworkListView) -> Option<WalletAccountView> {
-    let network = networks
-        .networks
-        .iter()
-        .find(|network| network.network_id == networks.selected_network_id)?;
-    Some(WalletAccountView {
-        chain: network.chain.clone(),
-        network_id: network.network_id.clone(),
-        network_name: network.display_name.clone(),
-        network_environment: network.environment.clone(),
-        account_id: None,
-        source: WalletAccountSource::Unavailable,
-        addresses: Vec::new(),
-        balances: Vec::new(),
-        sync: WalletSyncStatusView {
-            state: WalletSyncState::Unavailable,
-            current_cursor: None,
-            target_cursor: None,
-            chain_tip_height: None,
-            updated_at_millis: None,
-        },
-        transactions: Vec::new(),
-    })
 }
 
 #[component]
@@ -7045,24 +6975,26 @@ fn poll_transfer_cancellation(
             match status.state.as_str() {
                 "running" | "cancellation_requested" => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
-                    match services.get_wallet_transfer_submission_status().execute(
-                        WalletTransferSubmissionQuery {
-                            profile_id: profile_id.clone(),
-                            draft_id: draft_id.clone(),
-                        },
-                    ) {
-                        Ok(updated) => status = updated,
-                        Err(_) => break,
+                    let query_service = services.get_wallet_transfer_submission_status();
+                    let query = WalletTransferSubmissionQuery {
+                        profile_id: profile_id.clone(),
+                        draft_id: draft_id.clone(),
+                    };
+                    match run_ui_blocking(move || query_service.execute(query)).await {
+                        Ok(Ok(updated)) => status = updated,
+                        Ok(Err(_)) | Err(_) => break,
                     }
                 }
                 "cancelled" => {
-                    let retained = services
-                        .get_wallet_transfer_draft()
-                        .execute(WalletTransferDraftQuery {
-                            profile_id,
-                            draft_id,
-                        })
+                    let query_service = services.get_wallet_transfer_draft();
+                    let query = WalletTransferDraftQuery {
+                        profile_id,
+                        draft_id,
+                    };
+                    let retained = run_ui_blocking(move || query_service.execute(query).ok())
+                        .await
                         .ok()
+                        .flatten()
                         .map(Box::new);
                     panel.set(TransferPanelState::Failed {
                         message: "Transaction submission was cancelled before broadcast."
@@ -8814,12 +8746,9 @@ fn CredentialsPage(
             let issuance_action_label = credential_issuance_action_label(issuance_action());
             rsx! {
                 section { class: "page-heading",
-                    p { class: "eyebrow", "Identity centre" }
                     h1 { "Credentials" }
-                    p { "Protected original bytes, searchable metadata, and explicit verification stages under the active profile." }
                 }
                 article { class: "surface-card credential-receive-card",
-                    p { class: "card-eyebrow", "OpenID4VCI 1.0 Final" }
                     h2 {
                         if issuance_succeeded {
                             "Credential added to wallet"
@@ -8829,45 +8758,30 @@ fn CredentialsPage(
                             "Accept a credential offer"
                         }
                     }
-                    p { class: "form-hint",
-                        if issuance_succeeded {
-                            "The offer review is closed. Your credential is in the protected inventory below."
-                        } else if issuance_terminal {
+                    if issuance_terminal && !issuance_succeeded {
+                        p { class: "form-hint",
                             "{credential_issuance_terminal_note(issuance_terminal_state.as_deref().unwrap_or_default())}"
-                        } else {
-                            "Preview an embedded offer before consent. The pre-authorized code, access token, nonce, and signed proof remain inside the protocol adapter."
                         }
                     }
-                    if let Some(review) = prepared_issuance.read().as_ref() {
-                        p {
-                            class: "form-hint",
-                            role: "status",
-                            aria_label: "Credential offer URI cleared after private admission",
-                            if review.state == "succeeded" {
-                                "The exchange is complete. The transient offer URI, grant, access token, nonce, and proof were cleared."
-                            } else if credential_issuance_review_is_terminal(Some(review)) {
-                                "The offer is closed. Its transient URI, one-time grant, and any protocol secrets were cleared."
-                            } else {
-                                "The offer is admitted to private review. Its URI and one-time grant were cleared instead of being shown in this field."
+                    if prepared_issuance.read().is_none() {
+                        if offer_draft.read().has_imported_offer() {
+                            p {
+                                class: "form-hint",
+                                aria_label: "Imported credential offer retained privately",
+                                "Offer received. Your one-time code is hidden."
                             }
-                        }
-                    } else if offer_draft.read().has_imported_offer() {
-                        p {
-                            class: "form-hint",
-                            aria_label: "Imported credential offer retained privately",
-                            "A credential offer was delivered by the operating system. Its one-time grant is hidden while you review it."
-                        }
-                    } else {
-                        label { r#for: "credential-offer", "Credential offer URI" }
-                        textarea {
-                            id: "credential-offer",
-                            aria_label: "Credential offer URI",
-                            maxlength: 32768,
-                            rows: 4,
-                            autocomplete: "off",
-                            spellcheck: false,
-                            value: "{offer_draft.read().rendered_editable_value()}",
-                            oninput: move |event| offer_draft.set(CredentialOfferDraft::editable(event.value())),
+                        } else {
+                            label { r#for: "credential-offer", "Credential offer URI" }
+                            textarea {
+                                id: "credential-offer",
+                                aria_label: "Credential offer URI",
+                                maxlength: 32768,
+                                rows: 4,
+                                autocomplete: "off",
+                                spellcheck: false,
+                                value: "{offer_draft.read().rendered_editable_value()}",
+                                oninput: move |event| offer_draft.set(CredentialOfferDraft::editable(event.value())),
+                            }
                         }
                     }
                     if credential_issuance_review_is_terminal(prepared_issuance.read().as_ref()) {
@@ -9120,7 +9034,7 @@ fn CredentialsPage(
                                     class: "credential-reverification-success",
                                     role: "status",
                                     aria_live: "polite",
-                                    "Credential stored. It is visible in the protected inventory below and ready for fresh reverification."
+                                    "Find it under Documents."
                                 }
                             } else if preview.state == "awaiting_consent" {
                                 p { class: "privacy-consent-exemption", "Details shown for authorization." }
@@ -9129,11 +9043,10 @@ fn CredentialsPage(
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "Who" }
                                         h4 { "Who is issuing it?" }
-                                        code { title: "{preview.issuer}", "{preview.issuer}" }
+                                        code { "data-ui-primitive": "IssuerIdentityBlock", title: "{preview.issuer}", "{preview.issuer}" }
                                         div { class: "consent-trust",
-                                            "data-ui-primitive": "IssuerIdentityBlock",
                                             span { class: "status-pill warning", "Unverified endpoint" }
-                                            p { "Standalone mode has no production trust-registry or verified-domain signal." }
+                                            p { "Issuer trust has not been verified." }
                                         }
                                     }
                                     li { class: "consent-question",
@@ -9148,13 +9061,12 @@ fn CredentialsPage(
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "From" }
                                         h4 { "Which identity receives it?" }
-                                        p { "Your active managed DID will authenticate the request and bind the document." }
-                                        p { class: "form-hint", "Protected methods stay inside wallet custody. Acceptance stops if no compatible DID is available." }
+                                        p { "This credential will be linked to your active DID." }
                                     }
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "Why" }
                                         h4 { "Why add it?" }
-                                        p { "Store this document in your protected wallet. You choose when it is used." }
+                                        p { "Save it to your wallet for later use." }
                                     }
                                 }
                                 p {
@@ -9162,7 +9074,7 @@ fn CredentialsPage(
                                     class: "form-hint",
                                     role: "status",
                                     aria_live: "polite",
-                                    "Review the offer and check consent before issuing. Accept remains disabled until consent is checked; no issuer secret call is made first."
+                                    "Confirm before receiving the credential."
                                 }
                                 label { class: "confirmation-check",
                                     input {
@@ -12485,6 +12397,12 @@ mod tests {
         }
         assert!(source.contains("aria_busy: true"));
         assert!(source.contains("aria_describedby: \"credential-issuance-consent-guidance\""));
+        let issuer_review = source
+            .split_once("h4 { \"Who is issuing it?\" }")
+            .and_then(|(_, tail)| tail.split_once("h4 { \"What will you receive?\" }"))
+            .expect("issuance issuer review")
+            .0;
+        assert!(issuer_review.contains("Unverified endpoint"));
         let issuance_consent = source
             .split("id: \"credential-issuance-consent\"")
             .nth(1)

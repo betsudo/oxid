@@ -397,7 +397,7 @@ pub(super) fn DiagnosticsPage(active_profile: WalletProfileView) -> Element {
             account_state.set(
                 run_ui_blocking(move || load_account_page(&services, &profile_id))
                     .await
-                    .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
+                    .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
             );
         });
         spawn(async move {
@@ -414,7 +414,7 @@ pub(super) fn DiagnosticsPage(active_profile: WalletProfileView) -> Element {
                 false,
                 "Loading".to_owned(),
             ),
-            AccountPageState::Failed(_) => (
+            AccountPageState::Failed { .. } => (
                 "Status unavailable".to_owned(),
                 false,
                 "Status unavailable".to_owned(),
