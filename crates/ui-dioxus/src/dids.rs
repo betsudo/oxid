@@ -445,10 +445,18 @@ pub(super) fn DidsPage(
                     } else {
                         p { class: "form-hint", "Select a Midnight network to publish your DID." }
                     }
-                    if creation == DidCreationState::Ready {
-                        if let Some(operation) = &retained_deployment {
+                    div { role: "status", aria_live: "polite", aria_atomic: "true",
+                        if let Some(message) = did_creation_notice.read().as_deref() {
+                            p { class: "form-hint", "{message}" }
+                        } else if creation == DidCreationState::Creating {
+                            p { class: "form-hint", "Creating DID…" }
+                        } else if creation == DidCreationState::AwaitingConfirmation {
+                            p { class: "form-hint", "Confirm before another protected DID creation command is sent." }
+                        } else if let Some(operation) = retained_deployment.as_ref().filter(|_| creation == DidCreationState::Ready) {
                             p { class: "form-hint", "{did_deployment_progress_text(operation)}" }
                         }
+                    }
+                    if creation == DidCreationState::Ready {
                         button {
                             class: "primary-action", r#type: "button",
                             disabled: resolving || !ledger_deployment_available,
@@ -643,17 +651,7 @@ pub(super) fn DidsPage(
                             },
                             "Create off-chain demo identity"
                         }
-                    } else if creation == DidCreationState::Creating {
-                        if did_creation_notice.read().is_none() {
-                            p {
-                                class: "form-hint",
-                                role: "status",
-                                aria_live: "polite",
-                                "Creating DID…"
-                            }
-                        }
                     } else if creation == DidCreationState::AwaitingConfirmation {
-                        p { class: "form-hint", role: "status", aria_live: "polite", "Confirm before another protected DID creation command is sent." }
                         div { class: "action-row",
                             button {
                                 class: "primary-action", r#type: "button",
@@ -674,7 +672,7 @@ pub(super) fn DidsPage(
                                 "Cancel"
                             }
                         }
-                    } else {
+                    } else if creation != DidCreationState::Creating {
                         button {
                             class: "secondary-action", r#type: "button",
                             onclick: move |_| {
@@ -685,9 +683,6 @@ pub(super) fn DidsPage(
                             },
                             if creation == DidCreationState::Failed { "Retry DID creation" } else { "Create another DID" }
                         }
-                    }
-                    if let Some(message) = did_creation_notice.read().as_deref() {
-                        p { class: "form-hint", role: "status", aria_live: "polite", "{message}" }
                     }
                     }
                 }
@@ -1470,7 +1465,19 @@ mod tests {
             .0;
         assert_eq!(create.matches("h2 { \"Create a DID\" }").count(), 1);
         assert!(create.contains("ui::midnight_network(network)"));
-        assert!(create.contains("if did_creation_notice.read().is_none()"));
+        let (before_status, status_and_actions) = create
+            .split_once("div { role: \"status\", aria_live: \"polite\", aria_atomic: \"true\",")
+            .expect("persistent DID creation status region");
+        let (status, actions) = status_and_actions
+            .split_once("if creation == DidCreationState::Ready {")
+            .expect("status precedes the state-specific actions");
+        assert!(!before_status.contains("DidCreationState::"));
+        assert_eq!(create.matches("role: \"status\"").count(), 1);
+        assert!(status.contains("if let Some(message) = did_creation_notice.read().as_deref()"));
+        assert!(status.contains("else if let Some(operation) = retained_deployment.as_ref()"));
+        assert!(status.contains("did_deployment_progress_text(operation)"));
+        assert!(!actions.contains("{did_deployment_progress_text(operation)}"));
+        assert!(!create.contains("aria_busy:"));
         assert!(!create.contains("failure.as_str()"));
         assert!(source.contains("identity-did-resolve"));
         assert!(source.contains("identity-did-detail"));
