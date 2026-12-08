@@ -157,6 +157,12 @@ fn public_portal_network() -> Option<&'static str> {
 }
 
 fn authorize_public_portal_build(network: &str) {
+    if cfg!(feature = "development-dynamic-preprod-issuers") {
+        assert!(
+            network == "preprod" && env::var("PROFILE").is_ok_and(|profile| profile == "debug"),
+            "dynamic PreProd issuer testing requires a PreProd debug build"
+        );
+    }
     assert!(
         env::var("CARGO_CFG_TARGET_OS")
             .is_ok_and(|target| target == "ios" || (target == "android" && network == "preview")),

@@ -10,6 +10,9 @@ publish = false
 
 [features]
 default = []
+# Development-only live PreProd issuer-key verification. Ordinary and release
+# compositions retain their exact configured trust anchor.
+development-dynamic-preprod-issuers = []
 # Embeds the exact authenticated runtime-minimal presentation artifact set in
 # an opt-in mobile measurement build. Normal application graphs never select
 # this feature.

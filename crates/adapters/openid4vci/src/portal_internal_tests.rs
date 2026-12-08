@@ -23,6 +23,124 @@ use tokio::{
 
 use super::*;
 
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+#[test]
+fn dynamic_preprod_urls_are_exact_tenant_scoped_and_public_only() {
+    let issuer = validate_dynamic_public_issuer("https://issuer.example/tenant/pat")
+        .expect("canonical tenant issuer");
+    assert_eq!(
+        well_known_url(&issuer, "openid-credential-issuer")
+            .expect("issuer discovery")
+            .as_str(),
+        "https://issuer.example/.well-known/openid-credential-issuer/tenant/pat"
+    );
+    assert_eq!(
+        well_known_url(&issuer, "oauth-authorization-server")
+            .expect("authorization discovery")
+            .as_str(),
+        "https://issuer.example/.well-known/oauth-authorization-server/tenant/pat"
+    );
+    assert!(
+        validate_dynamic_endpoint("https://issuer.example/tenant/pat/api/credentials", &issuer)
+            .is_ok()
+    );
+    for endpoint in [
+        "https://issuer.example/tenant/other/api/credentials",
+        "https://other.example/tenant/pat/api/credentials",
+        "https://issuer.example/tenant/pat/api/credentials?forward=1",
+    ] {
+        assert!(
+            validate_dynamic_endpoint(endpoint, &issuer).is_err(),
+            "{endpoint}"
+        );
+    }
+    for issuer in [
+        "http://issuer.example",
+        "https://127.0.0.1",
+        "https://issuer.localhost",
+        "https://issuer.example/tenant/../other",
+        "https://issuer.example/tenant/pat/",
+    ] {
+        assert!(validate_dynamic_public_issuer(issuer).is_err(), "{issuer}");
+    }
+    for address in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "100.64.0.1",
+        "169.254.1.1",
+        "192.168.1.1",
+        "::1",
+        "fd00::1",
+        "fe80::1",
+        "2001:db8::1",
+    ] {
+        assert!(
+            !address_is_public(address.parse().expect("IP")),
+            "{address}"
+        );
+    }
+    assert!(address_is_public("93.184.216.34".parse().expect("IP")));
+    assert!(address_is_public(
+        "2606:2800:220:1:248:1893:25c8:1946".parse().expect("IP")
+    ));
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+#[test]
+fn dynamic_admission_factory_is_preprod_only_and_offer_parsing_is_passive() {
+    let admitted = |network| {
+        let manifest = public_deployment(network);
+        let bytes = serde_json::to_vec(&manifest).expect("manifest");
+        PortalDeploymentManifest::from_public_bytes(
+            &bytes,
+            &sha256_hex(&bytes),
+            network,
+            &format!("{}{ISSUER_METADATA_PATH}", manifest.issuer_origin),
+            &manifest.issuer_resolver_origin,
+        )
+        .expect("authenticated public manifest")
+    };
+    let preprod = PortalOid4vciClientFactory::new(admitted(MidnightNetwork::Preprod))
+        .expect("factory")
+        .with_development_dynamic_preprod_issuers();
+    assert!(preprod.is_ok());
+    let preview = PortalOid4vciClientFactory::new(admitted(MidnightNetwork::Preview))
+        .expect("factory")
+        .with_development_dynamic_preprod_issuers();
+    assert!(matches!(
+        preview,
+        Err(PortalDeploymentManifestError::DynamicIssuerUnavailable)
+    ));
+
+    let offered = "https://pat.example/tenant";
+    let parsed = parse_supported_portal_offer(&offer(offered)).expect("supported passive offer");
+    assert_eq!(parsed.issuer, offered);
+    assert_eq!(parsed.configuration_ids, [PORTAL_CONFIGURATION_ID]);
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+#[test]
+fn dynamic_authorization_metadata_keeps_token_in_the_exact_tenant() {
+    let issuer = "https://issuer.example/tenant/pat";
+    let valid = json!({
+        "grant_types_supported": [PRE_AUTHORIZED_GRANT],
+        "issuer": issuer,
+        "pre-authorized_grant_anonymous_access_supported": true,
+        "token_endpoint": "https://issuer.example/tenant/pat/api/token"
+    });
+    assert_eq!(
+        parse_dynamic_authorization_metadata(valid.to_string().as_bytes(), issuer),
+        Ok("https://issuer.example/tenant/pat/api/token".to_owned())
+    );
+    let switched = json!({
+        "grant_types_supported": [PRE_AUTHORIZED_GRANT],
+        "issuer": issuer,
+        "pre-authorized_grant_anonymous_access_supported": true,
+        "token_endpoint": "https://issuer.example/tenant/other/api/token"
+    });
+    assert!(parse_dynamic_authorization_metadata(switched.to_string().as_bytes(), issuer).is_err());
+}
+
 #[test]
 fn deployment_resolver_base_accepts_the_exact_tailnet_prefix() {
     assert_eq!(

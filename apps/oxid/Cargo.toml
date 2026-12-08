@@ -118,6 +118,11 @@ preprod-portal = [
   "dep:oxid-adapter-deployment-profile",
   "oxid-composition/preprod-portal",
 ]
+# Opt-in for local issuance testing before HTTPS-to-DID binding is available.
+development-dynamic-preprod-issuers = [
+  "preprod-portal",
+  "oxid-composition/development-dynamic-preprod-issuers",
+]
 # Opt-in iOS/Android standalone proof conformance harness. This embeds the
 # reviewed Compact artifact closure and selects the foreground-only worker;
 # normal mobile and production builds remain proof-disabled.

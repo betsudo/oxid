@@ -148,6 +148,24 @@ impl MidnightCredentialVerifier {
             ),
         }
     }
+
+    /// Development-only dynamic PreProd policy. This constructor is absent
+    /// unless the explicit experiment feature is compiled.
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    #[must_use]
+    pub fn with_dynamic_preprod_compact_policy(
+        cbor_resolver: Arc<dyn DidResolutionPort>,
+        compact_issuer_resolver: Arc<dyn DidResolutionPort>,
+        clock: Arc<dyn ClockPort>,
+    ) -> Self {
+        Self {
+            cbor: MidnightCborCredentialVerifier::new(cbor_resolver),
+            compact: MidnightCompactCredentialVerifier::with_dynamic_preprod_policy(
+                compact_issuer_resolver,
+                clock,
+            ),
+        }
+    }
 }
 
 impl CredentialVerificationPort for MidnightCredentialVerifier {

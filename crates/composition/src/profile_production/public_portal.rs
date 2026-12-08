@@ -49,7 +49,7 @@ mod native {
     use oxid_adapter_vc_midnight::{DigitalPassportDisclosureAdapter, MidnightCredentialVerifier};
     use oxid_credential_application::UnavailableCredentialInbox;
     use oxid_identity_application::MidnightNetwork;
-    use oxid_wallet_domain::ChainNetworkId;
+    use oxid_wallet_application::ChainNetworkId;
 
     use super::super::AuthenticatedProductionDeployment;
     use super::public_portal_state_root;
@@ -145,12 +145,30 @@ mod native {
             )
             .with_ledger9_jubjub_jwk(),
         );
-        let verifier = Arc::new(MidnightCredentialVerifier::with_compact_policy(
-            Arc::clone(&issuer_resolver),
-            Arc::clone(&issuer_resolver),
-            clock,
-            trust_anchor,
-        ));
+        let (client_factory, verifier) = match network {
+            #[cfg(all(feature = "development-dynamic-preprod-issuers", debug_assertions))]
+            MidnightNetwork::Preprod => (
+                client_factory
+                    .with_development_dynamic_preprod_issuers()
+                    .map_err(|_| CompositionError::InvalidSsiProfile)?,
+                Arc::new(
+                    MidnightCredentialVerifier::with_dynamic_preprod_compact_policy(
+                        Arc::clone(&issuer_resolver),
+                        Arc::clone(&issuer_resolver),
+                        clock,
+                    ),
+                ),
+            ),
+            _ => (
+                client_factory,
+                Arc::new(MidnightCredentialVerifier::with_compact_policy(
+                    Arc::clone(&issuer_resolver),
+                    Arc::clone(&issuer_resolver),
+                    clock,
+                    trust_anchor,
+                )),
+            ),
+        };
         let mut services = compose_with_identity_adapters(
             Arc::clone(&profiles),
             Arc::clone(&security),
