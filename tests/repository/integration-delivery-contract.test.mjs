@@ -47,6 +47,7 @@ test("develop merge audit is read-only and execution fails closed", () => {
     () => parseMergeDevelopArgs(["--repo", "MediaNoxLabs/oxid", "--pr", "168", "--execute"]),
     /automated merges to develop are disabled/,
   );
+  assert.equal(parseMergeDevelopArgs(["--repo", "betsudo/oxid", "--pr", "168"]).repo, "betsudo/oxid");
   assert.deepEqual(parseMergeDevelopArgs(["--repo", "MediaNoxLabs/oxid", "--pr", "168"]), {
     help: false,
     repo: "MediaNoxLabs/oxid",
@@ -94,6 +95,9 @@ test("required checks include a passing signature and DCO gate", () => {
 function developAuditRun({
   localBase = "c".repeat(40),
   reReadBase = localBase,
+  refusal = null,
+  reviews = [[]],
+  reviewError = null,
 } = {}) {
   const pr = eligibleDevelopPr();
   const control = {
@@ -107,23 +111,73 @@ function developAuditRun({
   return (command, args) => {
     if (command === "git" && args[0] === "rev-parse" && args[1] === "--show-toplevel") return "/repo\n";
     if (command === "git" && args[0] === "rev-parse") return `${baseReads++ === 0 ? localBase : reReadBase}\n`;
+    if (refusal && command === process.execPath && args.includes("detect-evidence")) {
+      throw new Error("gate refused", { cause: { stderr: JSON.stringify(refusal) } });
+    }
     if (command === "git" || command === process.execPath) return "";
     if (args[0] === "pr" && args[1] === "view" && args.at(-1).includes("state,")) return JSON.stringify(pr);
     if (args[0] === "pr" && args[1] === "view") return JSON.stringify({ baseRefName: "develop", headRefOid: pr.headRefOid });
     if (args[0] === "issue") return JSON.stringify({ state: "OPEN", body: "A sufficiently detailed backing issue problem statement." });
     if (args[0] === "pr" && args[1] === "checks") return JSON.stringify([{ name: "Verify commit sign-offs", bucket: "pass", state: "SUCCESS" }]);
+    if (args[0] === "api" && args.at(-1).includes("/reviews?")) {
+      if (reviewError) throw reviewError;
+      return JSON.stringify(reviews);
+    }
     if (args[0] === "api") return JSON.stringify([[control]]);
     throw new Error(`unexpected command ${command} ${args.join(" ")}`);
   };
 }
 
-test("develop audit accepts an advanced current base and rejects final base drift", () => {
+test("develop audit accepts an advanced current base and rejects final base drift", async () => {
   const options = { repo: "MediaNoxLabs/oxid", pr: 168, execute: false };
-  assert.equal(auditDevelopMerge(options, { cwd: "/repo", run: developAuditRun() }).baseSha, "c".repeat(40));
-  assert.throws(() => auditDevelopMerge(options, {
+  const result = await auditDevelopMerge(options, { cwd: "/repo", run: developAuditRun() });
+  assert.equal(result.baseSha, "c".repeat(40));
+  assert.equal(result.reviewEvidence, "draft-and-pre-approval");
+  await assert.rejects(() => auditDevelopMerge(options, {
     cwd: "/repo",
     run: developAuditRun({ reReadBase: "d".repeat(40) }),
   }), /base changed during the merge audit/);
+});
+
+test("develop audit accepts exact pre-approval only for an absent ready-first draft checkpoint", async () => {
+  const options = { repo: "betsudo/oxid", pr: 168, execute: false };
+  const headSha = eligibleDevelopPr().headRefOid;
+  const identity = { repo: options.repo, pr: options.pr, currentHeadSha: headSha };
+  const missingDraft = "missing visible clean draft_gate comment";
+  const refusal = {
+    ...identity,
+    ok: false,
+    preMergeGateCheck: { ok: false, failures: [missingDraft] },
+    evidenceState: "not_established",
+    staleRunnerCheck: { ok: true },
+  };
+  const config = { workflow: { requireDraftFirst: false }, refinement: { maxCopilotRounds: 0 } };
+  const evidence = {
+    draftGate: { visible: false },
+    draftGateMarker: { visible: false },
+    preApprovalGateMarker: { visible: true, contractComplete: true, headSha, verdict: "clean" },
+  };
+  const audit = (overrides = {}, gateRefusal = refusal, reader = {}) => auditDevelopMerge(options, {
+    cwd: "/repo",
+    run: developAuditRun({ refusal: gateRefusal, ...reader }),
+    inspectEvidence: async () => ({ config, ...evidence, ...overrides }),
+  });
+
+  assert.equal((await audit()).reviewEvidence, "ready-first-pre-approval");
+  for (const otherEvidence of [
+    { draftGate: { visible: true, verdict: "findings_present" } },
+    { draftGateMarker: { visible: true } },
+    { preApprovalGateMarker: { ...evidence.preApprovalGateMarker, headSha: "d".repeat(40) } },
+  ]) await assert.rejects(() => audit(otherEvidence), /gate refused/);
+  await assert.rejects(() => audit({}, { ...refusal, currentHeadSha: "d".repeat(40) }), /gate refused/);
+  await assert.rejects(() => audit({}, refusal, { reviewError: new Error("review pagination failed") }), /review pagination failed/);
+  await assert.rejects(() => audit({}, refusal, { reviews: {} }), /invalid paginated gate evidence/);
+  await assert.rejects(() => audit({ config: { ...config, workflow: { requireDraftFirst: true } } }), /gate refused/);
+  await assert.rejects(() => audit({ config: { ...config, refinement: { maxCopilotRounds: 1 } } }), /gate refused/);
+  await assert.rejects(() => audit({}, {
+    ...refusal,
+    preMergeGateCheck: { ok: false, failures: [missingDraft, "unresolved review threads"] },
+  }), /gate refused/);
 });
 
 test("legacy develop wrapper retains exact-head audit but cannot execute a merge", async () => {
