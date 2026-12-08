@@ -75,8 +75,8 @@ const CHAIN_TIP_QUERY: &str = include_str!("../queries/chain_tip.graphql");
 const DUST_BALANCE_SEGMENT: u16 = 0xFEED;
 use crate::preprod_transport::{
     INDEXER_ROUTE, INDEXER_SOCKET_ROUTE, MidnightPreprodCredential, MidnightPreprodPreflightError,
-    MidnightPublicChainPreflightError, MidnightTransportRoute, is_preprod_node_route,
-    preflight_blockfrost_preprod, verify_public_chain,
+    MidnightPublicChainPreflightError, MidnightTransportRoute, PublicChainPreflight,
+    is_preprod_node_route, preflight_blockfrost_preprod, verify_public_chain,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -357,7 +357,7 @@ impl MidnightStandaloneConfig {
             self.indexer_http_url(),
             self.indexer.websocket_url(),
             genesis_hash,
-            None,
+            PublicChainPreflight::Preview,
         )
         .await
     }
@@ -4056,7 +4056,13 @@ mod tests {
 
             let result = timeout(
                 Duration::from_secs(5),
-                verify_public_chain(&node_url, &indexer_url, "ws://127.0.0.1:1", &[1; 32], None),
+                verify_public_chain(
+                    &node_url,
+                    &indexer_url,
+                    "ws://127.0.0.1:1",
+                    &[1; 32],
+                    PublicChainPreflight::Preview,
+                ),
             )
             .await
             .expect("loopback preflight must settle");

@@ -107,9 +107,21 @@ target/debug/examples/preprod_preflight "$REVIEWED_PREPROD_GENESIS_HEX"   < "$OX
 
 The probe confirms the signed genesis over node WSS and checks the exact hash
 of the HTTP indexer tip at the same node height. The node runtime and indexer
-protocol at that block must both match the pinned Ledger 9 runtime. Its
-receipt contains a public height or a bounded failure category. The mobile PreProd startup and Portal
-issuance require their own qualification.
+protocol at that block must agree on an explicitly supported PreProd Ledger 9
+spec. PreProd moved from `2001100` to `2001300` at block 3,762,640 on
+2026-12-08. Both specs use transaction version `4`, which the preflight
+also checks. Preview retains its separate runtime policy.
+
+Run the authenticated preflight and unsigned call encoding against the live
+node with the PreProd project ID already loaded in the local environment:
+
+```bash
+cargo test --locked -p oxid-adapter-midnight --features mixed-era-replay \
+  --lib live_preprod_runtime_preflight_and_unsigned_call -- --ignored
+```
+
+This check exercises current node metadata without submitting a transaction.
+The mobile startup and Portal issuance require their own qualification.
 
 ## Build and provision the isolated PreProd iOS profile
 
