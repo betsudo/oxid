@@ -61,6 +61,48 @@ fn main() {
     oxid_brand_build::generate_brand(&brand_directory, output_directory.clone())
         .unwrap_or_else(|error| panic!("default brand generation failed: {error}"));
     embed_portal_manifests(&output_directory);
+    let lock = repository_root.join("Cargo.lock");
+    println!("cargo:rerun-if-changed={}", lock.display());
+    let packages = fs::read_to_string(&lock)
+        .expect("workspace lockfile")
+        .parse::<toml::Value>()
+        .expect("valid workspace lockfile");
+    let packages = packages["package"].as_array().expect("lockfile packages");
+    let version = |name| {
+        packages
+            .iter()
+            .find(|package| package["name"].as_str() == Some(name))
+            .and_then(|package| package["version"].as_str())
+            .expect("pinned Midnight component")
+    };
+    println!(
+        "cargo:rustc-env=OXID_BUILD_LEDGER_VERSION={}",
+        version("midnight-ledger-v9")
+    );
+    // The dependency comes from the same Git source as the Ledger 9 crate.
+    let ledger_source = packages
+        .iter()
+        .find(|p| p["name"].as_str() == Some("midnight-ledger-v9"))
+        .and_then(|p| p.get("source"))
+        .expect("Ledger 9 Git source");
+    let onchain = packages
+        .iter()
+        .find(|p| {
+            p["name"].as_str() == Some("midnight-onchain-runtime")
+                && p.get("source") == Some(ledger_source)
+        })
+        .and_then(|p| p["version"].as_str())
+        .expect("pinned Ledger 9 Onchain Runtime");
+    println!("cargo:rustc-env=OXID_BUILD_ONCHAIN_RUNTIME_VERSION={onchain}");
+    let compatibility = repository_root.join("config/midnight-integration-compatibility.json");
+    println!("cargo:rerun-if-changed={}", compatibility.display());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(compatibility).expect("reviewed compatibility manifest"))
+            .expect("valid compatibility manifest");
+    let proof = manifest["sharedStack"]["proofServerRelease"]
+        .as_str()
+        .expect("reviewed prover version");
+    println!("cargo:rustc-env=OXID_BUILD_PROVER_VERSION={proof}");
 
     println!("cargo:rerun-if-changed={}", brand_directory.display());
     println!(

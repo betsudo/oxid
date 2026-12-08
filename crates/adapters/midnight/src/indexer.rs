@@ -79,6 +79,7 @@ pub struct MidnightIndexerConfig {
     websocket_url: String,
     http_url: Option<String>,
     pub(crate) preprod_credential: Option<std::sync::Arc<MidnightPreprodCredential>>,
+    pub(crate) public_access: Option<crate::PublicNetworkAccess>,
 }
 
 impl MidnightIndexerConfig {
@@ -105,6 +106,7 @@ impl MidnightIndexerConfig {
             websocket_url,
             http_url: None,
             preprod_credential: None,
+            public_access: None,
         })
     }
 
@@ -126,6 +128,7 @@ impl MidnightIndexerConfig {
             websocket_url: validate_websocket_url(websocket_url.as_ref())?,
             http_url: None,
             preprod_credential: None,
+            public_access: None,
         })
     }
 
@@ -146,6 +149,10 @@ impl MidnightIndexerConfig {
 
     pub(crate) fn websocket_route(&self) -> MidnightTransportRoute<'_> {
         MidnightTransportRoute::new(self.websocket_url(), self.preprod_credential.as_deref())
+            .with_public_access(
+                self.public_access.as_ref(),
+                crate::public_network::PublicService::IndexerStream,
+            )
             .with_mixed_eras(crate::replay_era::has_mixed_history(
                 self.network_id.as_str(),
             ))
@@ -798,12 +805,16 @@ impl MidnightIndexerTransport for WebSocketMidnightIndexerTransport {
                                     let route = MidnightTransportRoute::new(
                                         endpoint,
                                         config.preprod_credential.as_deref(),
+                                    )
+                                    .with_public_access(
+                                        config.public_access.as_ref(),
+                                        crate::public_network::PublicService::IndexerHttp,
                                     );
-                                    let tip = super::submission::fetch_chain_tip(route)
-                                        .await
-                                        .map_err(map_chain_tip_error)?;
-                                    snapshot =
-                                        attach_authoritative_chain_tip(snapshot, tip.height)?;
+                                    let (height, _, _) =
+                                        super::submission::fetch_identified_chain_tip(route)
+                                            .await
+                                            .map_err(map_chain_tip_error)?;
+                                    snapshot = attach_authoritative_chain_tip(snapshot, height)?;
                                 }
                                 Ok(snapshot)
                             })

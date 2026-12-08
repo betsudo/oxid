@@ -16,7 +16,11 @@ use subxt::{
 };
 use tokio::time::timeout;
 
-use super::{indexer::verify_graphql_transport, submission::fetch_identified_chain_tip};
+use super::{
+    indexer::verify_graphql_transport,
+    public_network::{PublicNetworkAccess, PublicService},
+    submission::fetch_identified_chain_tip,
+};
 
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const NODE_ROUTE: &str = "wss://rpc.midnight-preprod.blockfrost.io";
@@ -95,6 +99,7 @@ pub(crate) struct MidnightTransportRoute<'a> {
     endpoint: &'a str,
     credential: Option<&'a MidnightPreprodCredential>,
     mixed_eras: bool,
+    access: Option<(&'a PublicNetworkAccess, PublicService)>,
 }
 
 impl<'a> MidnightTransportRoute<'a> {
@@ -106,7 +111,17 @@ impl<'a> MidnightTransportRoute<'a> {
             endpoint,
             credential,
             mixed_eras: false,
+            access: None,
         }
+    }
+
+    pub(crate) fn with_public_access(
+        mut self,
+        access: Option<&'a PublicNetworkAccess>,
+        service: PublicService,
+    ) -> Self {
+        self.access = access.map(|access| (access, service));
+        self
     }
 
     pub(crate) fn with_mixed_eras(mut self, mixed_eras: bool) -> Self {
@@ -126,7 +141,16 @@ impl<'a> MidnightTransportRoute<'a> {
         let preprod = self.endpoint == INDEXER_ROUTE
             || self.endpoint == INDEXER_SOCKET_ROUTE
             || is_preprod_node_route(self.endpoint);
-        match (preprod, self.credential) {
+        let admitted = self
+            .access
+            .map(|(access, service)| access.credential_for(service))
+            .transpose()
+            .map_err(|()| MidnightPreprodPreflightError::NodeUnavailable)?;
+        let credential = match admitted {
+            Some(ref credential) => credential.as_deref(),
+            None => self.credential,
+        };
+        match (preprod, credential) {
             (true, Some(credential)) => credential.headers(),
             (true, None) => Err(MidnightPreprodPreflightError::InvalidCredential),
             (false, Some(_)) => Err(MidnightPreprodPreflightError::InvalidRoute),

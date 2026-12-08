@@ -79,15 +79,15 @@ use public_portal::public_portal_state_root;
 #[cfg(any(test, feature = "public-portal"))]
 mod startup_links;
 #[cfg(all(
-    feature = "public-portal",
-    any(target_os = "ios", target_os = "android")
-))]
-pub use preview_startup::compose_embedded_preview_portal;
-#[cfg(all(
     feature = "preprod-portal",
     any(target_os = "ios", target_os = "android")
 ))]
-pub use preview_startup::{begin_preprod_project_id_setup, compose_embedded_preprod_portal};
+pub use preview_startup::begin_preprod_project_id_setup;
+#[cfg(all(
+    feature = "public-portal",
+    any(target_os = "ios", target_os = "android")
+))]
+pub use preview_startup::{PublicPortalConnection, compose_embedded_public_portal};
 #[cfg(feature = "public-portal")]
 pub use startup_links::PublicPortalStartupLinks;
 

@@ -23,6 +23,12 @@ mod header_menu;
 mod identity_primitives;
 mod identity_scan;
 mod labels;
+mod network_compatibility;
+pub use network_compatibility::{
+    ComponentVersions, NetworkCheck, NetworkCompatibility, NetworkCompatibilityPage,
+    NetworkCompatibilityUi,
+};
+
 mod passport_vault;
 mod profile_guard;
 mod profile_quick_switcher;
@@ -1723,6 +1729,7 @@ enum Route {
     About,
     BackupRecovery,
     Diagnostics,
+    NetworkCompatibility,
     #[cfg(feature = "ui-profile-dev")]
     Developer,
     #[cfg(feature = "ui-profile-dev")]
@@ -1756,6 +1763,7 @@ impl Route {
             Self::About => "About",
             Self::BackupRecovery => "Backup & recovery",
             Self::Diagnostics => "Diagnostics",
+            Self::NetworkCompatibility => "Network compatibility",
             #[cfg(feature = "ui-profile-dev")]
             Self::Developer => "Developer tools",
             #[cfg(feature = "ui-profile-dev")]
@@ -1789,6 +1797,7 @@ impl Route {
             | Self::About
             | Self::BackupRecovery
             | Self::Diagnostics
+            | Self::NetworkCompatibility
             | Self::Profile => None,
             #[cfg(feature = "ui-profile-dev")]
             Self::Developer
@@ -3541,6 +3550,26 @@ fn WalletApp() -> Element {
     let identity_link_wake = use_signal(|| 0_u64);
     let mut realm_lifecycle_wake = use_signal(|| WalletRealmLifecycleWake::INITIAL);
     let realm_projection_wake = use_signal(|| 0_u64);
+    let compatibility = try_consume_context::<NetworkCompatibilityUi>();
+    let mut previous_network = use_signal(|| None);
+    use_effect(move || {
+        if let Some(compatibility) = compatibility {
+            let report = (compatibility.report)();
+            let current = (
+                report.indexer_http,
+                report.indexer_stream,
+                report.ledger_api,
+                report.node,
+                report.write_block(),
+            );
+            if *previous_network.peek() != Some(current) {
+                previous_network.set(Some(current));
+                let next = realm_lifecycle_wake.peek().realm_changed();
+                realm_lifecycle_wake.set(next);
+            }
+        }
+    });
+
     use_context_provider(|| realm_lifecycle_wake);
     use_context_provider(|| WalletRealmProjectionWake(realm_projection_wake));
     wallet_realm_lifecycle::use_wallet_realm_lifecycle_driver(
@@ -3916,6 +3945,18 @@ fn WalletApp() -> Element {
             }
 
             main { class: "page-content",
+                if matches!(content_route, Route::Wallet | Route::Send | Route::ManageIdentities)
+                    && let Some(notice) = compatibility.and_then(NetworkCompatibilityUi::write_notice)
+                {
+                    aside { class: "settings-card surface-card",
+                        p { role: "status", "{notice}" }
+                        button {
+                            class: "secondary-action", r#type: "button",
+                            onclick: move |_| navigation.write().push(Route::NetworkCompatibility),
+                            "Network status"
+                        }
+                    }
+                }
                 match content_route {
                     Route::Home => rsx! {
                         HomePage {
@@ -4016,6 +4057,7 @@ fn WalletApp() -> Element {
                         }
                     },
                     Route::Diagnostics => rsx! { DiagnosticsPage { active_profile: active_profile.clone() } },
+                    Route::NetworkCompatibility => rsx! { NetworkCompatibilityPage {} },
                     #[cfg(feature = "ui-profile-dev")]
                     Route::Developer => rsx! {
                         DeveloperToolsHub {
@@ -4092,6 +4134,7 @@ fn WalletApp() -> Element {
                             on_open_section: move |section: SettingsSection| navigation.write().push(section.route()),
                             on_open_profile: move |_| navigation.write().push(Route::Profile),
                             on_open_diagnostics: move |_| navigation.write().push(Route::Diagnostics),
+                            on_open_network_compatibility: move |_| navigation.write().push(Route::NetworkCompatibility),
                             on_open_developer: move |_| {
                                 #[cfg(feature = "ui-profile-dev")]
                                 navigation.write().push(Route::Developer);
@@ -6272,6 +6315,8 @@ fn SendTransferPanel(
     mut pending_payment_request: Signal<Option<PendingPaymentRequest>>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
+    let transactions_paused = try_consume_context::<NetworkCompatibilityUi>()
+        .is_some_and(|compatibility| compatibility.write_notice().is_some());
     let brand = consume_context::<BrandProfile>();
     let mut panel = use_signal(|| TransferPanelState::Editing);
     let mut wizard_step = use_signal(|| SendWizardStep::Recipient);
@@ -6531,7 +6576,7 @@ fn SendTransferPanel(
                                 class: "primary-action",
                                 r#type: "button",
                                 aria_label: "Review exact transfer",
-                                disabled: !can_review,
+                                disabled: !can_review || transactions_paused,
                                 onclick: move |_| {
                                 match night_display_to_atomic_units(&amount.read()) {
                                     Ok(amount_atomic_units) => {
@@ -6656,6 +6701,7 @@ fn SendTransferPanel(
                                 class: "primary-action",
                                 r#type: "button",
                                 aria_label: "Authorize reviewed NIGHT transfer",
+                                disabled: transactions_paused,
                                 onclick: move |_| {
                                     let service = services.authorize_wallet_transfer();
                                     let command = AuthorizeWalletTransferCommand {
@@ -6724,6 +6770,7 @@ fn SendTransferPanel(
                             class: "primary-action",
                             r#type: "button",
                                 aria_label: "Continue to NIGHT transfer confirmation",
+                                disabled: transactions_paused,
                                 onclick: move |_| confirmation_open.set(true),
                                 "Continue to confirm"
                             }
@@ -6767,6 +6814,7 @@ fn SendTransferPanel(
                         class: "primary-action",
                         r#type: "button",
                         aria_label: "Prove and submit NIGHT transfer",
+                        disabled: transactions_paused,
                         onclick: move |_| {
                             panel.set(TransferPanelState::Submitting(submitting_preview.clone()));
                             let service = services.submit_wallet_transfer();
@@ -9343,6 +9391,7 @@ fn SettingsPage(
     on_open_section: EventHandler<SettingsSection>,
     on_open_profile: EventHandler<MouseEvent>,
     on_open_diagnostics: EventHandler<MouseEvent>,
+    on_open_network_compatibility: EventHandler<MouseEvent>,
     on_open_developer: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
@@ -9983,6 +10032,15 @@ fn SettingsPage(
             }
         }
         if section == SettingsSection::About {
+            article { class: "settings-card surface-card",
+                h2 { "Network compatibility" }
+                p { "Check the app and service versions for this wallet." }
+                button {
+                    class: "secondary-action", r#type: "button",
+                    onclick: move |event| on_open_network_compatibility.call(event),
+                    "Open network compatibility"
+                }
+            }
             {developer_tools_card}
             article { class: "settings-card surface-card",
                 div {

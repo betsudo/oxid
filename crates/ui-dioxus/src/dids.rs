@@ -404,6 +404,10 @@ pub(super) fn DidsPage(
                 .as_deref()
                 .and_then(MidnightNetwork::parse)
                 .is_some_and(|network| network != MidnightNetwork::Offchain);
+            // A saved operation can still reconcile on the node during a prover outage.
+            let new_publication_paused = retained_deployment.is_none()
+                && try_consume_context::<super::NetworkCompatibilityUi>()
+                    .is_some_and(|compatibility| compatibility.write_notice().is_some());
             let publication_service = services.publish_did.clone();
             let publication_profile = profile_id.clone();
             let login_request = services.standalone_self_issued_request();
@@ -459,7 +463,7 @@ pub(super) fn DidsPage(
                     if creation == DidCreationState::Ready {
                         button {
                             class: "primary-action", r#type: "button",
-                            disabled: resolving || !ledger_deployment_available,
+                            disabled: resolving || !ledger_deployment_available || new_publication_paused,
                             aria_label: if retained_deployment.is_some() { "Continue DID publication" } else { "Create Midnight DID" },
                             onclick: move |_| {
                                 {

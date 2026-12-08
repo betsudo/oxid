@@ -16,6 +16,7 @@ pub(crate) const fn route_forces_screen_privacy(route: Route) -> bool {
             | Route::Recovery
             | Route::Preferences
             | Route::About
+            | Route::NetworkCompatibility
             | Route::BackupRecovery
             | Route::Documents
             | Route::CredentialRequest

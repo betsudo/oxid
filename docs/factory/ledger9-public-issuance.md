@@ -75,15 +75,20 @@ OXID_MOBILE_CUSTODY=native OXID_MOBILE_PORTAL_PROFILE=preview \
 The build verifies the signed profile with the independent trust root and
 requires its Portal digest to match. The artifact receipt binds all three
 digests. Startup rechecks signature and time validity and admits the exact
-HTTPS Portal configuration and issuer key. It checks node genesis, compares
-the HTTPS indexer's latest block hash with the node at the same height,
-requires both runtimes to match the pinned Ledger 9 release, and waits for
-GraphQL WebSocket acknowledgement. It then checks the private HTTPS proof
-server's `/version` for the release paired with the app. The version check
-sends no witnesses or provider credentials. If a required service cannot be reached, the app stays
-on **Preview access**. Use
-**Retry connection** after restoring connectivity. The wallet remains gated
-until the signed deployment passes startup checks.
+HTTPS Portal configuration and issuer key. The wallet opens the saved realm
+after this local validation. A worker then checks the live node genesis and
+correlates the indexer's finalized block with the node at the same height.
+
+A node or indexer failure leaves saved data available. Oxid resumes eligible
+refreshes when the corresponding interfaces become ready. Sending, DUST
+registration, and new DID transactions require the supported Ledger codec,
+current transaction metadata, and the paired prover. The node can still
+reconcile a pending submission during a prover outage.
+
+Open **Settings → Network compatibility** to check again and view the
+compiled component versions, observed API versions, and indexer progress.
+**Copy diagnostics** includes typed statuses, versions, timestamps, and block
+heights. It excludes routes, credentials, wallet identifiers, and payloads.
 
 The Preview feature selects platform custody, native DID deployment, strict
 Portal issuance, and the normal camera and link adapters. Wallet profiles,

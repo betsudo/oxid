@@ -97,6 +97,14 @@ impl RandomPort for OsRandom {
 pub struct NativePublicTextExporter;
 
 impl PublicTextExportPort for NativePublicTextExporter {
+    fn copy_network_diagnostics(
+        &self,
+        report: oxid_platform_ports::NetworkCompatibility,
+        build: oxid_platform_ports::ComponentVersions,
+    ) -> Result<(), PublicTextExportError> {
+        copy_public_text(&report.redacted(build))
+    }
+
     fn copy_did(&self, did: PublicDid) -> Result<(), PublicTextExportError> {
         copy_public_text(did.as_str())
     }

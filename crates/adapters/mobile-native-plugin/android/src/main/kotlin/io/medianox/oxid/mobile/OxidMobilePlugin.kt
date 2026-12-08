@@ -80,7 +80,7 @@ class OxidMobilePlugin(private val activity: Activity) {
     fun copyPublicReceiveAddress(value: String): String {
         return if (onUiThread {
             val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Oxid receive address", value))
+            clipboard.setPrimaryClip(ClipData.newPlainText("Oxid", value))
         }) "copied" else "failed"
     }
 

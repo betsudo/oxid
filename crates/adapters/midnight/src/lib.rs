@@ -23,6 +23,8 @@ mod preprod_transport;
 #[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
 mod proof_benchmark;
 #[cfg(not(target_arch = "wasm32"))]
+mod public_network;
+#[cfg(not(target_arch = "wasm32"))]
 mod replay_era;
 #[cfg(not(target_arch = "wasm32"))]
 mod shielded;
@@ -67,6 +69,8 @@ pub use preprod_transport::{
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
 pub use proof_benchmark::{MidnightProofBenchmark, MidnightProofBenchmarkConfig};
+#[cfg(not(target_arch = "wasm32"))]
+pub use public_network::PublicNetworkAccess;
 #[cfg(not(target_arch = "wasm32"))]
 pub use shielded_checkpoint::{
     MidnightShieldedCheckpointConfig, MidnightShieldedCheckpointConfigError,

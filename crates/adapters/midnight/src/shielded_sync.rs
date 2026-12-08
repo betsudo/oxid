@@ -403,6 +403,14 @@ where
         if network_id != self.config.network_id() {
             return Err(WalletShieldedSyncPortError::UnsupportedNetwork);
         }
+        if !(self
+            .config
+            .public_access
+            .as_ref()
+            .is_none_or(crate::PublicNetworkAccess::replay_allowed))
+        {
+            return Err(WalletShieldedSyncPortError::Unavailable);
+        }
         let key = (profile_id.clone(), network_id.clone());
         let cancellation = Arc::new(AtomicBool::new(false));
         let started = {

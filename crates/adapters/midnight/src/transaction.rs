@@ -673,6 +673,10 @@ pub(crate) type MidnightRegistrationContextFuture<'a> = Pin<
 >;
 
 pub(crate) trait MidnightTransactionCompleter: Send + Sync {
+    fn ensure_compatible(&self) -> Result<(), WalletTransactionPortError> {
+        Ok(())
+    }
+
     fn registration_context(&self) -> MidnightRegistrationContextFuture<'_> {
         Box::pin(async { Err(WalletTransactionPortError::Unavailable) })
     }
@@ -992,6 +996,7 @@ where
         &self,
         request: MidnightContractCallFundingRequest,
     ) -> Result<FundedMidnightContractCall, WalletTransactionPortError> {
+        self.completer.ensure_compatible()?;
         let profile_id = WalletProfileId::parse(request.profile_id)
             .map_err(|_| WalletTransactionPortError::InvalidData)?;
         let selected = self.selected(&profile_id).map_err(map_account_error)?;
@@ -1671,6 +1676,7 @@ where
         profile_id: &WalletProfileId,
         request: PrepareWalletTransferRequest,
     ) -> Result<WalletTransferPreview, WalletTransactionPortError> {
+        self.completer.ensure_compatible()?;
         let selected = self.selected(profile_id).map_err(map_account_error)?;
         let network = network_by_id(&selected)
             .map_err(map_account_error)?
@@ -1825,6 +1831,7 @@ where
         profile_id: &WalletProfileId,
         request: PrepareShieldedWalletTransferRequest,
     ) -> Result<WalletTransferPreview, WalletTransactionPortError> {
+        self.completer.ensure_compatible()?;
         let selected = self.selected(profile_id).map_err(map_account_error)?;
         let network = network_by_id(&selected)
             .map_err(map_account_error)?
@@ -1978,6 +1985,7 @@ where
         profile_id: &WalletProfileId,
         request: AuthorizeWalletTransferRequest,
     ) -> Result<WalletTransferPreview, WalletTransactionPortError> {
+        self.completer.ensure_compatible()?;
         let key = (profile_id.clone(), request.draft_id.clone());
         let mut drafts = self
             .drafts

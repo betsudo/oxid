@@ -348,6 +348,9 @@ where
         if network_id != self.config.indexer().network_id() {
             return Err(WalletDustSyncPortError::UnsupportedNetwork);
         }
+        if !(self.config.replay_allowed()) {
+            return Err(WalletDustSyncPortError::Unavailable);
+        }
         let key = (profile_id.clone(), network_id.clone());
         let cancellation = Arc::new(AtomicBool::new(false));
         let started = {

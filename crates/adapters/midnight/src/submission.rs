@@ -309,14 +309,28 @@ impl MidnightStandaloneConfig {
         mut self,
         credential: MidnightPreprodCredential,
     ) -> Result<Self, MidnightStandaloneConfigError> {
-        if self.indexer.network_id().as_str() != "preprod"
-            || self.indexer_http_url != INDEXER_ROUTE
-            || self.indexer.websocket_url() != INDEXER_SOCKET_ROUTE
-            || !is_preprod_node_route(&self.node_websocket_url)
-        {
+        if !self.valid_preprod_routes() {
             return Err(MidnightStandaloneConfigError::InvalidPreprodRoutes);
         }
         self.indexer.preprod_credential = Some(Arc::new(credential));
+        Ok(self)
+    }
+
+    fn valid_preprod_routes(&self) -> bool {
+        self.indexer.network_id().as_str() == "preprod"
+            && self.indexer_http_url == INDEXER_ROUTE
+            && self.indexer.websocket_url() == INDEXER_SOCKET_ROUTE
+            && is_preprod_node_route(&self.node_websocket_url)
+    }
+
+    pub fn with_public_access(
+        mut self,
+        access: crate::PublicNetworkAccess,
+    ) -> Result<Self, MidnightStandaloneConfigError> {
+        if self.indexer.network_id().as_str() == "preprod" && !self.valid_preprod_routes() {
+            return Err(MidnightStandaloneConfigError::InvalidPreprodRoutes);
+        }
+        self.indexer.public_access = Some(access);
         Ok(self)
     }
 
@@ -376,9 +390,23 @@ impl MidnightStandaloneConfig {
         verify_ledger9_proof_server_version(&endpoint).await
     }
 
+    pub(crate) async fn observe_public_prover(&self) -> Option<oxid_platform_ports::ApiVersion> {
+        let MidnightProvingMode::Remote { proof_server_url } = &self.proving else {
+            return None;
+        };
+        let endpoint = Url::parse(proof_server_url).ok()?;
+        if endpoint.scheme() != "https" {
+            return None;
+        }
+        let bytes = read_proof_server_version(&endpoint).await.ok()?;
+        oxid_platform_ports::ApiVersion::parse(std::str::from_utf8(&bytes).ok()?)
+    }
+
     /// Supplies only the two authenticated read routes needed by contract-state readers.
     pub fn contract_state_authentication(&self) -> Option<Arc<dyn NativeRequestAuthentication>> {
-        self.indexer.preprod_credential.as_ref()?;
+        if self.indexer.public_access.is_none() {
+            self.indexer.preprod_credential.as_ref()?;
+        }
         Some(Arc::new(self.clone()))
     }
 
@@ -387,12 +415,35 @@ impl MidnightStandaloneConfig {
             &self.indexer_http_url,
             self.indexer.preprod_credential.as_deref(),
         )
+        .with_public_access(
+            self.indexer.public_access.as_ref(),
+            crate::public_network::PublicService::IndexerHttp,
+        )
+    }
+
+    pub(crate) fn replay_allowed(&self) -> bool {
+        self.indexer
+            .public_access
+            .as_ref()
+            .is_none_or(crate::PublicNetworkAccess::replay_allowed)
+    }
+
+    fn write_runtime(&self) -> Result<Option<u32>, WalletTransactionPortError> {
+        self.indexer
+            .public_access
+            .as_ref()
+            .map(crate::PublicNetworkAccess::write_runtime)
+            .transpose()
     }
 
     fn node_route(&self) -> MidnightTransportRoute<'_> {
         MidnightTransportRoute::new(
             &self.node_websocket_url,
             self.indexer.preprod_credential.as_deref(),
+        )
+        .with_public_access(
+            self.indexer.public_access.as_ref(),
+            crate::public_network::PublicService::Node,
         )
     }
 
@@ -730,8 +781,13 @@ impl<C> MidnightTransactionCompleter for LiveMidnightTransactionCompleter<C>
 where
     C: ClockPort + 'static,
 {
+    fn ensure_compatible(&self) -> Result<(), WalletTransactionPortError> {
+        self.config.write_runtime().map(|_| ())
+    }
+
     fn registration_context(&self) -> MidnightRegistrationContextFuture<'_> {
         Box::pin(async move {
+            self.ensure_compatible()?;
             let chain_tip = fetch_chain_tip(self.config.indexer_http_route()).await?;
             Ok(MidnightRegistrationContext {
                 timestamp: chain_tip.timestamp,
@@ -785,6 +841,7 @@ where
 {
     let cancellation = request.cancellation_token();
     ensure_submission_active(&cancellation)?;
+    let admitted_runtime = config.write_runtime()?;
     let chain_tip = fetch_chain_tip(config.indexer_http_route()).await?;
     ensure_submission_active(&cancellation)?;
     let dust_public_key = DustPublicKey::from(keys.current.clone());
@@ -849,6 +906,9 @@ where
     let mut reconciled = None;
     for _ in 0..MAX_FEE_RECONCILIATION_ITERATIONS {
         ensure_submission_active(&cancellation)?;
+        if config.write_runtime()? != admitted_runtime {
+            return Err(WalletTransactionPortError::InvalidChainState);
+        }
         let mut candidate_dust_state = original_dust_state.clone();
         let (balanced, funded_fee) = balance_dust(
             original_transaction.clone(),
@@ -918,8 +978,12 @@ where
     } else {
         None
     };
+    if config.write_runtime()? != admitted_runtime {
+        return Err(WalletTransactionPortError::InvalidChainState);
+    }
     let (transaction_hash, block_hash, block_height) = submit_unsigned(
         config.node_route(),
+        admitted_runtime,
         &transaction_bytes,
         &request,
         fee_specks,
@@ -1854,10 +1918,23 @@ impl HttpDustProvingProvider {
 async fn verify_ledger9_proof_server_version(
     endpoint: &Url,
 ) -> Result<(), MidnightProofServerVersionError> {
-    use MidnightProofServerVersionError::{IncompatibleVersion, Unavailable};
+    use MidnightProofServerVersionError::IncompatibleVersion;
 
-    // Paired with the Ledger 9.1.0.2 dependency and its proof wire format.
-    const PROOF_SERVER_VERSION: &[u8] = b"9.0.2";
+    let body = read_proof_server_version(endpoint).await?;
+    if std::str::from_utf8(&body)
+        .ok()
+        .and_then(oxid_platform_ports::ApiVersion::parse)
+        != Some(crate::public_network::PROOF_SERVER_VERSION)
+    {
+        return Err(IncompatibleVersion);
+    }
+    Ok(())
+}
+
+async fn read_proof_server_version(
+    endpoint: &Url,
+) -> Result<Vec<u8>, MidnightProofServerVersionError> {
+    use MidnightProofServerVersionError::Unavailable;
     let response = chain_tip_client(endpoint)
         .map_err(|_| Unavailable)?
         .get(format!(
@@ -1870,13 +1947,9 @@ async fn verify_ledger9_proof_server_version(
     if !response.status().is_success() {
         return Err(Unavailable);
     }
-    let body = bounded_response(response, 64)
+    bounded_response(response, 64)
         .await
-        .map_err(|_| Unavailable)?;
-    if body != PROOF_SERVER_VERSION {
-        return Err(IncompatibleVersion);
-    }
-    Ok(())
+        .map_err(|_| Unavailable)
 }
 
 async fn prove_via_http(
@@ -1973,6 +2046,7 @@ fn acknowledge_and_begin_broadcast(
 
 async fn submit_unsigned(
     route: MidnightTransportRoute<'_>,
+    admitted_runtime: Option<u32>,
     transaction: &[u8],
     request: &MidnightCompletionRequest,
     fee_specks: u128,
@@ -1982,6 +2056,9 @@ async fn submit_unsigned(
         .await
         .map_err(|_| WalletTransactionPortError::Timeout)?
         .map_err(|_| WalletTransactionPortError::Unavailable)?;
+    if admitted_runtime.is_some_and(|expected| client.runtime_version().spec_version != expected) {
+        return Err(WalletTransactionPortError::InvalidChainState);
+    }
     let call = dynamic::tx(
         "Midnight",
         "send_mn_transaction",
@@ -2447,6 +2524,7 @@ mod tests {
             let (result, ()) = tokio::join!(
                 submit_unsigned(
                     MidnightTransportRoute::new(&endpoint, None),
+                    None,
                     &[0],
                     &request,
                     entry.fee_specks,

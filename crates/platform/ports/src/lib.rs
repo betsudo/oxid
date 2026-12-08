@@ -6,6 +6,9 @@ use std::{error::Error, fmt, future::Future, pin::Pin};
 
 use oxid_foundation::UnixTimestampMillis;
 
+mod compatibility;
+pub use compatibility::{ApiVersion, ComponentVersions, NetworkCheck, NetworkCompatibility};
+
 /// Deterministic SHA-256 hashing. Implementations must hash the exact supplied
 /// bytes, without normalization, persistence, logging, or domain substitution.
 pub trait Sha256Port: Send + Sync {
@@ -234,10 +237,18 @@ impl fmt::Display for PublicTextExportError {
 
 impl Error for PublicTextExportError {}
 
-/// Copies or shares only explicitly typed public wallet identifiers. Credential
+/// Copies or shares typed public identifiers and redacted compatibility evidence. Credential
 /// requests, authorization responses, and other secret-bearing strings have no
 /// method on this port.
 pub trait PublicTextExportPort: Send + Sync {
+    fn copy_network_diagnostics(
+        &self,
+        _report: NetworkCompatibility,
+        _build: ComponentVersions,
+    ) -> Result<(), PublicTextExportError> {
+        Err(PublicTextExportError::Unavailable)
+    }
+
     fn copy_did(&self, did: PublicDid) -> Result<(), PublicTextExportError>;
 
     fn copy_receive_address(
