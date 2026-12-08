@@ -147,7 +147,7 @@ function strictReviewBoundaryExpression() {
   return `(() => ({
     credentials: document.body.innerText.includes("Credentials"),
     dismiss: Boolean(${button("Dismiss identity request")}),
-    hidden: document.body.innerText.includes("Its one-time grant is hidden while you review it."),
+    hidden: document.body.innerText.includes("Offer received. Your one-time code is hidden."),
     noEditableOffer: !document.querySelector("#credential-offer"),
     noConsent: !document.querySelector("#credential-issuance-consent")
   }))()`;
@@ -391,13 +391,14 @@ try {
     await preview();
     await waitFor('document.body.innerText.includes("Credential offer preview")', "Portal preview", 30_000);
     await waitFor(
-      `!document.body.innerText.includes("Its one-time grant is hidden while you review it.") && !Boolean(${button("Dismiss identity request")})`,
+      `!document.body.innerText.includes("Offer received. Your one-time code is hidden.") && !Boolean(${button("Dismiss identity request")})`,
       "successful preview to clear the imported raw offer and hide router dismissal",
     );
     const questions = await evaluate(`[
       "Who is issuing it?", "What will you receive?", "Which identity receives it?",
       "Why add it?", "Unverified endpoint"
-    ].every((value) => document.body.innerText.includes(value))`);
+    ].every((value) => document.body.innerText.includes(value))
+      && Boolean(document.querySelector('code[data-ui-primitive="IssuerIdentityBlock"]')?.textContent.trim())`);
     if (!questions) throw new Error("Portal consent questions are incomplete");
     const consentBoundary = await evaluate(`(() => {
       const consent = document.querySelector("#credential-issuance-consent");

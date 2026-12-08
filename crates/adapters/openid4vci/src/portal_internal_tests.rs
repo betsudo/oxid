@@ -590,6 +590,30 @@ fn credential_response_rejects_duplicate_fields_and_preserves_decoder_errors() {
 }
 
 #[tokio::test]
+async fn well_formed_offer_for_another_issuer_never_contacts_configured_issuer() {
+    let (origin, journal, server) = spawn_server(2, StatusCode::OK).await;
+    let client = protocol(&origin);
+    let offered_origin = "https://other-issuer.example";
+    let other_offer = offer(offered_origin);
+
+    parse_portal_offer(&other_offer, offered_origin).expect("well-formed Portal offer");
+    let result = client
+        .prepare(PrepareIssuanceRequest {
+            profile_id: ProtocolProfileId::parse("profile_1").expect("profile"),
+            offer: other_offer,
+        })
+        .await;
+
+    assert_eq!(
+        result.expect_err("another issuer is unconfigured"),
+        IssuanceProtocolError::IssuerNotConfigured
+    );
+    assert!(journal.lock().expect("journal").is_empty());
+    assert!(client.sessions().expect("sessions").is_empty());
+    server.abort();
+}
+
+#[tokio::test]
 async fn request_sequence_is_exact_and_refusal_makes_no_secret_posts() {
     let (origin, journal, server) = spawn_server(2, StatusCode::OK).await;
     let client = protocol(&origin);
@@ -665,7 +689,8 @@ async fn wrong_network_holder_is_rejected_before_secret_posts() {
         })
         .await
         .expect_err("holder DID from another network must fail");
-    assert_eq!(error, IssuanceProtocolError::InvalidProof);
+    assert_eq!(error, IssuanceProtocolError::HolderNetworkMismatch);
+    assert!(client.sessions().expect("sessions").is_empty());
     server.await.expect("server");
     assert_eq!(journal.lock().expect("journal").len(), 2);
 }

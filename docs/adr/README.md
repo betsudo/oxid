@@ -148,6 +148,7 @@ ADR status and delivery state answer different questions:
 | [0122](0122-compose-ledger-backed-midnight-dids-natively.md) Compose ledger-backed Midnight DIDs natively | Accepted | ADR-0015/0017/0037/0046/0118; issue #1137 | Replaces the external JavaScript composer with immutable Ledger8-compatible Rust deployment, maintenance, and generated Compact call composition across headless and mobile targets |
 | [0123](0123-adopt-one-ledger9-ssi-cohort.md) Adopt one Ledger 9 SSI cohort | Accepted | ADR-0015/0118/0122; issues #1191–#1195 | Selects one immutable Ledger 9/Compact/ZK/identity graph, a read-only shared-stack attach contract, and a provider-first headless-to-iOS migration without compatibility shortcuts |
 | [0124](0124-separate-public-midnight-routes-from-transport-authentication.md) Separate public Midnight routes from transport authentication | Proposed | ADR-0098/0118/0123; issue #1200 | Keeps PreProd profiles query-free and applies a runtime credential at exact native transport routes |
+| [0125](0125-admit-and-remember-verified-midnight-issuers.md) Admit and remember verified Midnight credential issuers | Proposed | ADR-0089/0118/0124; issue #1266 | Adds verified issuer admission and optional remembered approval per wallet and realm while preserving consent for each offer |
 
 ## Draft proposals
 
