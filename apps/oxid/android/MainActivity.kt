@@ -4,6 +4,7 @@ package dev.dioxus.main
 
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import java.nio.ByteBuffer
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -23,6 +24,7 @@ class MainActivity : WryActivity() {
     override val handleBackNavigation: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        oxidMobilePlugin.protectScreenBeforePause()
         captureIdentityLink(intent)
         super.onCreate(savedInstanceState)
         applicationBackCallback = object : OnBackPressedCallback(true) {
@@ -51,9 +53,17 @@ class MainActivity : WryActivity() {
         super.onNewIntent(intent)
     }
 
+    override fun onResume() {
+        oxidMobilePlugin.resumeScreenPrivacy()
+        super.onResume()
+        Log.i("OxidLifecycle", "android_resumed")
+    }
+
     override fun onPause() {
+        oxidMobilePlugin.protectScreenBeforePause()
         OxidMobilePlugin.captureScanHostSuspended()
         super.onPause()
+        Log.i("OxidLifecycle", "android_paused")
     }
 
     @Deprecated("Android activity-result callback required by the device credential prompt")

@@ -273,6 +273,8 @@ impl Error for ScreenPrivacyError {}
 ///
 /// Presentation masking remains an incoming-adapter concern. Implementations
 /// must not inspect wallet state or receive any rendered value.
+/// Platforms may enqueue this policy on their native UI thread and apply
+/// snapshot protection directly in their background callback.
 pub trait ScreenPrivacyPort: Send + Sync {
     fn set_protected(&self, protected: bool) -> Result<(), ScreenPrivacyError>;
 }

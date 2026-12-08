@@ -190,6 +190,8 @@ fn set_screen_privacy(protected: bool) -> Result<(), ScreenPrivacyError> {
     let status = native_set_screen_privacy(protected).map_err(map_screen_privacy_bridge_error)?;
     match (protected, status.as_str()) {
         (true, "protected") | (false, "unprotected") => Ok(()),
+        #[cfg(target_os = "android")]
+        (_, "scheduled") => Ok(()),
         (_, "unavailable") => Err(ScreenPrivacyError::Unavailable),
         _ => Err(ScreenPrivacyError::Failed),
     }

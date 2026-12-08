@@ -435,7 +435,16 @@ try {
       `document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'masked'`,
       "background-rearmed secret mode",
     );
-    process.stdout.write(`${JSON.stringify({ mode, rearmed: true })}\n`);
+    for (const destination of ["Home", "Wallet"]) {
+      await clickButton(destination);
+      await waitFor(
+        `[...document.querySelectorAll('nav button[aria-current="page"]')]
+          .some(button => button.textContent.trim() === ${JSON.stringify(destination)})`,
+        `${destination} navigation after foreground resume`,
+        5_000,
+      );
+    }
+    process.stdout.write(`${JSON.stringify({ mode, rearmed: true, navigationResponsive: true })}\n`);
   } else if (mode === "backup-export") {
     await createFreshProfile();
     await openWallet();

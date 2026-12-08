@@ -203,7 +203,7 @@ use header_menu::{GlobalApplicationMenu, GlobalMenuAction, GlobalMenuTrigger, He
 use labels as ui;
 use passport_vault::PassportVaultPage;
 use profile_quick_switcher::{ProfilePage, ProfileSwitcherMenu, profile_switch_is_allowed};
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "ios")]
 use screen_privacy::protect_suspended_snapshot;
 use screen_privacy::route_forces_screen_privacy;
 #[cfg(test)]
@@ -3562,7 +3562,7 @@ fn WalletApp() -> Element {
     });
 
     let screen_privacy = services.screen_privacy();
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(target_os = "ios")]
     let screen_privacy_for_lifecycle = Arc::clone(&screen_privacy);
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let diagnostic_events_for_lifecycle = Arc::clone(&services.diagnostic_events);
@@ -3588,8 +3588,9 @@ fn WalletApp() -> Element {
                         DiagnosticCode::WalletLifecycleSuspended,
                         DiagnosticSeverity::Info,
                     );
-                    // Protect the OS snapshot immediately. Dioxus signal writes
-                    // wait until Resumed, when the WebView is active again.
+                    // Android protects its snapshot in MainActivity.onPause.
+                    // iOS still needs the scene overlay armed before suspension.
+                    #[cfg(target_os = "ios")]
                     protect_suspended_snapshot(
                         screen_privacy_for_lifecycle.as_ref(),
                         diagnostic_events_for_lifecycle.as_ref(),
@@ -3604,6 +3605,8 @@ fn WalletApp() -> Element {
                     );
                     identity_link_wake.set(identity_link_wake().wrapping_add(1));
                     realm_lifecycle_wake.set(realm_lifecycle_wake().resumed());
+                    #[cfg(all(target_os = "android", debug_assertions))]
+                    eprintln!("oxid_wallet_lifecycle android_foreground_dispatched");
                     secret_mode.rearm();
                 }
                 _ => {}
