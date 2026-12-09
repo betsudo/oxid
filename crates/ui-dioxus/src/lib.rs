@@ -40,10 +40,7 @@ pub use wallet_realm_sync_services::{WalletAccountUiServices, WalletRealmSyncUiS
 #[cfg(feature = "preprod-observation")]
 mod wallet_root_recovery;
 
-use activity_page::{
-    CredentialIssuanceActivitySection, CredentialPresentationActivitySection,
-    PassportVaultActivitySection, RecentWalletActivity,
-};
+use activity_page::{ActivityPage, PassportVaultActivitySection, RecentWalletActivity};
 #[cfg(target_os = "android")]
 pub use android_platform::{AndroidPlatformInitialization, App};
 use assets_page::{AssetsPage, load_account_page};
@@ -3904,8 +3901,15 @@ fn WalletApp() -> Element {
                             },
                         }
                     },
-                    Route::Activity => rsx! { ActivityPage { active_profile: active_profile.clone() } },
-                    Route::PassportVault => rsx! { PassportVaultPage { active_profile: active_profile.clone() } },
+                    Route::Activity => rsx! { ActivityPage { key: "{active_profile.id}", profile_id: active_profile.id.clone() } },
+                    Route::PassportVault => rsx! {
+                        PassportVaultPage { active_profile: active_profile.clone() }
+                        if brand.show_vault_card() {
+                            section { class: "page-stack", aria_label: "Passport Vault history",
+                                PassportVaultActivitySection { profile_id: active_profile.id.clone() }
+                            }
+                        }
+                    },
                     Route::ManageIdentities | Route::DidAuthenticationRequest => rsx! {
                         DidsPage {
                             active_profile: active_profile.clone(),
@@ -5632,130 +5636,6 @@ fn DocumentsPage(
                 }
             },
         }
-    }
-}
-
-#[component]
-fn ActivityPage(active_profile: WalletProfileView) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let brand = consume_context::<BrandProfile>();
-    let mut state = use_signal(|| AccountPageState::Loading);
-    let profile_id = active_profile.id.clone();
-    let services_for_load = services.clone();
-    use_effect(move || {
-        let services = services_for_load.clone();
-        let profile_id = profile_id.clone();
-        spawn(async move {
-            state.set(
-                run_ui_blocking(move || load_account_page(&services, &profile_id))
-                    .await
-                    .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
-            );
-        });
-    });
-
-    let retry_profile_id = active_profile.id.clone();
-    rsx! {
-        div { class: "activity-page",
-            match state.read().clone() {
-                AccountPageState::Loading => rsx! {
-                    article { class: "empty-state surface-card", role: "status", aria_busy: "true",
-                        span { class: "loading-mark", aria_hidden: "true" }
-                        h2 { "Loading wallet activity" }
-                    }
-                },
-                AccountPageState::Failed { error, .. } => rsx! {
-                    article { class: "empty-state surface-card", role: "alert",
-                        h2 { "Wallet activity unavailable" }
-                        p { "{error}" }
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            onclick: move |_| {
-                                let services = services.clone();
-                                let profile_id = retry_profile_id.clone();
-                                state.set(AccountPageState::Loading);
-                                spawn(async move {
-                                    state.set(
-                                        run_ui_blocking(move || load_account_page(&services, &profile_id))
-                                            .await
-                                            .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
-                                    );
-                                });
-                            },
-                            "Retry wallet activity"
-                        }
-                    }
-                },
-                AccountPageState::Ready { account, .. } => {
-                    let unavailable = account.source == WalletAccountSource::Unavailable;
-                    rsx! { AccountActivityCard { account: *account, unavailable } }
-                },
-            }
-            if brand.show_vault_card() {
-                PassportVaultActivitySection { profile_id: active_profile.id.clone() }
-            }
-            CredentialIssuanceActivitySection { profile_id: active_profile.id.clone() }
-            CredentialPresentationActivitySection { profile_id: active_profile.id.clone() }
-            SubmissionRecoveryPane { profile_id: active_profile.id.clone() }
-        }
-    }
-}
-
-#[component]
-fn AccountActivityCard(account: WalletAccountView, unavailable: bool) -> Element {
-    let source_freshness = wallet_activity_freshness(account.source);
-    rsx! {
-        article { class: "surface-card",
-            div { class: "activity-section-heading",
-                h2 { "On-chain transfers" }
-                span { "{source_freshness}" }
-            }
-            if account.transactions.is_empty() {
-                p { class: "activity-empty-state",
-                    if unavailable { "Open Wallet to reconnect to Midnight." } else { "No transfers yet." }
-                }
-            } else {
-                div { class: "activity-list", aria_label: "Wallet transaction activity",
-                    for transaction in account.transactions.iter() {
-                        details { class: "activity-row", key: "{transaction.transaction_id}",
-                            summary {
-                                span { class: "activity-row__mark", aria_hidden: "true", "{ui::transaction_mark(&transaction.direction)}" }
-                                span { class: "activity-row__content",
-                                    span { class: "activity-row__summary",
-                                        strong { "{ui::transaction_direction(&transaction.direction)}" }
-                                        small { "{ui::transaction_status(&transaction.status)}" }
-                                    }
-                                    if let [change] = transaction.changes.as_slice() {
-                                        span { class: "activity-row__amount privacy-value",
-                                            "{ui::format_asset_amount(&change.balance.atomic_units, change.balance.decimals, &change.balance.symbol)}"
-                                        }
-                                    }
-                                }
-                                span { class: "activity-row__arrow", aria_hidden: "true", "›" }
-                            }
-                            dl { class: "preview-list",
-                                div { dt { "Source" } dd { "{source_freshness}" } }
-                                div { dt { "Observed" } dd { class: "privacy-value", "{activity_observed_at(transaction.observed_at_millis)}" } }
-                                div { dt { "Transaction" } dd { class: "privacy-value", title: "{transaction.transaction_id}", "{truncate_middle(&transaction.transaction_id, 12, 6)}" } }
-                                if let Some(block_height) = transaction.block_height {
-                                    div { dt { "Block" } dd { "{block_height}" } }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-const fn wallet_activity_freshness(source: WalletAccountSource) -> &'static str {
-    match source {
-        WalletAccountSource::Live => "Live account",
-        WalletAccountSource::Cached => "Saved snapshot",
-        WalletAccountSource::Simulated => "Simulated fixture",
-        WalletAccountSource::Unavailable => "Source unavailable",
     }
 }
 
@@ -9657,63 +9537,56 @@ fn SettingsPage(
                         span { "Preferences" }
                         span { class: "settings-task-arrow", aria_hidden: "true", "›" }
                     }
-                    button { class: "settings-task-row", r#type: "button", aria_label: "Open About and diagnostics", "data-action": "open-about", onclick: move |_| on_open_section.call(SettingsSection::About),
-                        span { "About & diagnostics" }
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open About", "data-action": "open-about", onclick: move |_| on_open_section.call(SettingsSection::About),
+                        span { "About" }
+                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
+                    }
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Diagnostics", "data-action": "open-diagnostics", onclick: move |event| on_open_diagnostics.call(event),
+                        span { "Diagnostics" }
                         span { class: "settings-task-arrow", aria_hidden: "true", "›" }
                     }
                 }
+                {developer_tools_card}
             }
-        if section == SettingsSection::Preferences {
-            article { class: "settings-card surface-card",
-                div {
-                    p { class: "card-eyebrow", "Profile" }
-                    h2 { "{active_profile.display_name}" }
-                }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    onclick: move |event| on_open_profile.call(event),
-                    "Open profile page"
-                }
-            }
-        }
-        if section == SettingsSection::Security {
-            {security_card}
-        }
-        if section == SettingsSection::Backup {
-            {backup_card}
-        }
-        if section == SettingsSection::Recovery {
-            {root_recovery_card}
-            article { class: "settings-card surface-card",
-                h2 { "Restore only into an empty wallet" }
-                p { "Complete-wallet restore is available during first-run setup. Legacy recovery restores only older custody keys into this exact empty profile and never overwrites or merges an initialized wallet." }
-            }
-        }
-        if section == SettingsSection::Preferences {
-            {deployment_profile_card}
-            SessionPrivacyCard { secret_mode }
-        }
-        if section == SettingsSection::About {
-            {developer_tools_card}
-            article { class: "settings-card surface-card",
-                div {
-                    h2 { "Diagnostics" }
-                }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    aria_label: "Open diagnostics",
-                    onclick: move |event| on_open_diagnostics.call(event),
-                    "Open diagnostics"
-                }
-            article { class: "settings-card surface-card",
-                div {
-                    h2 { "Telemetry off" }
-                    p { "Oxid does not send analytics." }
+            if section == SettingsSection::Preferences {
+                article { class: "settings-card surface-card",
+                    div {
+                        p { class: "card-eyebrow", "Profile" }
+                        h2 { "{active_profile.display_name}" }
+                    }
+                    button {
+                        class: "secondary-action",
+                        r#type: "button",
+                        onclick: move |event| on_open_profile.call(event),
+                        "Open profile page"
+                    }
                 }
             }
+            if section == SettingsSection::Security {
+                {security_card}
             }
+            if section == SettingsSection::Backup {
+                {backup_card}
+            }
+            if section == SettingsSection::Recovery {
+                {root_recovery_card}
+                article { class: "settings-card surface-card",
+                    h2 { "Restore only into an empty wallet" }
+                    p { "Complete-wallet restore is available during first-run setup. Legacy recovery restores only older custody keys into this exact empty profile and never overwrites or merges an initialized wallet." }
+                }
+            }
+            if section == SettingsSection::Preferences {
+                {deployment_profile_card}
+                SessionPrivacyCard { secret_mode }
+            }
+            if section == SettingsSection::About {
+                article { class: "surface-card",
+                    h2 { "{brand.product_name()}" }
+                    dl { class: "preview-list",
+                        div { dt { "Version" } dd { {env!("CARGO_PKG_VERSION")} } }
+                        div { dt { "License" } dd { {env!("CARGO_PKG_LICENSE")} } }
+                    }
+                }
             }
         }
     }
@@ -10916,26 +10789,6 @@ mod tests {
             "2023-11-14 22:13 UTC"
         );
         assert_eq!(activity_observed_at(None), "Timestamp unavailable");
-    }
-
-    #[test]
-    fn wallet_activity_provenance_distinguishes_live_saved_and_fixture_data() {
-        assert_eq!(
-            wallet_activity_freshness(WalletAccountSource::Live),
-            "Live account"
-        );
-        assert_eq!(
-            wallet_activity_freshness(WalletAccountSource::Cached),
-            "Saved snapshot"
-        );
-        assert_eq!(
-            wallet_activity_freshness(WalletAccountSource::Simulated),
-            "Simulated fixture"
-        );
-        assert_eq!(
-            wallet_activity_freshness(WalletAccountSource::Unavailable),
-            "Source unavailable"
-        );
     }
 
     #[test]

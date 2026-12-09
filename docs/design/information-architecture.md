@@ -49,12 +49,10 @@ surface, so no behavior or authority moved into navigation.
 - **IDs** (user-facing name: *Documents* — EUDI vocabulary) — credential
   cards, DID management behind a secondary "Manage identities" surface,
   issuance entry ("Add document").
-- **Activity** — the target unified, filterable feed: transactions, credential
-  issuances, shares/presentations, logins, vault events. The delivered Phase 1
-  surface currently projects wallet transactions and submission recovery;
-  identity/Vault events require a later application interaction log. Identity wallets
-  are regulator-bound to a complete interaction log (EUDI); monobank's audit
-  says users want one history. One feed, typed entries, per-item detail.
+- **Activity** — a switch between Wallet history and Identity history. Wallet
+  shows transfers and recovery. Identity shows credential issuance and
+  sharing. Passport Vault shows its existing operations on its own screen
+  when that capability is available.
 
 **Top bar:** profile avatar (tap = profile/settings sheet: profile switcher,
 security, backup, preferences, diagnostics-when-dev) and page title. The
@@ -102,14 +100,16 @@ of the records. DID details show the public identifier, copy action, and
 available maintenance actions, with version and update time under Document
 metadata.
 
-Activity uses tap-to-expand rows. Direction, amount when a transfer has one
-asset change, and outcome appear on the row. Source, observed time and
-transaction identifiers remain accessible in the details. On-chain transfers
-show whether the account view is live, saved, simulated, or unavailable.
+Activity opens on Wallet history. The Identity switch opens a separate view
+with credential offers and sharing activity. Each history loads independently
+for the active profile. Wallet rows show direction, amount when a transfer has
+one asset change, and outcome. Source, observed time and transaction identifiers
+remain accessible in the details.
 
 Settings opens as a single list of tasks, with Security, Backup and Recovery
-first. Diagnostics places refresh and clear next to the local event log, and
-groups app capabilities in one expandable panel.
+first. About and Diagnostics are independent destinations. About shows the
+app version and license. Diagnostics places refresh and clear beside the local
+event log and groups app capabilities in one expandable panel.
 
 ## Screen map (delta from today)
 
@@ -119,7 +119,7 @@ groups app capabilities in one expandable panel.
 | Vault (5616-5925) | Home card → Vault section | Duplicated create-lock forms merged; contract-call lifecycle becomes a stepper (journeys.md §Vault). |
 | DIDs (6015-6491) | IDs → "Manage identities" | DIDs are plumbing for most users; credentials are the product. Keep full DID management one level down, not a tab. |
 | Credentials (7291-7672) | IDs (Documents) | Card grid of issuer-branded credential cards; protocol entry cards ("OpenID4VCI 1.0 Final" eyebrows) replaced by one "Add document" action + scan. |
-| Diagnostics (7674-7751) | Settings → About/Diagnostics; expanded in dev profile | The 8 capability rows become the seed of the dev capability viewer. |
+| Diagnostics (7674-7751) | Settings → Diagnostics; expanded in dev profile | The 8 capability rows become the seed of the dev capability viewer. |
 | Settings (7766-8227) | Avatar sheet → Settings | Split into Security, Backup, Preferences, About; backup copy rewritten (journeys.md §Backup). |
 | Profile (8238-8288) | Avatar sheet → profile switcher | Same use cases, sheet presentation. |
 

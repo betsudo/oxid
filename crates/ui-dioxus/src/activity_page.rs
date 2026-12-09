@@ -15,9 +15,168 @@ use oxid_protocol_application::{
 };
 
 use super::{
-    PrimaryDestination, WalletAccountSource, WalletAccountView, WalletUiServices,
-    activity_observed_at, home_transaction_amount, labels, run_ui_blocking,
+    AccountPageState, PrimaryDestination, SubmissionRecoveryPane, WalletAccountSource,
+    WalletAccountView, WalletUiServices, activity_observed_at, home_transaction_amount, labels,
+    load_account_page, run_ui_blocking, truncate_middle,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityScope {
+    Wallet,
+    Identity,
+}
+
+#[component]
+pub(super) fn ActivityPage(profile_id: String) -> Element {
+    let mut scope = use_signal(|| ActivityScope::Wallet);
+    rsx! {
+        div { class: "activity-page",
+            div { class: "activity-switcher", role: "group", aria_label: "Activity type",
+                button {
+                    class: "activity-switcher__option", r#type: "button",
+                    aria_label: "Wallet activity",
+                    aria_pressed: if scope() == ActivityScope::Wallet { "true" } else { "false" },
+                    onclick: move |_| scope.set(ActivityScope::Wallet),
+                    "Wallet"
+                }
+                button {
+                    class: "activity-switcher__option", r#type: "button",
+                    aria_label: "Identity activity",
+                    aria_pressed: if scope() == ActivityScope::Identity { "true" } else { "false" },
+                    onclick: move |_| scope.set(ActivityScope::Identity),
+                    "Identity"
+                }
+            }
+            match scope() {
+                ActivityScope::Wallet => rsx! { WalletActivity { profile_id } },
+                ActivityScope::Identity => rsx! {
+                    section { class: "activity-page", "data-screen": "identity-activity", aria_label: "Identity history",
+                        CredentialIssuanceActivitySection { profile_id: profile_id.clone() }
+                        CredentialPresentationActivitySection { profile_id }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn WalletActivity(profile_id: String) -> Element {
+    let services = consume_context::<WalletUiServices>();
+    let mut state = use_signal(|| AccountPageState::Loading);
+    let retry_profile_id = profile_id.clone();
+    let activity_profile_id = profile_id.clone();
+    let services_for_load = services.clone();
+    use_effect(move || {
+        let services = services_for_load.clone();
+        let profile_id = profile_id.clone();
+        spawn(async move {
+            state.set(
+                run_ui_blocking(move || load_account_page(&services, &profile_id))
+                    .await
+                    .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
+            );
+        });
+    });
+
+    rsx! {
+        section { class: "activity-page", "data-screen": "wallet-activity", aria_label: "Wallet history",
+            match state.read().clone() {
+                AccountPageState::Loading => rsx! {
+                    article { class: "empty-state surface-card", role: "status", aria_busy: "true",
+                        span { class: "loading-mark", aria_hidden: "true" }
+                        h2 { "Loading wallet activity" }
+                    }
+                },
+                AccountPageState::Failed { error, .. } => rsx! {
+                    article { class: "empty-state surface-card", role: "alert",
+                        h2 { "Wallet activity unavailable" }
+                        p { "{error}" }
+                        button {
+                            class: "secondary-action",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let services = services.clone();
+                                let profile_id = retry_profile_id.clone();
+                                state.set(AccountPageState::Loading);
+                                spawn(async move {
+                                    state.set(
+                                        run_ui_blocking(move || load_account_page(&services, &profile_id))
+                                            .await
+                                            .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
+                                    );
+                                });
+                            },
+                            "Retry wallet activity"
+                        }
+                    }
+                },
+                AccountPageState::Ready { account, .. } => {
+                    let unavailable = account.source == WalletAccountSource::Unavailable;
+                    rsx! { AccountActivityCard { account: *account, unavailable } }
+                },
+            }
+            SubmissionRecoveryPane { profile_id: activity_profile_id }
+        }
+    }
+}
+
+#[component]
+fn AccountActivityCard(account: WalletAccountView, unavailable: bool) -> Element {
+    let source_freshness = wallet_activity_freshness(account.source);
+    rsx! {
+        article { class: "surface-card",
+            div { class: "activity-section-heading",
+                h2 { "On-chain transfers" }
+                span { "{source_freshness}" }
+            }
+            if account.transactions.is_empty() {
+                p { class: "activity-empty-state",
+                    if unavailable { "Open Wallet to reconnect to Midnight." } else { "No transfers yet." }
+                }
+            } else {
+                div { class: "activity-list", aria_label: "Wallet transaction activity",
+                    for transaction in account.transactions.iter() {
+                        details { class: "activity-row", key: "{transaction.transaction_id}",
+                            summary {
+                                span { class: "activity-row__mark", aria_hidden: "true", "{labels::transaction_mark(&transaction.direction)}" }
+                                span { class: "activity-row__content",
+                                    span { class: "activity-row__summary",
+                                        strong { "{labels::transaction_direction(&transaction.direction)}" }
+                                        small { "{labels::transaction_status(&transaction.status)}" }
+                                    }
+                                    if let [change] = transaction.changes.as_slice() {
+                                        span { class: "activity-row__amount privacy-value",
+                                            "{labels::format_asset_amount(&change.balance.atomic_units, change.balance.decimals, &change.balance.symbol)}"
+                                        }
+                                    }
+                                }
+                                span { class: "activity-row__arrow", aria_hidden: "true", "›" }
+                            }
+                            dl { class: "preview-list",
+                                div { dt { "Source" } dd { "{source_freshness}" } }
+                                div { dt { "Observed" } dd { class: "privacy-value", "{activity_observed_at(transaction.observed_at_millis)}" } }
+                                div { dt { "Transaction" } dd { class: "privacy-value", title: "{transaction.transaction_id}", "{truncate_middle(&transaction.transaction_id, 12, 6)}" } }
+                                if let Some(block_height) = transaction.block_height {
+                                    div { dt { "Block" } dd { "{block_height}" } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const fn wallet_activity_freshness(source: WalletAccountSource) -> &'static str {
+    match source {
+        WalletAccountSource::Live => "Live account",
+        WalletAccountSource::Cached => "Saved snapshot",
+        WalletAccountSource::Simulated => "Simulated fixture",
+        WalletAccountSource::Unavailable => "Source unavailable",
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum VaultActivityPageState {
@@ -475,6 +634,26 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn wallet_activity_provenance_distinguishes_live_saved_and_fixture_data() {
+        assert_eq!(
+            wallet_activity_freshness(WalletAccountSource::Live),
+            "Live account"
+        );
+        assert_eq!(
+            wallet_activity_freshness(WalletAccountSource::Cached),
+            "Saved snapshot"
+        );
+        assert_eq!(
+            wallet_activity_freshness(WalletAccountSource::Simulated),
+            "Simulated fixture"
+        );
+        assert_eq!(
+            wallet_activity_freshness(WalletAccountSource::Unavailable),
+            "Source unavailable"
+        );
     }
 
     #[test]
