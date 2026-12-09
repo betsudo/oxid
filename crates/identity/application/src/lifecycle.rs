@@ -558,7 +558,7 @@ fn persist(
         .repository
         .upsert(record.clone())
         .map_err(DidOperationError::Persistence)?;
-    Ok(super::record_view(service, &record))
+    Ok(super::persisted_record_view(service, &record))
 }
 
 fn current(

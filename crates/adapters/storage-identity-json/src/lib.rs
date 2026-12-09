@@ -11,10 +11,10 @@ use std::{
 use oxid_adapter_store_atomic as store_atomic;
 use oxid_identity_application::{DidRecordRepository, DidRecordRepositoryError};
 use oxid_identity_domain::{
-    DidDocument, DidDocumentMetadata, DidDocumentParts, DidPublicationState, DidRecord,
-    DidResolution, DidResolutionMetadata, DidResolutionSource, IdentityProfileId, JwkCurve,
-    JwkKeyType, MidnightDid, PublicJwk, Service, ServiceEndpointValue, VerificationMethod,
-    VerificationRelationship, VerificationRelationshipEntry,
+    DidDocument, DidDocumentMetadata, DidDocumentParts, DidLocalDetails, DidPublicationState,
+    DidRecord, DidResolution, DidResolutionMetadata, DidResolutionSource, IdentityProfileId,
+    JwkCurve, JwkKeyType, MidnightDid, PublicJwk, Service, ServiceEndpointValue,
+    VerificationMethod, VerificationRelationship, VerificationRelationshipEntry,
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,8 +28,8 @@ const MAX_STORE_BYTES: u64 = 2 * 1_024 * 1_024;
 #[cfg(test)]
 const STORE_FILE_NAME: &str = "did-records.json";
 
-/// Durable public DID documents, isolated from profile labels and all private
-/// key/credential material.
+/// Durable DID documents and private inventory labels. Key and credential
+/// material live in separate stores.
 pub struct JsonDidRecordRepository {
     path: PathBuf,
     access: Mutex<()>,
@@ -130,13 +130,38 @@ impl DidRecordRepository for JsonDidRecordRepository {
             .iter_mut()
             .find(|entry| entry.profile_id == profile && entry.resolution.document.id == did)
         {
-            *existing = StoredRecord::from(&record);
+            let updated = StoredRecord::from(&record);
+            existing.resolution = updated.resolution;
+            existing.publication_state = updated.publication_state;
         } else {
             if document.records.len() >= MAX_RECORDS {
                 return Err(DidRecordRepositoryError::CapacityExceeded);
             }
             document.records.push(StoredRecord::from(&record));
         }
+        self.save_document(&document)
+    }
+
+    fn set_local_details(
+        &self,
+        profile_id: &IdentityProfileId,
+        did: &MidnightDid,
+        details: DidLocalDetails,
+    ) -> Result<(), DidRecordRepositoryError> {
+        let _guard = self
+            .access
+            .lock()
+            .map_err(|_| DidRecordRepositoryError::Unavailable)?;
+        let mut document = self.load_document()?;
+        let entry = document
+            .records
+            .iter_mut()
+            .find(|entry| {
+                entry.profile_id == profile_id.as_str()
+                    && entry.resolution.document.id == did.as_str()
+            })
+            .ok_or(DidRecordRepositoryError::NotFound)?;
+        entry.local_details = Some(StoredLocalDetails::from(&details));
         self.save_document(&document)
     }
 
@@ -202,6 +227,24 @@ struct StoredRecord {
     resolution: StoredResolution,
     #[serde(default = "unknown_publication_state")]
     publication_state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_details: Option<StoredLocalDetails>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StoredLocalDetails {
+    name: String,
+    description: Option<String>,
+}
+
+impl From<&DidLocalDetails> for StoredLocalDetails {
+    fn from(details: &DidLocalDetails) -> Self {
+        Self {
+            name: details.name().to_owned(),
+            description: details.description().map(str::to_owned),
+        }
+    }
 }
 
 fn unknown_publication_state() -> String {
@@ -302,6 +345,7 @@ impl From<&DidRecord> for StoredRecord {
                 DidPublicationState::Unpublished => "unpublished".to_owned(),
                 DidPublicationState::Unknown => "unknown".to_owned(),
             },
+            local_details: record.local_details().map(StoredLocalDetails::from),
             resolution: StoredResolution {
                 document: StoredDocument {
                     contexts: document.contexts().to_vec(),
@@ -534,7 +578,20 @@ impl StoredRecord {
             "unknown" => DidPublicationState::Unknown,
             _ => return Err(DidRecordRepositoryError::Integrity),
         };
-        Ok(DidRecord::new(profile, resolution).with_publication_state(publication_state))
+        let local_details = self
+            .local_details
+            .as_ref()
+            .map(|details| {
+                DidLocalDetails::new(
+                    &details.name,
+                    details.description.as_deref().unwrap_or_default(),
+                )
+            })
+            .transpose()
+            .map_err(|_| DidRecordRepositoryError::Integrity)?;
+        Ok(DidRecord::new(profile, resolution)
+            .with_publication_state(publication_state)
+            .with_local_details(local_details))
     }
 }
 
@@ -659,6 +716,55 @@ mod tests {
             .remove(&profile, records[0].resolution().document().id())
             .expect("remove");
         assert!(reopened.list(&profile).expect("list").is_empty());
+    }
+
+    #[test]
+    fn local_details_are_profile_scoped_and_survive_refresh_and_backup() {
+        let store = Store::new();
+        let repository = JsonDidRecordRepository::new(&store.path);
+        let original = record("profile_one");
+        let profile = original.profile_id().clone();
+        let did = original.resolution().document().id().clone();
+        let other_profile = IdentityProfileId::parse("profile_two").expect("profile");
+        repository.upsert(original).expect("save original");
+        repository
+            .upsert(record("profile_two"))
+            .expect("save other profile");
+        assert!(
+            repository
+                .get(&profile, &did)
+                .expect("existing record")
+                .local_details()
+                .is_none()
+        );
+
+        let details =
+            DidLocalDetails::new(" Personal ", " For work events ").expect("valid details");
+        repository
+            .set_local_details(&profile, &did, details.clone())
+            .expect("save details");
+        repository
+            .upsert(record_with_deactivation("profile_one", Some(true)))
+            .expect("save new document");
+
+        let reopened = JsonDidRecordRepository::new(&store.path);
+        let saved = reopened.get(&profile, &did).expect("reopen named record");
+        assert_eq!(saved.local_details(), Some(&details));
+        assert_eq!(
+            saved.resolution().document_metadata().deactivated,
+            Some(true)
+        );
+        assert!(
+            reopened
+                .get(&other_profile, &did)
+                .expect("other profile")
+                .local_details()
+                .is_none()
+        );
+
+        let bytes = encode_portable_did_snapshot(&[saved]).expect("encode");
+        let restored = decode_portable_did_snapshot(&bytes).expect("decode");
+        assert_eq!(restored[0].local_details(), Some(&details));
     }
 
     fn rich_record(profile: &str) -> DidRecord {

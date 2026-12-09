@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use oxid_identity_application::{DidLocalDetails, SaveDidDetailsCommand};
 
 // A freshly funded local wallet can require up to ten minutes before its NIGHT
 // grant produces spendable DUST. Keep the user action admitted once and let the
@@ -239,6 +240,177 @@ fn DidRefreshControl(
     }
 }
 
+fn load_did_page(services: &WalletUiServices, profile_id: &str) -> DidPageState {
+    services
+        .list_did_records()
+        .execute(ListDidRecordsQuery {
+            profile_id: profile_id.to_owned(),
+        })
+        .map_or_else(
+            |error| DidPageState::Failed(did_operation_message(error)),
+            |records| DidPageState::Ready {
+                records,
+                resolving: false,
+                operation_error: None,
+            },
+        )
+}
+
+#[component]
+fn IdentityDetailsFields(
+    mut name: Signal<String>,
+    mut description: Signal<String>,
+    disabled: bool,
+) -> Element {
+    // Keep the mounted DOM values stable as WebKit emits input events. Reapplying
+    // older signal values while typing can overwrite newer keystrokes or composition.
+    let (initial_name, initial_description) =
+        use_hook(|| (name.peek().clone(), description.peek().clone()));
+    rsx! {
+        label { r#for: "identity-local-name", "Name" }
+        input {
+            id: "identity-local-name", r#type: "text", required: true,
+            maxlength: DidLocalDetails::MAX_NAME_CHARS as i64,
+            disabled, value: "{initial_name}", oninput: move |event| name.set(event.value()),
+            placeholder: "Personal",
+        }
+        label { r#for: "identity-local-description", "Description (optional)" }
+        textarea {
+            id: "identity-local-description", rows: 2,
+            maxlength: DidLocalDetails::MAX_DESCRIPTION_CHARS as i64,
+            disabled, value: "{initial_description}", oninput: move |event| description.set(event.value()),
+        }
+    }
+}
+
+async fn save_local_identity_details(
+    service: Arc<dyn SaveDidDetailsUseCase>,
+    profile_id: String,
+    did: String,
+    details: DidLocalDetails,
+) -> Result<(), &'static str> {
+    run_ui_blocking(move || {
+        service.execute(SaveDidDetailsCommand {
+            profile_id,
+            did,
+            details,
+        })
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or("Couldn’t save identity details. Try again.")
+}
+
+async fn name_created_identity(
+    service: Arc<dyn SaveDidDetailsUseCase>,
+    profile_id: String,
+    mut record: DidRecordView,
+    details: DidLocalDetails,
+) -> (DidRecordView, Option<String>) {
+    match save_local_identity_details(
+        service,
+        profile_id,
+        record.document.id.clone(),
+        details.clone(),
+    )
+    .await
+    {
+        Ok(()) => {
+            record.local_details = Some(details);
+            (record, None)
+        }
+        Err(_) => (
+            record,
+            Some(
+                "DID created. Open Edit identity details to save its name and description."
+                    .to_owned(),
+            ),
+        ),
+    }
+}
+
+#[component]
+fn IdentityDetails(
+    profile_id: String,
+    did: String,
+    details: Option<DidLocalDetails>,
+    on_saved: EventHandler<DidLocalDetails>,
+) -> Element {
+    let service = consume_context::<WalletUiServices>().save_did_details;
+    let mut editing = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut notice = use_signal(|| None::<&'static str>);
+    let mut name = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let draft = DidLocalDetails::new(&name.read(), &description.read());
+    let saved = details.clone();
+    rsx! {
+        if editing() {
+            div { class: "did-local-details-form",
+                IdentityDetailsFields { name, description, disabled: busy() }
+                p { class: "form-hint", "Only visible in your wallet." }
+                if let Err(message) = draft.as_ref() {
+                    if !name.read().is_empty() {
+                        p { class: "field-error", "{message}" }
+                    }
+                }
+                div { class: "action-row",
+                    button {
+                        class: "primary-action", r#type: "button", disabled: busy() || draft.is_err(),
+                        onclick: move |_| {
+                            if busy() { return; }
+                            let Ok(details) = DidLocalDetails::new(&name.peek(), &description.peek()) else { return; };
+                            let service = service.clone();
+                            let profile_id = profile_id.clone();
+                            let did = did.clone();
+                            busy.set(true);
+                            notice.set(None);
+                            spawn(async move {
+                                match save_local_identity_details(service, profile_id, did, details.clone()).await {
+                                    Ok(()) => {
+                                        on_saved.call(details);
+                                        editing.set(false);
+                                        notice.set(Some("Identity details saved."));
+                                    }
+                                    Err(message) => notice.set(Some(message)),
+                                }
+                                busy.set(false);
+                            });
+                        },
+                        "Save details"
+                    }
+                    button {
+                        class: "secondary-action", r#type: "button", disabled: busy(),
+                        onclick: move |_| { editing.set(false); notice.set(None); },
+                        "Cancel"
+                    }
+                }
+            }
+        } else {
+            if let Some(details) = details.as_ref() {
+                h3 { class: "did-identity-name", "{details.name()}" }
+                if let Some(description) = details.description() {
+                    p { class: "did-identity-description", "{description}" }
+                }
+            }
+            button {
+                class: "text-action did-edit-details", r#type: "button",
+                onclick: move |_| {
+                    name.set(saved.as_ref().map_or_else(String::new, |details| details.name().to_owned()));
+                    description.set(saved.as_ref().and_then(DidLocalDetails::description).unwrap_or_default().to_owned());
+                    notice.set(None);
+                    editing.set(true);
+                },
+                "Edit identity details"
+            }
+        }
+        if let Some(message) = notice() {
+            p { class: "form-hint", role: "status", "{message}" }
+        }
+    }
+}
+
 #[component]
 pub(super) fn DidsPage(
     active_profile: WalletProfileView,
@@ -247,6 +419,8 @@ pub(super) fn DidsPage(
     let services = consume_context::<WalletUiServices>();
     let mut state = use_signal(|| DidPageState::Loading);
     let mut did_input = use_signal(String::new);
+    let mut identity_name = use_signal(String::new);
+    let mut identity_description = use_signal(String::new);
     let mut journey = use_signal(|| DidJourney::Inventory);
     let mut selected_network = use_signal(|| None::<String>);
     let mut did_creation = use_signal(|| DidCreationState::Ready);
@@ -333,6 +507,7 @@ pub(super) fn DidsPage(
         });
     });
     let retained_deployment = pending_deployment.read().clone();
+    let create_details = DidLocalDetails::new(&identity_name.read(), &identity_description.read());
 
     let is_authentication_request = pending_identity_request
         .read()
@@ -421,6 +596,13 @@ pub(super) fn DidsPage(
                     }
                     article { class: "surface-card did-resolver-card did-task-card",
                         "data-testid": "identity-did-create",
+                    IdentityDetailsFields { name: identity_name, description: identity_description, disabled: creation == DidCreationState::Creating }
+                    p { class: "form-hint", "Only visible in your wallet." }
+                    if let Err(message) = create_details.as_ref() {
+                        if !identity_name.read().is_empty() {
+                            p { class: "field-error", "{message}" }
+                        }
+                    }
                     if let Some(network) = deployment_network.as_deref().filter(|_| ledger_deployment_available) {
                         p { strong { "{ui::midnight_network(network)}" } }
                         p { class: "form-hint", "Oxid verifies your DID on Midnight before you can use it for credentials." }
@@ -441,9 +623,10 @@ pub(super) fn DidsPage(
                     if creation == DidCreationState::Ready {
                         button {
                             class: "primary-action", r#type: "button",
-                            disabled: resolving || !ledger_deployment_available,
+                            disabled: resolving || !ledger_deployment_available || create_details.is_err(),
                             aria_label: if retained_deployment.is_some() { "Continue DID publication" } else { "Create Midnight DID" },
                             onclick: move |_| {
+                                let Ok(details) = DidLocalDetails::new(&identity_name.peek(), &identity_description.peek()) else { return; };
                                 {
                                     let mut creation = did_creation.write();
                                     if !begin_did_creation_value(&mut creation) {
@@ -454,6 +637,7 @@ pub(super) fn DidsPage(
                                 let readiness_services = deploy_services.clone();
                                 let service = deploy_services.deploy_did();
                                 let resolver = deploy_services.resolve_did();
+                                let details_service = deploy_services.save_did_details.clone();
                                 let profile_id = deploy_profile.clone();
                                 let network = deployment_network.clone();
                                 let records = deploy_records.clone();
@@ -510,11 +694,14 @@ pub(super) fn DidsPage(
                                                     }).await
                                                 }).await {
                                                     Ok(Ok(record)) => {
+                                                        let (record, details_error) = name_created_identity(details_service, profile_id, record, details).await;
+                                                        identity_name.set(String::new());
+                                                        identity_description.set(String::new());
                                                         let mut updated = records;
                                                         updated.retain(|existing| existing.document.id != record.document.id);
                                                         updated.push(record);
                                                         updated.sort_by(|left, right| left.document.id.cmp(&right.document.id));
-                                                        state.set(DidPageState::Ready { records: updated, resolving: false, operation_error: None });
+                                                        state.set(DidPageState::Ready { records: updated, resolving: false, operation_error: details_error });
                                                         did_creation.set(DidCreationState::Created);
                                                         did_creation_notice.set(Some("Midnight DID published and verified.".to_owned()));
                                                         journey.set(DidJourney::Detail(did));
@@ -575,8 +762,9 @@ pub(super) fn DidsPage(
                             if retained_deployment.is_some() { "Continue DID publication" } else { "Create Midnight DID" }
                         }
                         button {
-                            class: "secondary-action", r#type: "button", disabled: resolving,
+                            class: "secondary-action", r#type: "button", disabled: resolving || create_details.is_err(),
                             onclick: move |_| {
+                                let Ok(details) = DidLocalDetails::new(&identity_name.peek(), &identity_description.peek()) else { return; };
                                 {
                                     let mut creation = did_creation.write();
                                     if !begin_did_creation_value(&mut creation) {
@@ -585,13 +773,15 @@ pub(super) fn DidsPage(
                                 }
                                 did_creation_notice.set(None);
                                 let service = create_services.create_did();
+                                let details_service = create_services.save_did_details.clone();
                                 let diagnostic_events = create_services.diagnostic_events();
                                 let profile_id = create_profile.clone();
                                 let records = create_records.clone();
                                 spawn(async move {
+                                    let create_profile = profile_id.clone();
                                     let result = run_ui_blocking(move || {
                                         service.execute(CreateDidCommand {
-                                            profile_id,
+                                            profile_id: create_profile,
                                             network: "offchain".to_owned(),
                                         })
                                     })
@@ -602,12 +792,15 @@ pub(super) fn DidsPage(
                                                 DiagnosticCode::IdentityOffchainDidCreationSucceeded,
                                                 DiagnosticSeverity::Info,
                                             );
+                                            let (record, details_error) = name_created_identity(details_service, profile_id, record, details).await;
                                             let created_did = record.document.id.clone();
+                                            identity_name.set(String::new());
+                                            identity_description.set(String::new());
                                             let mut updated = records;
                                             updated.retain(|existing| existing.document.id != record.document.id);
                                             updated.push(record);
                                             updated.sort_by(|left, right| left.document.id.cmp(&right.document.id));
-                                            state.set(DidPageState::Ready { records: updated, resolving: false, operation_error: None });
+                                            state.set(DidPageState::Ready { records: updated, resolving: false, operation_error: details_error });
                                             did_creation.set(DidCreationState::Created);
                                             did_creation_notice.set(Some("DID created.".to_owned()));
                                             journey.set(DidJourney::Detail(created_did));
@@ -1011,8 +1204,10 @@ pub(super) fn DidsPage(
                                     } else {
                                         "did-inventory-card__status"
                                     };
-                                    let accessible_label =
-                                        did_inventory_accessible_label(&did, status, management, ordinal);
+                                    let accessible_label = record.local_details.as_ref().map_or_else(
+                                        || did_inventory_accessible_label(&did, status, management, ordinal),
+                                        |details| format!("Open {} · {status} {management}", details.name()),
+                                    );
                                     rsx! {
                                         button {
                                             class: "did-inventory-card",
@@ -1031,7 +1226,11 @@ pub(super) fn DidsPage(
                                             span { class: "did-inventory-card__mark", aria_hidden: "true" }
                                             span { class: "did-inventory-card__body",
                                                 span { class: "did-inventory-card__topline",
-                                                    span { class: "did-inventory-card__did", title: "{did}", "{did_inventory_preview(&did)}" }
+                                                    if let Some(details) = record.local_details.as_ref() {
+                                                        span { class: "did-identity-name", "{details.name()}" }
+                                                    } else {
+                                                        span { class: "did-inventory-card__did", title: "{did}", "{did_inventory_preview(&did)}" }
+                                                    }
                                                     span { class: "{status_class}", "{status}" }
                                                 }
                                                 span { class: "did-inventory-card__context", "{ui::midnight_network(&record.document.network)} · {source} · {management}" }
@@ -1072,6 +1271,7 @@ pub(super) fn DidsPage(
                             let is_managed = !record.managed_method_ids.is_empty();
                             let is_deactivated = record.document_metadata.deactivated == Some(true);
                             let is_offchain = record.document.network == "offchain";
+                            let metadata_did = did.clone();
                             rsx! {
                                 div { class: "did-journey-header",
                                     button {
@@ -1086,13 +1286,28 @@ pub(super) fn DidsPage(
                                 article { class: "surface-card did-detail-hero",
                                     "data-testid": "identity-did-detail",
                                     "data-ui-primitive": "IdentityDetail",
+                                    IdentityDetails {
+                                        key: "{did}",
+                                        profile_id: profile_id.clone(),
+                                        did: did.clone(),
+                                        details: record.local_details.clone(),
+                                        on_saved: move |details| {
+                                            if let DidPageState::Ready { records, .. } = &mut *state.write() {
+                                                if let Some(record) = records.iter_mut().find(|record| record.document.id == metadata_did) {
+                                                    record.local_details = Some(details);
+                                                }
+                                            }
+                                        },
+                                    }
                                     div { class: "did-detail-hero__status",
                                         span { class: if is_deactivated { "status-pill" } else if is_managed { "status-pill success" } else { "status-pill" },
                                             if is_deactivated { "Deactivated" } else if is_managed { "Managed" } else { "Observed" }
                                         }
                                         span { "{ui::midnight_network(&record.document.network)} · {source}" }
                                     }
-                                    code { class: "did-detail-hero__identifier", title: "{did}", "{did}" }
+                                    code { class: "did-detail-hero__identifier", title: "{did}",
+                                        if is_offchain { "{did_inventory_preview(&did)}" } else { "{did}" }
+                                    }
                                     button {
                                         class: "secondary-action did-copy-action",
                                         r#type: "button",
@@ -1113,6 +1328,12 @@ pub(super) fn DidsPage(
                                     }
                                     if let Some(notice) = did_copy_notice.read().as_ref() {
                                         p { class: "form-hint", role: "status", aria_live: "polite", "{notice}" }
+                                    }
+                                    if is_offchain {
+                                        details { class: "did-record-metadata",
+                                            summary { "Full DID" }
+                                            code { class: "did-detail-hero__identifier", "{did}" }
+                                        }
                                     }
                                     details { class: "did-record-metadata",
                                         summary { "Document metadata" }
@@ -1445,7 +1666,7 @@ mod tests {
         let (status, actions) = status_and_actions
             .split_once("if creation == DidCreationState::Ready {")
             .expect("status precedes the state-specific actions");
-        assert!(!before_status.contains("DidCreationState::"));
+        assert!(!before_status.contains("AwaitingConfirmation"));
         assert_eq!(create.matches("role: \"status\"").count(), 1);
         assert!(status.contains("if let Some(message) = did_creation_notice.read().as_deref()"));
         assert!(status.contains("else if let Some(operation) = retained_deployment.as_ref()"));

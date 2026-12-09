@@ -767,6 +767,75 @@ textarea:focus-visible {
   color: var(--text-soft);
 }
 
+.settings-card.privacy-settings {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.privacy-settings__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.privacy-mode-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  width: 3.25rem;
+  min-height: 2.75rem;
+  flex: none;
+  cursor: pointer;
+}
+
+.privacy-mode-switch__input {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.privacy-mode-switch > span {
+  position: relative;
+  width: 100%;
+  height: 1.65rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface-4);
+}
+
+.privacy-mode-switch > span::after {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: var(--space-1);
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: var(--radius-pill);
+  background: var(--text-strong);
+  transform: translateY(-50%);
+  content: "";
+}
+
+.privacy-mode-switch > input:checked + span {
+  background: var(--accent);
+}
+
+.privacy-mode-switch > input:checked + span::after {
+  inset-inline-start: calc(100% - 1.15rem - var(--space-1));
+  background: var(--on-accent);
+}
+
+.privacy-mode-switch > input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 /* Secret mode changes only rendering. The original strings stay in the
    already-public view model and no value crosses the native privacy port. */
 .privacy-value {
@@ -2028,6 +2097,41 @@ textarea:focus-visible {
 }
 
 .credential-verification-details > summary,
+.did-local-details-form {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.did-local-details-form textarea,
+.did-task-card textarea {
+  width: 100%;
+  min-height: 4.5rem;
+  padding: var(--space-3);
+  resize: vertical;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--surface-0) 70%, transparent);
+  color: var(--text-strong);
+}
+
+.did-identity-name {
+  margin: 0;
+  color: var(--text-strong);
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.did-identity-description {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.did-edit-details {
+  justify-self: start;
+  padding-inline: 0;
+}
+
 .did-record-metadata > summary,
 .diagnostic-capabilities > summary {
   min-height: 2.75rem;

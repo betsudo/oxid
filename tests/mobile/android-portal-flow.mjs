@@ -359,6 +359,11 @@ try {
     await click("Documents");
     await click("Manage identities");
     await click("Create a DID");
+    await evaluate(`(() => {
+      const field = document.getElementById("identity-local-name");
+      field.value = "Demo identity";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
     await click("Create off-chain demo identity");
     await waitFor(
       'Boolean(document.querySelector(".did-detail-hero")) || Array.from(document.querySelectorAll(".field-error")).some((element) => element.textContent.trim() === "protected DID key operation is unavailable")',

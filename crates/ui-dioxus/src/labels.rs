@@ -272,6 +272,7 @@ pub(crate) fn midnight_network(value: &str) -> &'static str {
         "preview" => "Preview",
         "devnet" => "Development network",
         "undeployed" => "Standalone development",
+        "offchain" => "Off-chain",
         _ => "Network unavailable",
     }
 }

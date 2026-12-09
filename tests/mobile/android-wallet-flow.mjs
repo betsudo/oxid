@@ -464,6 +464,7 @@ try {
 
     await openIdentities();
     await clickButton("Create a DID");
+    await setInputById("identity-local-name", "Demo identity");
     await clickButton("Create off-chain demo identity");
     await waitFor(
       "document.body.textContent.includes('DID details') && Boolean(document.querySelector('.did-detail-hero'))",
@@ -754,6 +755,7 @@ try {
     await openIdentities();
     await waitForButton("Create a DID");
     await clickButton("Create a DID");
+    await setInputById("identity-local-name", "Demo identity");
     await waitForButton("Create off-chain demo identity");
     await clickButton("Create off-chain demo identity");
     await waitFor(

@@ -74,7 +74,7 @@
       "useCaseId": "did-inventory-and-creation",
       "scenarioId": "did-inventory-copy",
       "state": "ready",
-      "flowSha256": "0f4c7651d388c687ed2c64f5098ab056037151ddc53346456ef08f0eaf9b7e5a",
+      "flowSha256": "e62103e5ea459159d740b6fad8861512afa7ffa260629b652da21d857dcc7d9e",
       "observed": {"entryTaps": 1, "decisionScreens": 2, "authorizationPrompts": 1, "routineManualSyncActions": 0},
       "countedActions": [
         {"kind": "entry-tap", "label": "Manage identities"},

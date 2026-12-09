@@ -6,9 +6,9 @@ use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc};
 
 use oxid_foundation::OpaqueIdError;
 pub use oxid_identity_domain::{
-    DidDocument, DidPublicationState, DidRecord, DidResolution, DidResolutionSource,
-    IdentityProfileId, JwkCurve, MidnightDid, MidnightDidError, MidnightNetwork,
-    VerificationRelationship,
+    DidDocument, DidLocalDetails, DidPublicationState, DidRecord, DidResolution,
+    DidResolutionSource, IdentityProfileId, JwkCurve, MidnightDid, MidnightDidError,
+    MidnightNetwork, VerificationRelationship,
 };
 
 mod approval;
@@ -103,9 +103,19 @@ impl fmt::Display for DidResolutionPortError {
 
 impl Error for DidResolutionPortError {}
 
-/// Profile-scoped public DID document persistence boundary.
+/// Profile-scoped DID document and private inventory metadata persistence boundary.
 pub trait DidRecordRepository: Send + Sync {
+    /// Document refreshes preserve the local details of any existing entry.
     fn upsert(&self, record: DidRecord) -> Result<(), DidRecordRepositoryError>;
+    /// Updates private metadata without replacing the stored public document.
+    fn set_local_details(
+        &self,
+        _profile_id: &IdentityProfileId,
+        _did: &MidnightDid,
+        _details: DidLocalDetails,
+    ) -> Result<(), DidRecordRepositoryError> {
+        Err(DidRecordRepositoryError::Unavailable)
+    }
     fn list(
         &self,
         profile_id: &IdentityProfileId,
@@ -179,6 +189,17 @@ pub type DidRecordViewFuture<'a> =
 
 pub trait ListDidRecordsUseCase: Send + Sync {
     fn execute(&self, query: ListDidRecordsQuery) -> Result<Vec<DidRecordView>, DidOperationError>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveDidDetailsCommand {
+    pub profile_id: String,
+    pub did: String,
+    pub details: DidLocalDetails,
+}
+
+pub trait SaveDidDetailsUseCase: Send + Sync {
+    fn execute(&self, command: SaveDidDetailsCommand) -> Result<(), DidOperationError>;
 }
 
 pub trait GetDidRecordUseCase: Send + Sync {
@@ -366,6 +387,7 @@ pub struct DidRecordView {
     pub content_type: Option<String>,
     pub source: String,
     pub managed_method_ids: Vec<String>,
+    pub local_details: Option<DidLocalDetails>,
 }
 
 impl From<&DidResolution> for DidRecordView {
@@ -387,6 +409,7 @@ impl From<&DidResolution> for DidRecordView {
             content_type: resolution.resolution_metadata().content_type.clone(),
             source: resolution.source().as_str().to_owned(),
             managed_method_ids: Vec::new(),
+            local_details: None,
         }
     }
 }
@@ -434,9 +457,20 @@ impl DidPublicationService {
     }
 }
 
+fn persisted_record_view(service: &DidService, record: &DidRecord) -> DidRecordView {
+    let mut view = record_view(service, record);
+    view.local_details = service
+        .repository
+        .get(record.profile_id(), record.resolution().document().id())
+        .ok()
+        .and_then(|saved| saved.local_details().cloned());
+    view
+}
+
 fn record_view(service: &DidService, record: &DidRecord) -> DidRecordView {
     let resolution = record.resolution();
     let mut view = DidRecordView::from(resolution);
+    view.local_details = record.local_details().cloned();
     view.managed_method_ids = service
         .lifecycle
         .managed_method_ids(record.profile_id(), resolution)
@@ -569,7 +603,7 @@ impl ResolveDidUseCase for DidService {
             self.repository
                 .upsert(record.clone())
                 .map_err(DidOperationError::Persistence)?;
-            Ok(record_view(self, &record))
+            Ok(persisted_record_view(self, &record))
         })
     }
 }
@@ -591,6 +625,16 @@ impl ListDidRecordsUseCase for DidService {
             .iter()
             .map(|record| record_view(self, record))
             .collect())
+    }
+}
+
+impl SaveDidDetailsUseCase for DidService {
+    fn execute(&self, command: SaveDidDetailsCommand) -> Result<(), DidOperationError> {
+        let profile_id = parse_profile(command.profile_id)?;
+        let did = parse_did(command.did)?;
+        self.repository
+            .set_local_details(&profile_id, &did, command.details)
+            .map_err(DidOperationError::Persistence)
     }
 }
 

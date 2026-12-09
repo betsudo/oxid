@@ -20,6 +20,9 @@ name: DID inventory and public identifier copy
     timeout: 20000
 - assertVisible: "Resolve a DID"
 - tapOn: "Create a DID"
+- tapOn: "Name"
+- inputText: "Demo identity"
+- hideKeyboard
 - scrollUntilVisible:
     element:
       text: "Create off-chain demo identity"
@@ -28,9 +31,10 @@ name: DID inventory and public identifier copy
     timeout: 20000
 - tapOn: "Create off-chain demo identity"
 - assertVisible: "DID details"
+- assertVisible: "Demo identity"
 - scrollUntilVisible:
     element:
-      text: "Resolved locally from the self-contained public state above.*"
+      text: "Off-chain DID · resolved on this device."
     direction: DOWN
     speed: 40
     timeout: 20000

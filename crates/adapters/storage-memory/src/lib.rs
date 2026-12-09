@@ -244,10 +244,32 @@ impl DidRecordRepository for InMemoryDidRecordRepository {
             record.profile_id().as_str().to_owned(),
             record.resolution().document().id().as_str().to_owned(),
         );
-        self.records
+        let mut records = self
+            .records
             .write()
-            .map_err(|_| DidRecordRepositoryError::Unavailable)?
-            .insert(key, record);
+            .map_err(|_| DidRecordRepositoryError::Unavailable)?;
+        let record = match records.get(&key) {
+            Some(existing) => record.with_local_details(existing.local_details().cloned()),
+            None => record,
+        };
+        records.insert(key, record);
+        Ok(())
+    }
+
+    fn set_local_details(
+        &self,
+        profile_id: &IdentityProfileId,
+        did: &MidnightDid,
+        details: oxid_identity_application::DidLocalDetails,
+    ) -> Result<(), DidRecordRepositoryError> {
+        let mut records = self
+            .records
+            .write()
+            .map_err(|_| DidRecordRepositoryError::Unavailable)?;
+        let record = records
+            .get_mut(&(profile_id.as_str().to_owned(), did.as_str().to_owned()))
+            .ok_or(DidRecordRepositoryError::NotFound)?;
+        *record = record.clone().with_local_details(Some(details));
         Ok(())
     }
 

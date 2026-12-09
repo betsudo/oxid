@@ -369,6 +369,10 @@ final class PortalFlowTests: XCTestCase {
         XCTAssertTrue(createDid.waitForExistence(timeout: 10))
         scrollTo(createDid, in: application)
         createDid.tap()
+        let identityName = application.textFields["Name"]
+        XCTAssertTrue(identityName.waitForExistence(timeout: 10))
+        identityName.tap()
+        identityName.typeText("Portal test identity")
         let confirmCreateDid = application.buttons["Create Midnight DID"]
         XCTAssertTrue(confirmCreateDid.waitForExistence(timeout: 10))
         scrollTo(confirmCreateDid, in: application)

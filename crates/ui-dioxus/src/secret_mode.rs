@@ -97,28 +97,27 @@ pub(super) fn SessionPrivacyCard(secret_mode: SecretModeController) -> Element {
     let masked = secret_mode.is_masked();
 
     rsx! {
-        article { class: "settings-card surface-card",
-            div {
+        article { class: "settings-card surface-card privacy-settings",
+            div { class: "privacy-settings__heading",
                 h2 { "Privacy mode" }
-                p {
-                    if enabled {
-                        "A reveal lasts up to {REVEAL_MINUTES} minutes. Balances hide again when you switch profiles, unlock the wallet, or return to Oxid."
-                    } else {
-                        "Hide balances and other private values for this app session."
+                label { class: "privacy-mode-switch",
+                    input {
+                        class: "privacy-mode-switch__input",
+                        r#type: "checkbox",
+                        role: "switch",
+                        aria_label: "Privacy mode",
+                        checked: enabled,
+                        onchange: move |event| state.write().set_enabled(event.checked()),
                     }
+                    span { aria_hidden: "true" }
                 }
             }
-            button {
-                class: "secondary-action",
-                r#type: "button",
-                role: "switch",
-                aria_label: "Privacy mode",
-                aria_checked: if enabled { "true" } else { "false" },
-                onclick: move |_| {
-                    let enabled = !state.peek().is_enabled();
-                    state.write().set_enabled(enabled);
-                },
-                if enabled { "On" } else { "Off" }
+            p {
+                if enabled {
+                    "A reveal lasts up to {REVEAL_MINUTES} minutes. Balances hide again when you switch profiles, unlock the wallet, or return to Oxid."
+                } else {
+                    "Hide balances and other private values for this app session."
+                }
             }
             if enabled {
                 button {

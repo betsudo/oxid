@@ -109,8 +109,8 @@ use oxid_identity_application::{
     DidRecordQuery, DidRecordView, DidRefreshAvailability, DidUpdate, ForgetDidUseCase,
     IdentityProfileId, ListDidRecordsQuery, ListDidRecordsUseCase, MidnightNetwork,
     PUBLISH_DID_TO_TEST_ISSUER_INTENT, PublishDidCommand, PublishDidUseCase, ResolveDidCommand,
-    ResolveDidUseCase, SignDidPayloadCommand, SignDidPayloadUseCase, UpdateDidCommand,
-    UpdateDidUseCase,
+    ResolveDidUseCase, SaveDidDetailsUseCase, SignDidPayloadCommand, SignDidPayloadUseCase,
+    UpdateDidCommand, UpdateDidUseCase,
 };
 use oxid_identity_domain::VerificationRelationship;
 use oxid_passport_vault_application::{
@@ -370,6 +370,7 @@ pub struct WalletUiServices {
     deploy_did: Arc<dyn DeployDidUseCase>,
     resolve_did: Arc<dyn ResolveDidUseCase>,
     list_did_records: Arc<dyn ListDidRecordsUseCase>,
+    save_did_details: Arc<dyn SaveDidDetailsUseCase>,
     publish_did: Option<Arc<dyn PublishDidUseCase>>,
     update_did: Arc<dyn UpdateDidUseCase>,
     deactivate_did: Arc<dyn DeactivateDidUseCase>,
@@ -450,6 +451,7 @@ pub struct DidUiServices {
     deploy_did: Arc<dyn DeployDidUseCase>,
     resolve_did: Arc<dyn ResolveDidUseCase>,
     list_did_records: Arc<dyn ListDidRecordsUseCase>,
+    save_did_details: Arc<dyn SaveDidDetailsUseCase>,
     publish_did: Option<Arc<dyn PublishDidUseCase>>,
     update_did: Arc<dyn UpdateDidUseCase>,
     deactivate_did: Arc<dyn DeactivateDidUseCase>,
@@ -710,6 +712,7 @@ impl DidUiServices {
         deploy_did: Arc<dyn DeployDidUseCase>,
         resolve_did: Arc<dyn ResolveDidUseCase>,
         list_did_records: Arc<dyn ListDidRecordsUseCase>,
+        save_did_details: Arc<dyn SaveDidDetailsUseCase>,
         update_did: Arc<dyn UpdateDidUseCase>,
         deactivate_did: Arc<dyn DeactivateDidUseCase>,
         sign_did_payload: Arc<dyn SignDidPayloadUseCase>,
@@ -720,6 +723,7 @@ impl DidUiServices {
             deploy_did,
             resolve_did,
             list_did_records,
+            save_did_details,
             publish_did: None,
             update_did,
             deactivate_did,
@@ -1087,6 +1091,7 @@ impl WalletUiServices {
             deploy_did: dids.deploy_did,
             resolve_did: dids.resolve_did,
             list_did_records: dids.list_did_records,
+            save_did_details: dids.save_did_details,
             publish_did: dids.publish_did,
             update_did: dids.update_did,
             deactivate_did: dids.deactivate_did,
@@ -6817,22 +6822,6 @@ fn activity_observed_at(observed_at_millis: Option<u64>) -> String {
 
 const STANDALONE_DID_FIXTURE: &str =
     "did:midnight:undeployed:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-fn load_did_page(services: &WalletUiServices, profile_id: &str) -> DidPageState {
-    services
-        .list_did_records()
-        .execute(ListDidRecordsQuery {
-            profile_id: profile_id.to_owned(),
-        })
-        .map_or_else(
-            |error| DidPageState::Failed(did_operation_message(error)),
-            |records| DidPageState::Ready {
-                records,
-                resolving: false,
-                operation_error: None,
-            },
-        )
-}
 
 fn did_operation_message(error: DidOperationError) -> String {
     error.to_string()
