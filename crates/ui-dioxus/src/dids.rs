@@ -342,16 +342,12 @@ pub(super) fn DidsPage(
     let active_journey = journey();
     match state_snapshot {
         DidPageState::Loading => rsx! {
-            section { class: "page-heading",
-                p { class: "eyebrow", "Decentralized identity" }
-                p { "Loading public DID records for this wallet profile…" }
+            article { class: "empty-state surface-card", role: "status", aria_busy: "true",
+                span { class: "loading-mark", aria_hidden: "true" }
+                h2 { "Loading identities" }
             }
         },
         DidPageState::Failed(message) => rsx! {
-            section { class: "page-heading",
-                p { class: "eyebrow", "Decentralized identity" }
-                p { "DID inventory is an independently composed identity capability." }
-            }
             article { class: "empty-state surface-card", role: "alert",
                 "data-ui-primitive": "ErrorState",
                 span { class: "empty-state__mark", aria_hidden: "true", "◇" }
@@ -893,30 +889,17 @@ pub(super) fn DidsPage(
                             onclick: move |_| journey.set(DidJourney::Inventory),
                             span { aria_hidden: "true", "‹" }
                         }
-                        div {
-                            p { class: "eyebrow", "Public identity" }
-                            h2 { "Resolve a DID" }
-                        }
+                        h2 { "Resolve a DID" }
                     }
                     article { class: "surface-card did-resolver-card did-task-card",
                         "data-testid": "identity-did-resolve",
-                    h2 { "Find a Midnight identity" }
-                    p { class: "form-hint", "Resolve a public DID document and save it to this profile. This does not give the wallet control of that identity." }
+                    p { class: "form-hint", "Save a public DID to this profile without taking control of it." }
                     label { r#for: "did-identifier", "Midnight DID" }
                     input {
                         id: "did-identifier", r#type: "text", maxlength: 8192,
                         autocomplete: "off", spellcheck: false,
                         value: "{did_input}",
                         oninput: move |event| did_input.set(event.value()),
-                    }
-                    details { class: "did-development-tools",
-                        summary { "Development example" }
-                        p { class: "form-hint", "Load a fixture identifier for the selected development environment." }
-                        button {
-                            class: "secondary-action", r#type: "button", disabled: resolving || creating_did,
-                            onclick: move |_| did_input.set(STANDALONE_DID_FIXTURE.to_owned()),
-                            "Load example DID"
-                        }
                     }
                     button {
                         class: "primary-action", r#type: "button", disabled: !can_resolve,
@@ -973,6 +956,14 @@ pub(super) fn DidsPage(
                     }
                     if let Some(error) = operation_error.as_deref() {
                         p { class: "field-error", role: "alert", "{error}" }
+                    }
+                    details { class: "did-development-tools",
+                        summary { "Development example" }
+                        button {
+                            class: "secondary-action", r#type: "button", disabled: resolving || creating_did,
+                            onclick: move |_| did_input.set(STANDALONE_DID_FIXTURE.to_owned()),
+                            "Load example DID"
+                        }
                     }
                 }
                 }
@@ -1090,9 +1081,7 @@ pub(super) fn DidsPage(
                                         onclick: move |_| journey.set(DidJourney::Inventory),
                                         span { aria_hidden: "true", "‹" }
                                     }
-                                    div {
-                                        p { class: "eyebrow", "DID details" }
-                                    }
+                                    h2 { "DID details" }
                                 }
                                 article { class: "surface-card did-detail-hero",
                                     "data-testid": "identity-did-detail",
@@ -1125,15 +1114,16 @@ pub(super) fn DidsPage(
                                     if let Some(notice) = did_copy_notice.read().as_ref() {
                                         p { class: "form-hint", role: "status", aria_live: "polite", "{notice}" }
                                     }
-                                    p { "{management}" }
-                                    dl { class: "did-detail-facts",
-                                        div { dt { "Version" } dd { "{version}" } }
-                                        div { dt { "Updated" } dd { "{updated}" } }
-                                        div { dt { "Methods" } dd { "{record.document.verification_methods.len()}" } }
-                                        div { dt { "Services" } dd { "{record.document.services.len()}" } }
+                                    details { class: "did-record-metadata",
+                                        summary { "Document metadata" }
+                                        p { "{management}" }
+                                        dl { class: "did-detail-facts",
+                                            div { dt { "Version" } dd { "{version}" } }
+                                            div { dt { "Updated" } dd { "{updated}" } }
+                                        }
                                     }
                                     if is_offchain {
-                                        p { class: "form-hint", "Resolved locally from the self-contained public state above. The public DID document travels with this identifier; no Midnight network is contacted." }
+                                        p { class: "form-hint", "Off-chain DID · resolved on this device." }
                                     } else {
                                         DidRefreshControl {
                                             availability: record.refresh_availability,
@@ -1169,7 +1159,7 @@ pub(super) fn DidsPage(
                                 section { class: "did-detail-sections", aria_label: "DID document details",
                                     article { class: "surface-card did-detail-section",
                                         div { class: "did-detail-section__heading",
-                                            div { p { class: "card-eyebrow", "Public document" } h2 { "Verification methods" } }
+                                            h2 { "Verification methods" }
                                             span { class: "status-pill", "{record.document.verification_methods.len()}" }
                                         }
                                         if record.document.verification_methods.is_empty() {
@@ -1192,7 +1182,7 @@ pub(super) fn DidsPage(
                                     }
                                     article { class: "surface-card did-detail-section",
                                         div { class: "did-detail-section__heading",
-                                            div { p { class: "card-eyebrow", "Public document" } h2 { "Services" } }
+                                            h2 { "Services" }
                                             span { class: "status-pill", "{record.document.services.len()}" }
                                         }
                                         if record.document.services.is_empty() {
@@ -1212,7 +1202,7 @@ pub(super) fn DidsPage(
                                     }
                                     article { class: "surface-card did-detail-section",
                                         div { class: "did-detail-section__heading",
-                                            div { p { class: "card-eyebrow", "Public document" } h2 { "Also known as" } }
+                                            h2 { "Also known as" }
                                             span { class: "status-pill", "{record.document.also_known_as.len()}" }
                                         }
                                         if record.document.also_known_as.is_empty() {

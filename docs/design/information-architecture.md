@@ -97,9 +97,19 @@ remain available below the preview.
 
 Documents has one primary **Add document** action. **Present** and **Manage
 identities** apply to the page, while a saved document row opens details with
-issuer, issue time, and verification evidence. The identity inventory puts
-Create/Resume and Resolve ahead of the records. Each record still opens its
-public DID details, copy action, and available maintenance actions.
+issuer, issue time, and verification status. Detailed checks expand on demand. The identity inventory puts Create/Resume and Resolve ahead
+of the records. DID details show the public identifier, copy action, and
+available maintenance actions, with version and update time under Document
+metadata.
+
+Activity uses tap-to-expand rows. Direction, amount when a transfer has one
+asset change, and outcome appear on the row. Source, observed time and
+transaction identifiers remain accessible in the details. On-chain transfers
+show whether the account view is live, saved, simulated, or unavailable.
+
+Settings opens as a single list of tasks, with Security, Backup and Recovery
+first. Diagnostics places refresh and clear next to the local event log, and
+groups app capabilities in one expandable panel.
 
 ## Screen map (delta from today)
 

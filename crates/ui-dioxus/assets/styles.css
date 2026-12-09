@@ -1899,6 +1899,18 @@ textarea:focus-visible {
   cursor: pointer;
 }
 
+.did-resolver-card > .did-development-tools {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.did-resolver-card > .did-development-tools > summary {
+  align-content: center;
+  color: var(--text-muted);
+  font-size: var(--font-label);
+}
+
 .did-danger-zone {
   border-color: color-mix(in srgb, var(--critical) 28%, var(--line));
 }
@@ -2013,6 +2025,23 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
   color: var(--text-strong);
   font-weight: 700;
+}
+
+.credential-verification-details > summary,
+.did-record-metadata > summary,
+.diagnostic-capabilities > summary {
+  min-height: 2.75rem;
+  align-content: center;
+  color: var(--accent);
+  font-size: var(--font-label);
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.did-record-metadata > p {
+  margin: 0 0 var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--font-label);
 }
 
 .credential-stage-list {
@@ -2884,13 +2913,38 @@ textarea:focus-visible {
 
 .settings-task-hub {
   display: grid;
-  gap: var(--space-3);
+  padding-block: 0;
 }
 
-.settings-task-hub .settings-card {
+.settings-task-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
   width: 100%;
-  margin-bottom: 0;
-  text-align: left;
+  min-height: 3rem;
+  padding: var(--space-2) var(--space-1);
+  border: 0;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-weight: 750;
+  text-align: start;
+  cursor: pointer;
+}
+
+.settings-task-row + .settings-task-row {
+  border-top: 1px solid var(--line);
+}
+
+.settings-task-row:hover,
+.settings-task-row:focus-visible {
+  color: var(--accent);
+}
+
+.settings-task-arrow {
+  color: var(--text-muted);
+  font-size: var(--font-title);
 }
 
 .backup-card {
@@ -3034,6 +3088,22 @@ textarea:focus-visible {
   color: var(--text-strong);
 }
 
+.diagnostic-capabilities {
+  padding-block: var(--space-1);
+}
+
+.surface-card.diagnostic-capabilities {
+  margin-top: var(--space-3);
+}
+
+.diagnostic-capabilities > .diagnostic-grid {
+  margin: 0 0 var(--space-3);
+}
+
+.diagnostic-capabilities .capability-row {
+  padding: var(--space-2);
+}
+
 .diagnostic-event-log {
   display: grid;
   gap: var(--space-3);
@@ -3124,40 +3194,80 @@ textarea:focus-visible {
   display: grid;
 }
 
-.activity-filters {
+.activity-page {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.activity-section-heading {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
-  margin: var(--space-3) 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
 }
 
-.activity-source-note,
+.activity-section-heading > span,
 .activity-empty-state {
   color: var(--text-muted);
+  font-size: var(--font-label);
 }
 
-.activity-row__source {
-  width: fit-content;
-  padding: 0.1rem var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--surface-raised) 78%, transparent);
+details.activity-row {
+  display: block;
+  padding: 0;
 }
 
-.activity-row__details {
-  width: 100%;
-  margin-left: calc(2rem + var(--space-3));
-  color: var(--text-muted);
-  font-size: var(--font-caption);
-}
-
-.activity-row__details summary {
+.activity-row > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 3rem;
+  padding-block: var(--space-2);
+  list-style: none;
   cursor: pointer;
-  color: var(--accent);
 }
 
-.activity-row__details .preview-list {
-  margin-top: var(--space-2);
+.activity-row > summary::-webkit-details-marker {
+  display: none;
+}
+
+.activity-row__content {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+
+.activity-row__summary {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.activity-row__amount {
+  min-width: 0;
+  color: var(--text-strong);
+  font-size: var(--font-label);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.activity-row__arrow {
+  color: var(--text-muted);
+  font-size: var(--font-title);
+}
+
+.activity-row[open] .activity-row__arrow {
+  transform: rotate(90deg);
+}
+
+.activity-row > .preview-list {
+  margin: 0 0 var(--space-3);
 }
 
 .activity-row__mark {
