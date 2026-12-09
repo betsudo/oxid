@@ -9484,24 +9484,14 @@ fn SettingsPage(
     #[cfg(not(feature = "standalone-deployment-profile"))]
     let deployment_profile_card = rsx! {};
     #[cfg(feature = "ui-profile-dev")]
-    let developer_tools_card = rsx! {
-        article { class: "settings-card surface-card",
-            div {
-                p { class: "card-eyebrow", "Development" }
-                h2 { "Developer tools" }
-                p { "Open capability diagnostics, the proof benchmark, and other explicitly composed development surfaces." }
-            }
-            button {
-                class: "secondary-action",
-                r#type: "button",
-                aria_label: "Open developer tools",
-                onclick: move |event| on_open_developer.call(event),
-                "Open developer tools"
-            }
+    let developer_tools_row = rsx! {
+        button { class: "settings-task-row", r#type: "button", aria_label: "Open developer tools", onclick: move |event| on_open_developer.call(event),
+            span { "Developer tools" }
+            span { class: "settings-task-arrow", aria_hidden: "true", "›" }
         }
     };
     #[cfg(not(feature = "ui-profile-dev"))]
-    let developer_tools_card = {
+    let developer_tools_row = {
         let _ = on_open_developer;
         rsx! {}
     };
@@ -9537,16 +9527,16 @@ fn SettingsPage(
                         span { "Preferences" }
                         span { class: "settings-task-arrow", aria_hidden: "true", "›" }
                     }
-                    button { class: "settings-task-row", r#type: "button", aria_label: "Open About", "data-action": "open-about", onclick: move |_| on_open_section.call(SettingsSection::About),
-                        span { "About" }
-                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
-                    }
                     button { class: "settings-task-row", r#type: "button", aria_label: "Open Diagnostics", "data-action": "open-diagnostics", onclick: move |event| on_open_diagnostics.call(event),
                         span { "Diagnostics" }
                         span { class: "settings-task-arrow", aria_hidden: "true", "›" }
                     }
+                    {developer_tools_row}
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open About", "data-action": "open-about", onclick: move |_| on_open_section.call(SettingsSection::About),
+                        span { "About" }
+                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
+                    }
                 }
-                {developer_tools_card}
             }
             if section == SettingsSection::Preferences {
                 article { class: "settings-card surface-card",

@@ -113,9 +113,9 @@
       "facadeFiles": [
         "crates/ui-dioxus/src/lib.rs"
       ],
-      "facadeMaximumPhysicalLines": 12114,
+      "facadeMaximumPhysicalLines": 12104,
       "facadeMaximumPhysicalLinesByPath": {
-        "crates/ui-dioxus/src/lib.rs": 12114
+        "crates/ui-dioxus/src/lib.rs": 12104
       },
       "capabilityOwners": [
         {
