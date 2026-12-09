@@ -244,7 +244,8 @@
         {
           "name": "screen-privacy",
           "modulePathPrefixes": [
-            "crates/ui-dioxus/src/screen_privacy"
+            "crates/ui-dioxus/src/screen_privacy",
+            "crates/ui-dioxus/src/secret_mode"
           ]
         },
         {
@@ -269,7 +270,7 @@
           "paths": [
             "crates/ui-dioxus/src/lib.rs"
           ],
-          "extraLineCeiling": 191,
+          "extraLineCeiling": 85,
           "issue": "#757",
           "reason": "Preserves the verified post-decomposition ratchet while the remaining excess is removed.",
           "expiresOn": "2027-01-31"

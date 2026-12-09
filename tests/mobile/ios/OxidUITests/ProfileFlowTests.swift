@@ -109,22 +109,26 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(preferences.waitForExistence(timeout: 10))
         preferences.tap()
 
-        // WebKit may expose aria-pressed buttons as switches on iOS while
-        // preserving the accessible label and activation behavior.
+        let privacy = application.descendants(matching: .any)["Privacy mode"]
+        let hide = application.descendants(matching: .any)["Hide private values now"]
+        XCTAssertTrue(privacy.waitForExistence(timeout: 10))
         let reveal = application.descendants(matching: .any)[
             "Reveal private values for 10 minutes"
         ]
+        XCTAssertFalse(reveal.exists)
+        XCTAssertFalse(hide.exists)
+        privacy.tap()
         XCTAssertTrue(reveal.waitForExistence(timeout: 10))
         reveal.tap()
-        XCTAssertTrue(
-            application.descendants(matching: .any)["Hide private values now"]
-                .waitForExistence(timeout: 5)
-        )
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
 
         XCUIDevice.shared.press(.home)
         application.activate()
         XCTAssertTrue(reveal.waitForExistence(timeout: 10))
-        XCTAssertFalse(application.descendants(matching: .any)["Hide private values now"].exists)
+        XCTAssertFalse(hide.exists)
+        privacy.tap()
+        XCTAssertFalse(reveal.exists)
+        XCTAssertFalse(hide.exists)
     }
 
     @MainActor

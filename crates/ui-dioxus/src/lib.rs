@@ -30,6 +30,7 @@ mod profile_quick_switcher;
 mod proof_benchmark;
 mod receive;
 mod screen_privacy;
+mod secret_mode;
 mod selected_realm_sync;
 mod send_recipient;
 mod wallet_onboarding;
@@ -206,6 +207,7 @@ use profile_quick_switcher::{ProfilePage, ProfileSwitcherMenu, profile_switch_is
 #[cfg(any(target_os = "ios", target_os = "android"))]
 use screen_privacy::protect_suspended_snapshot;
 use screen_privacy::route_forces_screen_privacy;
+use secret_mode::{SecretModeController, SecretModeState, SessionPrivacyCard};
 #[cfg(test)]
 use selected_realm_sync::{
     dust_progress_percent, dust_sync_note, non_native_shielded_balances, selected_realm_chain_tip,
@@ -2541,76 +2543,6 @@ enum TransferRecovery {
     ReconcileUnknown,
 }
 
-const SECRET_MODE_REVEAL_MINUTES: u64 = 10;
-const SECRET_MODE_REVEAL_DURATION_LABEL: &str = "10 minutes";
-const SECRET_MODE_REVEAL_TIMEOUT: Duration = Duration::from_secs(SECRET_MODE_REVEAL_MINUTES * 60);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SecretModeState {
-    masked: bool,
-    reveal_generation: u64,
-}
-
-impl Default for SecretModeState {
-    fn default() -> Self {
-        Self {
-            masked: true,
-            reveal_generation: 0,
-        }
-    }
-}
-
-impl SecretModeState {
-    fn toggle(&mut self) -> Option<u64> {
-        self.reveal_generation = self.reveal_generation.wrapping_add(1);
-        self.masked = !self.masked;
-        (!self.masked).then_some(self.reveal_generation)
-    }
-
-    fn rearm(&mut self) {
-        self.reveal_generation = self.reveal_generation.wrapping_add(1);
-        self.masked = true;
-    }
-
-    fn timeout(&mut self, generation: u64) {
-        if self.reveal_generation == generation {
-            self.rearm();
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct SecretModeController {
-    state: Signal<SecretModeState>,
-}
-
-impl SecretModeController {
-    fn is_masked(self) -> bool {
-        (self.state)().masked
-    }
-
-    fn rearm(mut self) {
-        let mut state = (self.state)();
-        state.rearm();
-        self.state.set(state);
-    }
-
-    fn toggle(mut self) {
-        let mut state = (self.state)();
-        let timeout_generation = state.toggle();
-        self.state.set(state);
-        if let Some(generation) = timeout_generation {
-            let mut signal = self.state;
-            spawn(async move {
-                tokio::time::sleep(SECRET_MODE_REVEAL_TIMEOUT).await;
-                let mut state = signal();
-                state.timeout(generation);
-                signal.set(state);
-            });
-        }
-    }
-}
-
 #[cfg(feature = "ui-profile-demo")]
 const DEMO_PROFILE_MARKER: &str = "OXID_UI_PROFILE_DEMO";
 #[cfg(feature = "ui-profile-demo")]
@@ -3520,10 +3452,7 @@ fn WalletApp() -> Element {
     let demo_drawer_open = use_signal(|| false);
     #[cfg(feature = "ui-profile-demo")]
     let demo_bootstrap_state = use_signal(DemoBootstrapState::default);
-    let secret_mode_state = use_signal(SecretModeState::default);
-    let secret_mode = SecretModeController {
-        state: secret_mode_state,
-    };
+    let secret_mode = SecretModeController::new(use_signal(SecretModeState::default));
     let mut pending_identity_request = use_signal(|| None::<PendingIdentityRequest>);
     let pending_payment_request = use_signal(|| None::<PendingPaymentRequest>);
     let manual_credential_review_lock = use_signal(|| false);
@@ -3564,7 +3493,7 @@ fn WalletApp() -> Element {
     let realm_lifecycle_for_app_events = services.reconcile_wallet_realm_lifecycle();
     use_effect(move || {
         let screen_privacy_enabled =
-            secret_mode_state().masked || route_forces_screen_privacy(navigation.read().current());
+            secret_mode.is_masked() || route_forces_screen_privacy(navigation.read().current());
         // Snapshot protection is best-effort on unsupported desktop/web
         // targets. The render-only mask remains effective independently.
         let _ = screen_privacy.set_protected(screen_privacy_enabled);
@@ -3588,7 +3517,6 @@ fn WalletApp() -> Element {
                         screen_privacy_for_lifecycle.as_ref(),
                         diagnostic_events_for_lifecycle.as_ref(),
                     );
-                    secret_mode.rearm();
                     wallet_realm_lifecycle::background(&realm_lifecycle_for_app_events);
                 }
                 dioxus::mobile::tao::event::Event::Resumed => {
@@ -3792,8 +3720,8 @@ fn WalletApp() -> Element {
         style { {BASE_STYLES} }
         {demo_shell_drawer}
         div {
-            class: if secret_mode_state().masked { "app-shell privacy-masked" } else { "app-shell" },
-            "data-secret-mode": if secret_mode_state().masked { "masked" } else { "revealed" },
+            class: if secret_mode.is_masked() { "app-shell privacy-masked" } else { "app-shell" },
+            "data-secret-mode": if secret_mode.is_masked() { "masked" } else { "revealed" },
             aria_hidden: if demo_shell_hidden { "true" } else { "false" },
             inert: html_boolean_attribute(demo_shell_inert),
             DeveloperProfileBanner { state: developer_notice_state }
@@ -4156,7 +4084,7 @@ fn WalletApp() -> Element {
         if receive_sheet_open {
             ReceiveSheet {
                 active_profile: active_profile.clone(),
-                masked: secret_mode_state().masked,
+                masked: secret_mode.is_masked(),
                 on_close: move |_| {
                     navigation.write().pop();
                     header_menu.set(HeaderMenu::Closed);
@@ -9844,22 +9772,7 @@ fn SettingsPage(
         }
         if section == SettingsSection::Preferences {
             {deployment_profile_card}
-            article { class: "settings-card surface-card",
-                div {
-                    p { class: "card-eyebrow", "Privacy" }
-                    h2 { "Private values" }
-                    p { "Sensitive values for {active_profile.display_name} are hidden by default. A reveal lasts {SECRET_MODE_REVEAL_DURATION_LABEL} and ends immediately when you switch profiles or leave and resume the app." }
-                }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    aria_label: if secret_mode.is_masked() { format!("Reveal private values for {SECRET_MODE_REVEAL_DURATION_LABEL}") } else { "Hide private values now".to_owned() },
-                    "data-action": if secret_mode.is_masked() { "reveal-private-values" } else { "hide-private-values" },
-                    aria_pressed: if secret_mode.is_masked() { "false" } else { "true" },
-                    onclick: move |_| secret_mode.toggle(),
-                    if secret_mode.is_masked() { "Reveal for {SECRET_MODE_REVEAL_DURATION_LABEL}" } else { "Hide now" }
-                }
-            }
+            SessionPrivacyCard { secret_mode }
         }
         if section == SettingsSection::About {
             {developer_tools_card}
@@ -12207,25 +12120,6 @@ mod tests {
         assert_eq!(truncate_middle("short", 4, 3), "short");
     }
 
-    #[test]
-    fn secret_mode_defaults_masked_and_ignores_stale_timeouts() {
-        assert_eq!(SECRET_MODE_REVEAL_MINUTES, 10);
-        assert_eq!(SECRET_MODE_REVEAL_DURATION_LABEL, "10 minutes");
-        assert_eq!(SECRET_MODE_REVEAL_TIMEOUT, Duration::from_secs(10 * 60));
-        let mut state = SecretModeState::default();
-        assert!(state.masked);
-
-        let first_generation = state.toggle().expect("first reveal");
-        assert!(!state.masked);
-        state.rearm();
-        let second_generation = state.toggle().expect("second reveal");
-        assert_ne!(first_generation, second_generation);
-
-        state.timeout(first_generation);
-        assert!(!state.masked, "stale timeout must not hide a newer reveal");
-        state.timeout(second_generation);
-        assert!(state.masked);
-    }
     #[test]
     fn did_creation_requires_explicit_rearming_and_confirmation() {
         let mut creation = DidCreationState::Ready;

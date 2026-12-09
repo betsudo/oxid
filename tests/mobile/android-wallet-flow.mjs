@@ -411,8 +411,19 @@ try {
     await createFreshProfile();
     await openWallet();
     await waitFor(
+      `(() => {
+        const value = document.querySelector('.wallet-balance');
+        return document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'revealed'
+          && value && value.getAttribute('aria-hidden') === 'false'
+          && getComputedStyle(value).color !== 'rgba(0, 0, 0, 0)';
+      })()`,
+      "balance visible by default",
+    );
+    await clickButtonByLabel("Open global application menu");
+    await clickGlobalAction("Session privacy");
+    await waitFor(
       `document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'masked'`,
-      "default masked secret mode",
+      "explicitly enabled privacy mode",
     );
     await waitFor(
       `(() => {

@@ -41,8 +41,8 @@ androidWebViewHierarchy: devtools
 - tapOn: "Close profile chooser"
 - tapOn: "Open global application menu"
 - assertVisible: "Settings"
-- assertVisible: "Session privacy.*"
-- tapOn: "Session privacy.*"
+- assertVisible: "Session privacy.*Private values revealed"
+- tapOn: "Close global application menu"
 - assertVisible: "Open Wallet for .*"
 - takeScreenshot: lunar-aegis-android-03-home-public-revealed
 - tapOn: "Open global application menu"
