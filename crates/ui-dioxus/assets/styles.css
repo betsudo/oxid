@@ -1070,8 +1070,33 @@ textarea:focus-visible {
 
 .wallet-balances {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-2);
+}
+
+.wallet-balance-row {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+  padding-block: var(--space-2);
+}
+
+.wallet-balance-row + .wallet-balance-row {
+  border-top: 1px solid var(--line);
+}
+
+.wallet-balance-row > .wallet-balance {
+  min-width: 0;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.privacy-masked .wallet-balance-row .privacy-value:not(:active) {
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.privacy-masked .wallet-balance-row .privacy-value:not(:active)::after {
+  inset-inline: auto 0;
 }
 
 .wallet-balances .wallet-balance {
@@ -1084,13 +1109,6 @@ textarea:focus-visible {
   gap: var(--space-3);
 }
 
-.wallet-balance-cell {
-  display: grid;
-  min-width: 0;
-  align-content: start;
-  gap: var(--space-1);
-}
-
 .wallet-balance-label,
 .wallet-balance-note {
   font-size: var(--font-caption);
@@ -1098,7 +1116,24 @@ textarea:focus-visible {
 }
 
 .wallet-balance-label {
+  font-size: var(--font-label);
   font-weight: 800;
+  overflow-wrap: anywhere;
+}
+
+.wallet-balance-note {
+  grid-column: 2;
+  min-width: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.wallet-balance-row--dust .wallet-balance-label {
+  font-size: var(--font-caption);
+}
+
+.wallet-balance-row--dust .wallet-balance {
+  font-size: var(--font-body);
 }
 
 .wallet-actions {

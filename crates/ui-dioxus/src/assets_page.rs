@@ -374,7 +374,7 @@ pub(super) fn AssetsPage(
                     section { class: "wallet-hero surface-card", aria_label: "Wallet balances", "data-ui-primitive": "Card",
                         "data-live-account-synced": account.source == WalletAccountSource::Live && account.sync.state == WalletSyncState::Synced,
                         div { class: "wallet-balances",
-                            div { class: "wallet-balance-cell",
+                            div { class: "wallet-balance-row",
                                 span { class: "wallet-balance-label", "NIGHT" }
                                 strong {
                                     class: "wallet-balance privacy-value",
@@ -385,7 +385,7 @@ pub(super) fn AssetsPage(
                                     span { class: "wallet-balance-note", "Saved balance" }
                                 }
                             }
-                            div { class: "wallet-balance-cell",
+                            div { class: "wallet-balance-row",
                                 span { class: "wallet-balance-label", "Shielded NIGHT" }
                                 strong {
                                     class: "wallet-balance privacy-value",
@@ -397,7 +397,7 @@ pub(super) fn AssetsPage(
                                     span { class: "wallet-balance-note", "Saved balance" }
                                 }
                             }
-                            div { class: "wallet-balance-cell",
+                            div { class: "wallet-balance-row wallet-balance-row--dust",
                                 span { class: "wallet-balance-label", "DUST" }
                                 strong {
                                     class: "wallet-balance privacy-value",
