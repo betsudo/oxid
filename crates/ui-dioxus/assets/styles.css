@@ -779,7 +779,22 @@ textarea:focus-visible {
   gap: var(--space-3);
 }
 
-.privacy-mode-switch {
+.did-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.form-switch:has(input:disabled) {
+  opacity: 0.6;
+}
+
+.form-switch__input:disabled {
+  cursor: default;
+}
+
+.form-switch {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -790,7 +805,7 @@ textarea:focus-visible {
   cursor: pointer;
 }
 
-.privacy-mode-switch__input {
+.form-switch__input {
   position: absolute;
   z-index: 1;
   inset: 0;
@@ -801,7 +816,7 @@ textarea:focus-visible {
   cursor: pointer;
 }
 
-.privacy-mode-switch > span {
+.form-switch > span {
   position: relative;
   width: 100%;
   height: 1.65rem;
@@ -810,7 +825,7 @@ textarea:focus-visible {
   background: var(--surface-4);
 }
 
-.privacy-mode-switch > span::after {
+.form-switch > span::after {
   position: absolute;
   inset-block-start: 50%;
   inset-inline-start: var(--space-1);
@@ -822,16 +837,16 @@ textarea:focus-visible {
   content: "";
 }
 
-.privacy-mode-switch > input:checked + span {
+.form-switch > input:checked + span {
   background: var(--accent);
 }
 
-.privacy-mode-switch > input:checked + span::after {
+.form-switch > input:checked + span::after {
   inset-inline-start: calc(100% - 1.15rem - var(--space-1));
   background: var(--on-accent);
 }
 
-.privacy-mode-switch > input:focus-visible + span {
+.form-switch > input:focus-visible + span {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

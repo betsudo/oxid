@@ -96,7 +96,9 @@ remain available below the preview.
 Documents has one primary **Add document** action. **Present** and **Manage
 identities** apply to the page, while a saved document row opens details with
 issuer, issue time, and verification status. Detailed checks expand on demand. The identity inventory puts Create/Resume and Resolve ahead
-of the records. Create asks for a name and optional description. Both are local
+of the records. Create asks for a name and optional description. Publication
+uses the selected Midnight network by default. Switch on **Off-chain** to
+create a self-contained Midnight DID without publishing a transaction. Both fields are local
 to the wallet profile, travel in its encrypted backup, and can be edited without
 updating the public DID. DID details also show the public identifier, copy action,
 and available maintenance actions, with version and update time under Document

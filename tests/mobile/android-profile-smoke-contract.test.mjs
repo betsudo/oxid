@@ -214,7 +214,7 @@ test("Android Home automation follows the realm-scoped product composition", asy
   assert.doesNotMatch(flow, /1 shielded notes/);
   assert.match(
     flow,
-    /clickButton\("Create a DID"\).*clickButton\("Create off-chain demo identity"\)/s,
+    /clickButton\("Create a DID"\).*#did-off-chain.*clickButton\("Create DID"\)/s,
   );
   assert.match(flow, /clickFirstDidCard\(\)/);
   assert.doesNotMatch(flow, /Use standalone login request/);

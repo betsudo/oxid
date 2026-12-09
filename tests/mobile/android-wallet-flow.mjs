@@ -465,7 +465,8 @@ try {
     await openIdentities();
     await clickButton("Create a DID");
     await setInputById("identity-local-name", "Demo identity");
-    await clickButton("Create off-chain demo identity");
+    await evaluate('document.querySelector("#did-off-chain").click()');
+    await clickButton("Create DID");
     await waitFor(
       "document.body.textContent.includes('DID details') && Boolean(document.querySelector('.did-detail-hero'))",
       "managed DID for complete backup",
@@ -756,8 +757,8 @@ try {
     await waitForButton("Create a DID");
     await clickButton("Create a DID");
     await setInputById("identity-local-name", "Demo identity");
-    await waitForButton("Create off-chain demo identity");
-    await clickButton("Create off-chain demo identity");
+    await evaluate('document.querySelector("#did-off-chain").click()');
+    await clickButton("Create DID");
     await waitFor(
       "document.body.textContent.includes('DID details') && Boolean(document.querySelector('.did-detail-hero'))",
       "created managed standalone DID",

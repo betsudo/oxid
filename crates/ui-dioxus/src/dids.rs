@@ -349,7 +349,6 @@ fn IdentityDetails(
         if editing() {
             div { class: "did-local-details-form",
                 IdentityDetailsFields { name, description, disabled: busy() }
-                p { class: "form-hint", "Only visible in your wallet." }
                 if let Err(message) = draft.as_ref() {
                     if !name.read().is_empty() {
                         p { class: "field-error", "{message}" }
@@ -419,6 +418,7 @@ pub(super) fn DidsPage(
     let services = consume_context::<WalletUiServices>();
     let mut state = use_signal(|| DidPageState::Loading);
     let mut did_input = use_signal(String::new);
+    let mut off_chain = use_signal(|| false);
     let mut identity_name = use_signal(String::new);
     let mut identity_description = use_signal(String::new);
     let mut journey = use_signal(|| DidJourney::Inventory);
@@ -507,6 +507,7 @@ pub(super) fn DidsPage(
         });
     });
     let retained_deployment = pending_deployment.read().clone();
+    let create_off_chain = off_chain() && retained_deployment.is_none();
     let create_details = DidLocalDetails::new(&identity_name.read(), &identity_description.read());
 
     let is_authentication_request = pending_identity_request
@@ -597,17 +598,30 @@ pub(super) fn DidsPage(
                     article { class: "surface-card did-resolver-card did-task-card",
                         "data-testid": "identity-did-create",
                     IdentityDetailsFields { name: identity_name, description: identity_description, disabled: creation == DidCreationState::Creating }
-                    p { class: "form-hint", "Only visible in your wallet." }
                     if let Err(message) = create_details.as_ref() {
                         if !identity_name.read().is_empty() {
                             p { class: "field-error", "{message}" }
                         }
                     }
-                    if let Some(network) = deployment_network.as_deref().filter(|_| ledger_deployment_available) {
-                        p { strong { "{ui::midnight_network(network)}" } }
-                        p { class: "form-hint", "Oxid verifies your DID on Midnight before you can use it for credentials." }
-                    } else {
-                        p { class: "form-hint", "Select a Midnight network to publish your DID." }
+                    label { class: "did-mode-row",
+                        span { "Off-chain" }
+                        span { class: "form-switch",
+                            input {
+                                id: "did-off-chain", class: "form-switch__input",
+                                r#type: "checkbox", role: "switch", aria_label: "Off-chain",
+                                checked: create_off_chain,
+                                disabled: creating_did || resolving || retained_deployment.is_some(),
+                                onchange: move |event| off_chain.set(event.checked()),
+                            }
+                            span { aria_hidden: "true" }
+                        }
+                    }
+                    if !create_off_chain {
+                        if let Some(network) = deployment_network.as_deref().filter(|_| ledger_deployment_available) {
+                            p { class: "form-hint", "Network · {ui::midnight_network(network)}" }
+                        } else {
+                            p { class: "form-hint", "Select a Midnight network to publish your DID." }
+                        }
                     }
                     div { role: "status", aria_live: "polite", aria_atomic: "true",
                         if let Some(message) = did_creation_notice.read().as_deref() {
@@ -620,11 +634,10 @@ pub(super) fn DidsPage(
                             p { class: "form-hint", "{did_deployment_progress_text(operation)}" }
                         }
                     }
-                    if creation == DidCreationState::Ready {
+                    if creation == DidCreationState::Ready && !create_off_chain {
                         button {
                             class: "primary-action", r#type: "button",
                             disabled: resolving || !ledger_deployment_available || create_details.is_err(),
-                            aria_label: if retained_deployment.is_some() { "Continue DID publication" } else { "Create Midnight DID" },
                             onclick: move |_| {
                                 let Ok(details) = DidLocalDetails::new(&identity_name.peek(), &identity_description.peek()) else { return; };
                                 {
@@ -759,10 +772,11 @@ pub(super) fn DidsPage(
                                     did_creation_notice.set(Some("Midnight DID deployment did not finish within ten minutes. Progress was retained for a safe retry.".to_owned()));
                                 });
                             },
-                            if retained_deployment.is_some() { "Continue DID publication" } else { "Create Midnight DID" }
+                            if retained_deployment.is_some() { "Continue DID publication" } else { "Create DID" }
                         }
+                    } else if creation == DidCreationState::Ready && create_off_chain {
                         button {
-                            class: "secondary-action", r#type: "button", disabled: resolving || create_details.is_err(),
+                            class: "primary-action", r#type: "button", disabled: resolving || create_details.is_err(),
                             onclick: move |_| {
                                 let Ok(details) = DidLocalDetails::new(&identity_name.peek(), &identity_description.peek()) else { return; };
                                 {
@@ -824,7 +838,7 @@ pub(super) fn DidsPage(
                                     }
                                 });
                             },
-                            "Create off-chain demo identity"
+                            "Create DID"
                         }
                     } else if creation == DidCreationState::AwaitingConfirmation {
                         div { class: "action-row",
@@ -1165,7 +1179,10 @@ pub(super) fn DidsPage(
                         button {
                             class: "primary-action",
                             r#type: "button",
-                            onclick: move |_| journey.set(DidJourney::Create),
+                            onclick: move |_| {
+                                off_chain.set(false);
+                                journey.set(DidJourney::Create);
+                            },
                             if retained_deployment.is_some() { "Resume DID publication" } else { "Create a DID" }
                         }
                         button {
@@ -1664,7 +1681,7 @@ mod tests {
             .split_once("div { role: \"status\", aria_live: \"polite\", aria_atomic: \"true\",")
             .expect("persistent DID creation status region");
         let (status, actions) = status_and_actions
-            .split_once("if creation == DidCreationState::Ready {")
+            .split_once("if creation == DidCreationState::Ready && !create_off_chain {")
             .expect("status precedes the state-specific actions");
         assert!(!before_status.contains("AwaitingConfirmation"));
         assert_eq!(create.matches("role: \"status\"").count(), 1);
@@ -1687,7 +1704,11 @@ mod tests {
         assert!(source.contains("did-detail-hero"));
         assert!(source.contains("DID document details"));
         assert!(source.contains("Refresh from Midnight"));
-        assert!(source.contains("Create off-chain demo identity"));
+        assert!(create.contains("aria_label: \"Off-chain\""));
+        assert!(create.contains("checked: create_off_chain"));
+        assert!(
+            create.contains("disabled: creating_did || resolving || retained_deployment.is_some()")
+        );
         assert!(source.contains("Resolve DID"));
         assert!(source.contains("Create a DID"));
         assert!(source.contains("Resolve a DID"));

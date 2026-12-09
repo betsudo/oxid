@@ -358,12 +358,34 @@ async fn run_driver() {
         ("Documents", "open-documents"),
         ("Manage identities", "manage-identities"),
         ("Create a DID", "open-create-did"),
-        ("Create off-chain demo identity", "create-did"),
     ] {
         if let Err(failure) = click_when_visible(label, failure).await {
             write_failure(&root, failure);
             return;
         }
+    }
+    if let Err(failure) = run_retryable_stage(
+        r#"
+const name = document.getElementById("identity-local-name");
+if (!name || name.disabled) return "pending";
+name.value = "Desktop test identity";
+name.dispatchEvent(new Event("input", { bubbles: true }));
+return "ok";
+"#,
+        "name-did",
+    )
+    .await
+    {
+        write_failure(&root, failure);
+        return;
+    }
+    if let Err(failure) = click_selector_when_visible("#did-off-chain", "select-off-chain").await {
+        write_failure(&root, failure);
+        return;
+    }
+    if let Err(failure) = click_when_visible("Create DID", "create-did").await {
+        write_failure(&root, failure);
+        return;
     }
     if let Err(failure) = wait_for_rendered_text(&["DID details", "Managed"], "did-readiness").await
     {

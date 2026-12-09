@@ -23,13 +23,14 @@ name: DID inventory and public identifier copy
 - tapOn: "Name"
 - inputText: "Demo identity"
 - hideKeyboard
+- tapOn: "Off-chain"
 - scrollUntilVisible:
     element:
-      text: "Create off-chain demo identity"
+      text: "Create DID"
     direction: DOWN
     speed: 40
     timeout: 20000
-- tapOn: "Create off-chain demo identity"
+- tapOn: "Create DID"
 - assertVisible: "DID details"
 - assertVisible: "Demo identity"
 - scrollUntilVisible:

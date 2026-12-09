@@ -100,9 +100,9 @@ pub(super) fn SessionPrivacyCard(secret_mode: SecretModeController) -> Element {
         article { class: "settings-card surface-card privacy-settings",
             div { class: "privacy-settings__heading",
                 h2 { "Privacy mode" }
-                label { class: "privacy-mode-switch",
+                label { class: "form-switch",
                     input {
-                        class: "privacy-mode-switch__input",
+                        class: "form-switch__input",
                         r#type: "checkbox",
                         role: "switch",
                         aria_label: "Privacy mode",
