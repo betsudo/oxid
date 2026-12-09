@@ -330,9 +330,9 @@ final class PortalFlowTests: XCTestCase {
         if activate.waitForExistence(timeout: 5) {
             scrollTo(activate, in: application)
             activate.tap()
-            XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 45))
+            XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 45))
         }
-        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 45))
+        XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 45))
         application.buttons["Home"].tap()
         let receive = application.buttons["Receive"]
         XCTAssertTrue(receive.waitForExistence(timeout: 10))
@@ -450,7 +450,7 @@ final class PortalFlowTests: XCTestCase {
         application.launch()
         XCTAssertTrue(application.buttons["Wallet"].waitForExistence(timeout: 20))
         application.buttons["Wallet"].tap()
-        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 45))
+        XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 45))
         XCTAssertFalse(application.staticTexts["Restore this wallet to continue"].exists)
         XCTAssertTrue(dustReady.waitForExistence(timeout: 180), "Funded wallet did not recover DUST after restart.")
         XCTAssertTrue(readReceiveLabel() == before, "Public NIGHT receive address changed after restart.")
@@ -607,7 +607,7 @@ final class PortalFlowTests: XCTestCase {
             reactivate.tap()
             restoredStatePhase("custody-reactivation-requested")
         }
-        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 45))
+        XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 45))
         restoredStatePhase("wallet-ready")
         application.buttons["Documents"].tap()
         restoredStatePhase("documents-selected")

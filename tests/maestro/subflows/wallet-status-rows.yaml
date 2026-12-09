@@ -1,11 +1,9 @@
 appId: io.medianox.oxid
-name: reveal separate NIGHT and DUST status rows
+name: open the network details and see the synchronization rows
 ---
+- tapOn: "Network details"
 - scrollUntilVisible:
     element: "NIGHT sync"
     direction: DOWN
     centerElement: true
-- scrollUntilVisible:
-    element: "DUST"
-    direction: DOWN
-    centerElement: true
+- assertVisible: "DUST"

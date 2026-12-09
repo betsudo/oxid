@@ -79,7 +79,8 @@ final class ProfileFlowTests: XCTestCase {
         if activate.waitForExistence(timeout: 3) {
             activate.tap()
         }
-        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 30))
+        XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 30))
+        WalletOnboardingFixture.openWalletNetworkDetails(in: application)
         XCTAssertTrue(application.staticTexts["Up to date"].waitForExistence(timeout: 30))
         XCTAssertTrue(application.staticTexts["DUST"].waitForExistence(timeout: 10))
         XCTAssertTrue(application.staticTexts["NIGHT"].waitForExistence(timeout: 10))
@@ -197,6 +198,7 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(application.buttons["Receive"].waitForExistence(timeout: 5))
 
         application.buttons["Wallet"].tap()
+        application.buttons["Send"].tap()
         XCTAssertTrue(useReceiveAddress.waitForExistence(timeout: 10))
         scrollTo(useReceiveAddress, in: application)
         useReceiveAddress.tap()
@@ -482,7 +484,7 @@ final class ProfileFlowTests: XCTestCase {
         if activateAccount.waitForExistence(timeout: 2) {
             activateAccount.tap()
             XCTAssertTrue(
-                application.buttons["Use my receive address"].waitForExistence(timeout: 15)
+                WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 15)
             )
         }
         application.buttons["Documents"].tap()
@@ -719,8 +721,7 @@ final class ProfileFlowTests: XCTestCase {
         }
 
         XCTAssertTrue(
-            application.buttons["Copy Unshielded receive address"]
-                .waitForExistence(timeout: 15)
+            WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 15)
         )
         application.buttons["Home"].tap()
         application.buttons["Receive"].tap()

@@ -68,7 +68,7 @@ fn wallet_status_separates_live_night_dust_balance_and_registration() {
     }
     assert_eq!(
         wallet_dust_observed_amount(&realm.view.dust).as_deref(),
-        Some("0 DUST")
+        Some("0")
     );
     for (state, expected) in [
         (
@@ -124,7 +124,7 @@ fn wallet_status_separates_live_night_dust_balance_and_registration() {
     realm.view.dust = WalletRealmFamilyView::Ready(dust.clone());
     assert_eq!(
         wallet_dust_observed_amount(&realm.view.dust).as_deref(),
-        Some("0.000000000000001 DUST · last known")
+        Some("0.000000000000001")
     );
     assert_eq!(
         wallet_dust_status(&realm, &settlement).0,

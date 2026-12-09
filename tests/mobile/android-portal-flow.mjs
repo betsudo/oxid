@@ -344,14 +344,14 @@ try {
   if (mode === "prepare-holder") {
     await click("Wallet");
     await waitFor(
-      `Boolean(${button("Activate development wallet")} || ${button("Use my receive address")})`,
+      `Boolean(${button("Activate development wallet")} || ${button("Copy Unshielded receive address")})`,
       "wallet activation state",
       30_000,
     );
     if (await evaluate(`Boolean(${button("Activate development wallet")})`)) {
       await click("Activate development wallet");
       await waitFor(
-        `!document.querySelector('button[aria-label="Activate protected Midnight account"]') && Boolean(${button("Use my receive address")})`,
+        `!document.querySelector('button[aria-label="Activate protected Midnight account"]') && Boolean(${button("Copy Unshielded receive address")})`,
         "activated local account",
         60_000,
       );
@@ -629,7 +629,7 @@ try {
     await waitFor(`Boolean(${button("Activate development wallet")})`, "truthful development-custody reset");
     await click("Activate development wallet");
     await waitFor(
-      `!document.querySelector('button[aria-label="Activate protected Midnight account"]') && Boolean(${button("Use my receive address")})`,
+      `!document.querySelector('button[aria-label="Activate protected Midnight account"]') && Boolean(${button("Copy Unshielded receive address")})`,
       "reactivated local account",
       45_000,
     );

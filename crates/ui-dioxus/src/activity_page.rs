@@ -14,7 +14,10 @@ use oxid_protocol_application::{
     CredentialIssuanceActivityView,
 };
 
-use super::{WalletUiServices, activity_observed_at_line, labels, run_ui_blocking};
+use super::{
+    PrimaryDestination, WalletAccountSource, WalletAccountView, WalletUiServices,
+    activity_observed_at_line, home_transaction_amount, labels, run_ui_blocking,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum VaultActivityPageState {
@@ -380,6 +383,51 @@ const fn credential_presentation_activity_source(
 ) -> &'static str {
     match source {
         CredentialPresentationActivitySource::OpenId4Vp => "OpenID4VP",
+    }
+}
+
+#[component]
+pub(super) fn RecentWalletActivity(
+    account: WalletAccountView,
+    on_select_primary: EventHandler<PrimaryDestination>,
+) -> Element {
+    rsx! {
+        article { class: "home-activity-preview surface-card",
+            div { class: "home-activity-preview__heading",
+                h2 { "Recent activity" }
+                button {
+                    class: "text-action",
+                    r#type: "button",
+                    aria_label: "See all activity",
+                    onclick: move |_| on_select_primary.call(PrimaryDestination::Activity),
+                    "See all"
+                }
+            }
+            if account.transactions.is_empty() {
+                div { class: "home-activity-preview__empty",
+                    p {
+                        match account.source {
+                            WalletAccountSource::Unavailable => "Activity unavailable.",
+                            WalletAccountSource::Cached => "No transfers in the saved snapshot.",
+                            _ => "No transfers yet.",
+                        }
+                    }
+                }
+            } else {
+                div { class: "activity-list",
+                    for (index, transaction) in account.transactions.iter().take(2).enumerate() {
+                        div { class: "activity-row", key: "{index}",
+                            span { class: "activity-row__mark", aria_hidden: "true", "{labels::transaction_mark(&transaction.direction)}" }
+                            div {
+                                strong { "{labels::transaction_direction(&transaction.direction)}" }
+                                small { "{labels::transaction_status(&transaction.status)}" }
+                            }
+                            span { class: "home-activity-preview__amount privacy-value", "{home_transaction_amount(transaction)}" }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

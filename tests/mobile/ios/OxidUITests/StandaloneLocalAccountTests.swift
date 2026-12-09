@@ -27,8 +27,9 @@ final class StandaloneLocalAccountTests: XCTestCase {
         }
 
         XCTAssertTrue(
-            application.buttons["Use my receive address"].waitForExistence(timeout: 90)
+            WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 90)
         )
+        WalletOnboardingFixture.openWalletNetworkDetails(in: application)
         let liveAccount = application.staticTexts.matching(
             NSPredicate(format: "label CONTAINS[c] %@", "Live source")
         ).firstMatch

@@ -189,6 +189,14 @@ async function openWallet() {
   await clickButton("Wallet");
 }
 
+async function waitForWalletAddresses() {
+  await waitFor(
+    `Boolean(document.querySelector('button[aria-label="Copy Unshielded receive address"]'))`,
+    "protected receive address",
+    90_000,
+  );
+}
+
 async function openReceiveSheet() {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await clickButtonByLabel("Receive");
@@ -452,7 +460,7 @@ try {
     await createFreshProfile();
     await openWallet();
     await clickButtonByLabel("Activate protected Midnight account");
-    await waitForButton("Sync now", 90_000);
+    await waitForWalletAddresses();
 
     await openIdentities();
     await clickButton("Create a DID");
@@ -582,9 +590,9 @@ try {
     }
     process.stdout.write(`${JSON.stringify({ mode, ...geometry })}\n`);
   } else if (mode === "live-account-after-touch") {
-    await waitForButton("Use my receive address", 90_000);
+    await waitForWalletAddresses();
     const result = await evaluate(`(() => ({
-      live: document.querySelector('.status-pill')?.textContent.trim() === 'Live',
+      live: document.querySelector('.wallet-context__network')?.dataset.networkTone === 'positive',
       synchronized: Boolean(document.querySelector('.wallet-hero[data-live-account-synced="true"]')),
       scannerNoticeAbsent: !document.body.innerText.includes('QR scanning was cancelled.'),
     }))()`);
@@ -599,7 +607,7 @@ try {
       "honest process-local account reactivation",
     );
     const result = await evaluate(`(() => ({
-      notConnected: document.querySelector('.status-pill')?.textContent.trim() === 'Not connected',
+      notConnected: ['critical', 'neutral'].includes(document.querySelector('.wallet-context__network')?.dataset.networkTone),
       accountAddressWithheld: !document.querySelector('button[aria-label="Copy Unshielded receive address"]'),
       failedClosed: !document.body.innerText.includes('Account state could not be loaded safely.'),
     }))()`);
@@ -611,9 +619,9 @@ try {
     await createFreshProfile();
     await openWallet();
     await clickButtonByLabel("Activate protected Midnight account");
-    await waitForButton("Use my receive address", 90_000);
+    await waitForWalletAddresses();
     const result = await evaluate(`(() => ({
-      live: document.querySelector('.status-pill')?.textContent.trim() === 'Live',
+      live: document.querySelector('.wallet-context__network')?.dataset.networkTone === 'positive',
       synchronized: Boolean(document.querySelector('.wallet-hero[data-live-account-synced="true"]')),
       unshielded: Boolean(document.querySelector('button[aria-label="Copy Unshielded receive address"]')),
       shielded: Boolean(document.querySelector('button[aria-label="Copy Shielded receive address"]')),
@@ -660,16 +668,12 @@ try {
       await clickButtonByLabel("Close Receive");
       await openWallet();
     }
-    await waitForButton("Sync now", 90_000);
+    await waitForWalletAddresses();
     await waitForButton("Scan");
-
-    await clickButton("Sync now");
     await waitFor(
       "document.querySelector('.account-sync-card')?.textContent.includes('12 DUST') && document.querySelector('.account-sync-card')?.textContent.includes('1 protected notes') && document.querySelector('.account-sync-card')?.textContent.includes('5 NIGHT')",
       "exact simulated account, DUST, and shielded synchronization",
     );
-    await waitForButton("Sync now");
-
     await clickButton("Home");
     await waitFor(
       `document.querySelector('.app-header__title strong')?.textContent === 'Home'
@@ -723,6 +727,7 @@ try {
 
     await clickButtonByLabel("Close Receive");
     await openWallet();
+    await clickButton("Send");
     await clickButton("Use my receive address");
     await clickButtonByLabel("Continue to transfer amount");
     await setInput("Amount in NIGHT", "1.5");
@@ -742,9 +747,9 @@ try {
     const walletResult = await evaluate(`(() => ({
       submitted: document.body.innerText.includes("Transfer confirmed"),
       simulated: document.body.innerText.includes("Mode: Simulated — runs locally, nothing on Midnight"),
-      dustSynced: document.body.innerText.includes("12 DUST"),
-      shieldedSynced: document.body.innerText.includes("1 protected notes")
-        && document.body.innerText.includes("5 NIGHT"),
+      dustSynced: document.querySelector('.account-sync-card')?.textContent.includes("12 DUST"),
+      shieldedSynced: document.querySelector('.account-sync-card')?.textContent.includes("1 protected notes")
+        && document.querySelector('.account-sync-card')?.textContent.includes("5 NIGHT"),
     }))()`);
     await openIdentities();
     await waitForButton("Create a DID");

@@ -82,14 +82,16 @@ rule adopted verbatim.
 Home starts with **Receive**, **Send**, and **Present**. The center **Scan**
 action is available through the tab bar. One row shows the selected network
 and account freshness/source and opens Wallet. Documents and the optional
-Passport Vault are visible in a vertical list. Wallet security and up to three
+Passport Vault are visible in a vertical list. Wallet security and up to two
 recent transfers follow. Home does not display a balance, address, block height,
 or identifier; the existing privacy setting applies to transfer amounts.
 
-Wallet shows NIGHT with its source next to the balance and the selected network
-in the picker. Saved and simulated amounts carry a short explanation. The status
-card gives NIGHT and DUST their own rows; progress, recovery, protected review,
-and developer synchronization evidence are available when applicable.
+Wallet shows the selected profile and a labelled network indicator in its
+context row. The indicator opens network selection and synchronization details.
+Live, saved, simulated, and unavailable states are distinct. NIGHT and DUST
+appear side by side above Receive and Send. Saved amounts carry a freshness
+label. The two latest transfers link to Activity. Advanced receive address
+tools remain available below the preview.
 
 Documents has one primary **Add document** action. **Present** and **Manage
 identities** apply to the page, while a saved document row opens details with

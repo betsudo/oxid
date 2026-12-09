@@ -17,6 +17,7 @@ final class LifecycleRecoveryTests: XCTestCase {
 
     @MainActor
     private func assertAutomaticReconciliation(_ application: XCUIApplication) -> Int {
+        WalletOnboardingFixture.openWalletNetworkDetails(in: application)
         XCTAssertTrue(application.staticTexts["Up to date"].waitForExistence(timeout: 30))
         XCTAssertTrue(application.staticTexts.matching(
             NSPredicate(format: "label CONTAINS[c] %@", "Simulated source")
@@ -33,19 +34,9 @@ final class LifecycleRecoveryTests: XCTestCase {
 
     @MainActor
     private func revealAndAssertConsistentProjection(_ application: XCUIApplication) {
-        // WebKit may expose ARIA menu controls as buttons, menu buttons, or
-        // checkboxes on different iOS runtimes. Select by the stable
-        // accessible name instead of coupling the diagnostic to that mapping.
-        let menu = application.descendants(matching: .any)[
-            "Open global application menu"
-        ]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        menu.tap()
-        let privacy = application.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH[c] %@", "Session privacy")
-        ).firstMatch
-        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
-        privacy.tap()
+        if !application.staticTexts["5"].exists {
+            togglePrivacy(in: application)
+        }
         XCTAssertTrue(application.staticTexts["5"].waitForExistence(timeout: 10))
         XCTAssertTrue(application.staticTexts["NIGHT"].exists)
         XCTAssertTrue(application.staticTexts["12"].waitForExistence(timeout: 10))
@@ -65,6 +56,23 @@ final class LifecycleRecoveryTests: XCTestCase {
             synchronizationDetails.tap()
         }
         XCTAssertTrue(protectedNotes.waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    private func togglePrivacy(in application: XCUIApplication) {
+        // WebKit may expose ARIA menu controls as buttons, menu buttons, or
+        // checkboxes on different iOS runtimes. Select by the stable
+        // accessible name instead of coupling the diagnostic to that mapping.
+        let menu = application.descendants(matching: .any)[
+            "Open global application menu"
+        ]
+        XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.tap()
+        let privacy = application.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH[c] %@", "Session privacy")
+        ).firstMatch
+        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
+        privacy.tap()
     }
 
     @MainActor
@@ -115,11 +123,12 @@ final class LifecycleRecoveryTests: XCTestCase {
         if activate.waitForExistence(timeout: 3) {
             activate.tap()
             XCTAssertTrue(
-                application.buttons["Use my receive address"].waitForExistence(timeout: 90)
+                WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 90)
             )
         }
         let initialGeneration = assertAutomaticReconciliation(application)
         XCTAssertGreaterThanOrEqual(initialGeneration, 0)
+        togglePrivacy(in: application)
         revealAndAssertConsistentProjection(application)
 
         XCUIDevice.shared.press(.home)
@@ -128,7 +137,7 @@ final class LifecycleRecoveryTests: XCTestCase {
         XCTAssertTrue(application.descendants(matching: .any)[
             "Open global application menu"
         ].waitForExistence(timeout: 15))
-        XCTAssertFalse(application.staticTexts["5 NIGHT"].exists)
+        XCTAssertFalse(application.staticTexts["5"].exists)
         let foregroundGeneration = assertAutomaticReconciliation(application)
         XCTAssertGreaterThan(foregroundGeneration, initialGeneration)
         revealAndAssertConsistentProjection(application)

@@ -4,9 +4,9 @@ name: wallet synchronization status
 - runFlow: ../subflows/launch-clean.yaml
 - runFlow: ../subflows/demo-profile.yaml
 - tapOn: "Wallet"
-- scrollUntilVisible:
-    element: "Wallet status"
-    direction: DOWN
-    centerElement: true
-- assertVisible: "NIGHT sync"
+- extendedWaitUntil:
+    visible: "Network details"
+    timeout: 20000
+- assertVisible: "NIGHT"
+- assertVisible: "DUST"
 # Do not claim terminal synchronization; lifecycle tests own that state.

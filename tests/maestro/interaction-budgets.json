@@ -43,7 +43,7 @@
       "useCaseId": "automatic-account-reconciliation",
       "scenarioId": "wallet-sync-status",
       "state": "ready",
-      "flowSha256": "c27ebb3baa710abe31d4f7f676cc21bb2a28b574549a4fe8e2e41bf2d0629e05",
+      "flowSha256": "1a974ec9ee547383aa06cf98e2c519d18d0d50a5535eee6be5561acd2685fbe3",
       "observed": {"entryTaps": 0, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
       "countedActions": []
     },

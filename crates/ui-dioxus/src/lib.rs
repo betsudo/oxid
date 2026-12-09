@@ -42,7 +42,7 @@ mod wallet_root_recovery;
 
 use activity_page::{
     CredentialIssuanceActivitySection, CredentialPresentationActivitySection,
-    PassportVaultActivitySection,
+    PassportVaultActivitySection, RecentWalletActivity,
 };
 #[cfg(target_os = "android")]
 pub use android_platform::{AndroidPlatformInitialization, App};
@@ -3683,6 +3683,18 @@ fn WalletApp() -> Element {
         identity_ingress_notice_snapshot.is_some(),
         pending_identity_request_has_raw_uri,
     );
+    let on_select_primary = move |destination| {
+        navigation.write().select_primary(destination);
+        header_menu.set(HeaderMenu::Closed);
+    };
+    let on_receive = move |_| {
+        navigation.write().push(Route::Receive);
+        header_menu.set(HeaderMenu::Closed);
+    };
+    let on_send = move |_| {
+        navigation.write().push(Route::Send);
+        header_menu.set(HeaderMenu::Closed);
+    };
     let navigation_scanner = services.qr_scanner();
     let navigation_router = services.route_identity_request();
     let navigation_scan_services = services.clone();
@@ -3773,10 +3785,12 @@ fn WalletApp() -> Element {
                 }
             }
 
-            div { class: "page-context",
-                span { class: "connection-state",
-                    span { class: "status-dot" }
-                    "{active_profile.display_name}"
+            if !matches!(content_route, Route::Wallet | Route::Send) {
+                div { class: "page-context",
+                    span { class: "connection-state",
+                        span { class: "status-dot" }
+                        "{active_profile.display_name}"
+                    }
                 }
             }
 
@@ -3836,10 +3850,7 @@ fn WalletApp() -> Element {
                         HomePage {
                             key: "{active_profile.id}",
                             active_profile: active_profile.clone(),
-                            on_select_primary: move |destination| {
-                                navigation.write().select_primary(destination);
-                                header_menu.set(HeaderMenu::Closed);
-                            },
+                            on_select_primary,
                             on_open_vault: move |_| {
                                 navigation.write().push(Route::PassportVault);
                                 header_menu.set(HeaderMenu::Closed);
@@ -3848,14 +3859,8 @@ fn WalletApp() -> Element {
                                 navigation.write().push(Route::Settings);
                                 header_menu.set(HeaderMenu::Closed);
                             },
-                            on_receive: move |_| {
-                                navigation.write().push(Route::Receive);
-                                header_menu.set(HeaderMenu::Closed);
-                            },
-                            on_send: move |_| {
-                                navigation.write().push(Route::Send);
-                                header_menu.set(HeaderMenu::Closed);
-                            },
+                            on_receive,
+                            on_send,
                             on_present: move |_| {
                                 navigation.write().push(Route::Present);
                                 header_menu.set(HeaderMenu::Closed);
@@ -3869,6 +3874,9 @@ fn WalletApp() -> Element {
                         secret_mode,
                         send_entry: content_route == Route::Send,
                         pending_payment_request,
+                        on_receive,
+                        on_send,
+                        on_select_primary,
                         on_realm_changed: move |_| {
                             realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
                         },
@@ -4916,7 +4924,7 @@ fn HomePage(
                     on_open_vault,
                 }
                 HomeSecurityStrip { security, backup_receipt, on_open_settings }
-                HomeActivityPreview { account: *account, on_select_primary }
+                RecentWalletActivity { account: *account, on_select_primary }
             }
         }
     };
@@ -5468,45 +5476,6 @@ fn HomeSecurityStrip(
             span { class: "home-security-strip__separator", aria_hidden: "true", "·" }
             span { "{backup_status}" }
             span { class: "home-security-strip__arrow", aria_hidden: "true", "→" }
-        }
-    }
-}
-
-#[component]
-fn HomeActivityPreview(
-    account: WalletAccountView,
-    on_select_primary: EventHandler<PrimaryDestination>,
-) -> Element {
-    rsx! {
-        article { class: "home-activity-preview surface-card",
-            div { class: "home-activity-preview__heading",
-                h2 { "Recent activity" }
-                button {
-                    class: "text-action",
-                    r#type: "button",
-                    aria_label: "See all activity",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Activity),
-                    "See all"
-                }
-            }
-            if account.transactions.is_empty() {
-                div { class: "home-activity-preview__empty",
-                    p { "No transfers yet." }
-                }
-            } else {
-                div { class: "activity-list",
-                    for (index, transaction) in account.transactions.iter().take(3).enumerate() {
-                        div { class: "activity-row", key: "{index}",
-                            span { class: "activity-row__mark", aria_hidden: "true", "{ui::transaction_mark(&transaction.direction)}" }
-                            div {
-                                strong { "{ui::transaction_direction(&transaction.direction)}" }
-                                small { "{ui::transaction_status(&transaction.status)}" }
-                            }
-                            span { class: "home-activity-preview__amount privacy-value", "{home_transaction_amount(transaction)}" }
-                        }
-                    }
-                }
-            }
         }
     }
 }
