@@ -7,11 +7,13 @@ use super::*;
 use oxid_wallet_application::WalletDustRegistrationSettlementState as DustSettlement;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct WalletDustOverview {
+pub(super) struct WalletSyncOverview {
     pub(super) network_id: String,
-    pub(super) amount: Option<String>,
-    pub(super) label: &'static str,
-    pub(super) has_current_balance: bool,
+    pub(super) dust_amount: Option<String>,
+    pub(super) dust_label: &'static str,
+    pub(super) has_current_dust: bool,
+    pub(super) shielded_night_amount: Option<String>,
+    pub(super) has_current_shielded_night: bool,
 }
 
 #[component]
@@ -20,7 +22,7 @@ pub(super) fn AccountSyncCard(
     secret_mode: SecretModeController,
     can_sync: bool,
     account_unavailable: bool,
-    on_dust_updated: EventHandler<Option<WalletDustOverview>>,
+    on_balances_updated: EventHandler<Option<WalletSyncOverview>>,
     on_account_updated: EventHandler<WalletAccountView>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
@@ -45,19 +47,30 @@ pub(super) fn AccountSyncCard(
     });
     let state = use_signal(|| AccountSyncCardState::Loading);
     use_effect(move || {
-        let dust = match &*state.read() {
+        let balances = match &*state.read() {
             AccountSyncCardState::Ready { realm, .. } => {
-                let (label, _) = wallet_dust_status(realm, &dust_settlement.read());
-                Some(WalletDustOverview {
+                let (dust_label, _) = wallet_dust_status(realm, &dust_settlement.read());
+                let (shielded_night_amount, has_current_shielded_night) = match &realm.view.shielded
+                {
+                    WalletRealmFamilyView::Ready(status) => (
+                        observed_shielded_night_units(status)
+                            .map(|amount| ui::format_wallet_balance(amount, ui::NIGHT_DECIMALS)),
+                        status.is_complete(),
+                    ),
+                    _ => (None, false),
+                };
+                Some(WalletSyncOverview {
                     network_id: realm.identity.realm.as_str().to_owned(),
-                    amount: wallet_dust_observed_amount(&realm.view.dust),
-                    label,
-                    has_current_balance: current_dust_balance(&realm.view.dust).is_some(),
+                    dust_amount: wallet_dust_observed_amount(&realm.view.dust),
+                    dust_label,
+                    has_current_dust: current_dust_balance(&realm.view.dust).is_some(),
+                    shielded_night_amount,
+                    has_current_shielded_night,
                 })
             }
             _ => None,
         };
-        on_dust_updated.call(dust);
+        on_balances_updated.call(balances);
     });
     let load_services = services.clone();
     let load_profile = profile_id.clone();
@@ -423,7 +436,7 @@ pub(super) fn wallet_dust_observed_amount(
     status
         .balance_atomic_units
         .as_deref()
-        .map(|value| ui::format_atomic_units(value, ui::DUST_DECIMALS))
+        .map(|value| ui::format_wallet_balance(value, ui::DUST_DECIMALS))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -905,6 +918,17 @@ pub(super) fn selected_realm_dust_note(
             "The DUST source returned inconsistent state.".to_owned()
         }
     }
+}
+
+/// An empty completed snapshot proves zero. An incomplete one proves no
+/// amount unless the adapter has retained a previous native NIGHT balance.
+pub(super) fn observed_shielded_night_units(status: &WalletShieldedSyncView) -> Option<&str> {
+    status
+        .balances
+        .iter()
+        .find(|balance| balance.token_type_hex == NATIVE_SHIELDED_NIGHT_TOKEN_TYPE)
+        .map(|balance| balance.atomic_units.as_str())
+        .or_else(|| status.is_complete().then_some("0"))
 }
 
 pub(super) fn selected_realm_shielded_balance(

@@ -619,6 +619,20 @@ pub(crate) fn format_atomic_units(value: &str, decimals: u8) -> String {
     }
 }
 
+/// Wallet balances show at least two decimals without rounding atomic units.
+pub(crate) fn format_wallet_balance(value: &str, decimals: u8) -> String {
+    let mut formatted = format_atomic_units(value, decimals);
+    if formatted == "—" {
+        return formatted;
+    }
+    match formatted.split_once('.') {
+        None => formatted.push_str(".00"),
+        Some((_, fraction)) if fraction.len() == 1 => formatted.push('0'),
+        Some(_) => {}
+    }
+    formatted
+}
+
 pub(crate) fn format_asset_amount(value: &str, decimals: u8, symbol: &str) -> String {
     format!("{} {symbol}", format_atomic_units(value, decimals))
 }

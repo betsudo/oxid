@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::selected_realm_sync::{AccountSyncCard, WalletDustOverview};
+use super::selected_realm_sync::{AccountSyncCard, WalletSyncOverview};
 use super::*;
 
 pub(super) fn load_account_page(services: &WalletUiServices, profile_id: &str) -> AccountPageState {
@@ -118,7 +118,7 @@ pub(super) fn AssetsPage(
     #[cfg(not(feature = "preprod-observation"))]
     let observation_only = false;
     let mut state = use_signal(|| AccountPageState::Loading);
-    let mut dust_overview = use_signal(|| None::<WalletDustOverview>);
+    let mut sync_overview = use_signal(|| None::<WalletSyncOverview>);
     let mut network_details_open = use_signal(|| false);
     let profile_id = active_profile.id.clone();
     let services_for_load = services.clone();
@@ -175,7 +175,7 @@ pub(super) fn AssetsPage(
             else {
                 return;
             };
-            dust_overview.set(None);
+            sync_overview.set(None);
             let services = services.clone();
             let profile_id = profile_id.clone();
             spawn(async move {
@@ -278,13 +278,13 @@ pub(super) fn AssetsPage(
             busy,
         } => {
             let night = balance_for(&account, "NIGHT")
-                .map(|balance| ui::format_atomic_units(&balance.atomic_units, balance.decimals))
+                .map(|balance| ui::format_wallet_balance(&balance.atomic_units, balance.decimals))
                 .unwrap_or_else(|| "—".to_owned());
             let unavailable = account.source == WalletAccountSource::Unavailable;
             let is_busy = busy.is_some();
             let account_hint = account_hint(&account, busy);
             let source_label = ui::account_source(account.source);
-            let dust = dust_overview().filter(|dust| dust.network_id == account.network_id);
+            let balances = sync_overview().filter(|view| view.network_id == account.network_id);
             let status = if account.source == WalletAccountSource::Unavailable
                 && !has_protected_account(&account)
             {
@@ -340,7 +340,7 @@ pub(super) fn AssetsPage(
             ) && (send_entry
                 || !public_wallet
                 || security.state_name() != "Locked"
-                || !dust.as_ref().is_some_and(|dust| dust.has_current_balance));
+                || !balances.as_ref().is_some_and(|view| view.has_current_dust));
             let activation_label = if public_wallet {
                 if security.state_name() == "Locked" {
                     format!("Unlock {} wallet", account.network_name)
@@ -386,22 +386,34 @@ pub(super) fn AssetsPage(
                                 }
                             }
                             div { class: "wallet-balance-cell",
+                                span { class: "wallet-balance-label", "Shielded NIGHT" }
+                                strong {
+                                    class: "wallet-balance privacy-value",
+                                    "data-testid": "wallet-shielded-night-amount",
+                                    aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
+                                    {balances.as_ref().and_then(|view| view.shielded_night_amount.as_deref()).unwrap_or("—")}
+                                }
+                                if balances.as_ref().is_some_and(|view| view.shielded_night_amount.is_some() && !view.has_current_shielded_night) {
+                                    span { class: "wallet-balance-note", "Saved balance" }
+                                }
+                            }
+                            div { class: "wallet-balance-cell",
                                 span { class: "wallet-balance-label", "DUST" }
                                 strong {
                                     class: "wallet-balance privacy-value",
                                     "data-testid": "wallet-dust-amount",
                                     aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
-                                    {dust.as_ref().and_then(|dust| dust.amount.as_deref()).unwrap_or("—")}
+                                    {balances.as_ref().and_then(|view| view.dust_amount.as_deref()).unwrap_or("—")}
                                 }
-                                if let Some(dust) = dust.as_ref() {
-                                    if dust.amount.is_some() && !dust.has_current_balance {
+                                if let Some(view) = balances.as_ref() {
+                                    if view.dust_amount.is_some() && !view.has_current_dust {
                                         span { class: "wallet-balance-note", "Saved balance" }
                                     }
                                     span {
                                         class: "wallet-balance-note",
                                         role: "status",
-                                        aria_label: "DUST {dust.label}",
-                                        "{dust.label}"
+                                        aria_label: "DUST {view.dust_label}",
+                                        "{view.dust_label}"
                                     }
                                 }
                             }
@@ -584,9 +596,9 @@ pub(super) fn AssetsPage(
                         secret_mode,
                         can_sync: protection_unlocked,
                         account_unavailable: unavailable,
-                        on_dust_updated: move |dust: Option<WalletDustOverview>| {
-                            if *dust_overview.peek() != dust {
-                                dust_overview.set(dust);
+                        on_balances_updated: move |balances: Option<WalletSyncOverview>| {
+                            if *sync_overview.peek() != balances {
+                                sync_overview.set(balances);
                             }
                         },
                         on_account_updated: move |updated_account: WalletAccountView| {
@@ -631,7 +643,6 @@ pub(super) fn AssetsPage(
                                     value: address.value.clone(),
                                 }
                             }
-                            p { "Each QR, clipboard copy, and share sheet contains exactly the public receive address shown." }
                         }
                     }
                 }

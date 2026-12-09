@@ -8,5 +8,6 @@ name: wallet synchronization status
     visible: "Network details"
     timeout: 20000
 - assertVisible: "NIGHT"
+- assertVisible: "Shielded NIGHT"
 - assertVisible: "DUST"
 # Do not claim terminal synchronization; lifecycle tests own that state.

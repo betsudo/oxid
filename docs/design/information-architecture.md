@@ -88,9 +88,10 @@ or identifier; the existing privacy setting applies to transfer amounts.
 
 Wallet shows the selected profile and a labelled network indicator in its
 context row. The indicator opens network selection and synchronization details.
-Live, saved, simulated, and unavailable states are distinct. NIGHT and DUST
-appear side by side above Receive and Send. Saved amounts carry a freshness
-label. The two latest transfers link to Activity. Advanced receive address
+Live, saved, simulated, and unavailable states are distinct. NIGHT, Shielded
+NIGHT, and DUST appear side by side above Receive and Send. Amounts show at
+least two decimal places and retain any additional precision. Saved amounts
+carry a freshness label. The two latest transfers link to Activity. Advanced receive address
 tools remain available below the preview.
 
 Documents has one primary **Add document** action. **Present** and **Manage

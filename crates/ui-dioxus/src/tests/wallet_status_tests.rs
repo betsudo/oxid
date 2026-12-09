@@ -68,7 +68,7 @@ fn wallet_status_separates_live_night_dust_balance_and_registration() {
     }
     assert_eq!(
         wallet_dust_observed_amount(&realm.view.dust).as_deref(),
-        Some("0")
+        Some("0.00")
     );
     for (state, expected) in [
         (
@@ -150,4 +150,33 @@ fn wallet_status_separates_live_night_dust_balance_and_registration() {
     settlement.identity.as_mut().unwrap().profile = realm.identity.profile.clone();
     realm.identity.realm = ChainNetworkId::parse("preprod").unwrap();
     assert_eq!(wallet_dust_status(&realm, &settlement).0, "Ready");
+}
+
+#[test]
+fn overview_shielded_night_distinguishes_unobserved_zero_and_saved_value() {
+    use selected_realm_sync::observed_shielded_night_units;
+
+    let mut status = shielded_status("syncing", Some(1), Some(2));
+    status.balances.clear();
+    assert_eq!(observed_shielded_night_units(&status), None);
+    status.state = "synced".to_owned();
+    assert_eq!(observed_shielded_night_units(&status), Some("0"));
+    status.state = "cached".to_owned();
+    status
+        .balances
+        .push(oxid_wallet_application::WalletShieldedTokenBalanceView {
+            token_type_hex: NATIVE_SHIELDED_NIGHT_TOKEN_TYPE.to_owned(),
+            atomic_units: "12500001".to_owned(),
+        });
+    assert_eq!(observed_shielded_night_units(&status), Some("12500001"));
+    assert!(!status.is_complete());
+}
+
+#[test]
+fn wallet_balance_precision_pads_but_never_rounds() {
+    assert_eq!(ui::format_wallet_balance("0", 6), "0.00");
+    assert_eq!(ui::format_wallet_balance("5500000", 6), "5.50");
+    assert_eq!(ui::format_wallet_balance("12500001", 6), "12.500001");
+    assert_eq!(ui::format_wallet_balance("1", 15), "0.000000000000001");
+    assert_eq!(ui::format_wallet_balance("invalid", 6), "—");
 }

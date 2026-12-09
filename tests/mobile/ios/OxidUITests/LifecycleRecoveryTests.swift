@@ -34,12 +34,13 @@ final class LifecycleRecoveryTests: XCTestCase {
 
     @MainActor
     private func revealAndAssertConsistentProjection(_ application: XCUIApplication) {
-        if !application.staticTexts["5"].exists {
+        if !application.staticTexts["5.00"].exists {
             togglePrivacy(in: application)
         }
-        XCTAssertTrue(application.staticTexts["5"].waitForExistence(timeout: 10))
+        XCTAssertTrue(application.staticTexts["5.00"].waitForExistence(timeout: 10))
         XCTAssertTrue(application.staticTexts["NIGHT"].exists)
-        XCTAssertTrue(application.staticTexts["12"].waitForExistence(timeout: 10))
+        XCTAssertTrue(application.staticTexts["Shielded NIGHT"].exists)
+        XCTAssertTrue(application.staticTexts["12.00"].waitForExistence(timeout: 10))
         XCTAssertTrue(application.staticTexts["DUST"].exists)
         let protectedNotes = application.staticTexts.matching(
             NSPredicate(format: "label CONTAINS[c] %@", "1 protected notes")
@@ -137,7 +138,7 @@ final class LifecycleRecoveryTests: XCTestCase {
         XCTAssertTrue(application.descendants(matching: .any)[
             "Open global application menu"
         ].waitForExistence(timeout: 15))
-        XCTAssertFalse(application.staticTexts["5"].exists)
+        XCTAssertFalse(application.staticTexts["5.00"].exists)
         let foregroundGeneration = assertAutomaticReconciliation(application)
         XCTAssertGreaterThan(foregroundGeneration, initialGeneration)
         revealAndAssertConsistentProjection(application)

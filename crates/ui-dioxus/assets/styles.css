@@ -1068,7 +1068,16 @@ textarea:focus-visible {
   padding: var(--space-4);
 }
 
-.wallet-balances,
+.wallet-balances {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.wallet-balances .wallet-balance {
+  font-size: var(--font-title);
+}
+
 .wallet-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3364,10 +3373,8 @@ textarea:focus-visible {
   letter-spacing: -0.04em;
 }
 
-.receive-sheet__heading p:not(.card-eyebrow),
 .receive-sheet__address p,
 .receive-sheet__status,
-.receive-sheet__guarantee,
 .receive-sheet__state p {
   color: var(--text-muted);
   font-size: var(--font-caption);
@@ -3488,11 +3495,6 @@ textarea:focus-visible {
 .receive-sheet__funding .secondary-action {
   text-align: center;
   text-decoration: none;
-}
-
-.receive-sheet__guarantee {
-  margin: var(--space-3) 0 0;
-  text-align: center;
 }
 
 .receive-sheet__state {

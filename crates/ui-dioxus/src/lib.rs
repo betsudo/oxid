@@ -5068,7 +5068,6 @@ fn ReceiveSheet(
             div { class: "receive-sheet__state", role: "status", aria_busy: "true",
                 span { class: "loading-mark", aria_hidden: "true" }
                 strong { "Loading receive addresses…" }
-                p { "Reading the selected protected Midnight account." }
             }
         },
         ReceiveSheetState::Failed => rsx! {
@@ -5125,9 +5124,7 @@ fn ReceiveSheet(
                         div { class: "receive-sheet__handle", aria_hidden: "true" }
                         div { class: "receive-sheet__heading",
                             div {
-                                p { class: "card-eyebrow", "Midnight account" }
                                 h2 { id: "receive-sheet-title", "Receive assets" }
-                                p { "Choose exactly which receive destination to share." }
                             }
                             button {
                                 class: "receive-sheet__close",
@@ -5236,7 +5233,6 @@ fn ReceiveSheet(
                 }
                 div { class: "receive-sheet__address",
                         div {
-                            p { class: "card-eyebrow", "Selected destination" }
                             strong { "{ui::address_kind(&selected.kind)} on {ui::midnight_network(&account.network_id)}" }
                             p { "{ui::address_purpose(&selected.kind)}" }
                         }
@@ -5269,9 +5265,6 @@ fn ReceiveSheet(
                                 aria_label: "Full validated raw {ui::address_kind(&selected.kind)} receive address {selected.value}",
                                 "{preview}"
                             }
-                        }
-                        if receive_request.is_some() {
-                            p { "The QR carries a versioned public NIGHT request; copy and share export the raw address shown." }
                         }
                     }
                     div { class: "receive-sheet__actions",
@@ -5306,13 +5299,7 @@ fn ReceiveSheet(
                 if let Some(action) = funding_action {
                     {action}
                 }
-                p { class: "receive-sheet__guarantee",
-                    if receive_request.is_some() {
-                        "QR: versioned public NIGHT request. Copy/share: validated raw address."
-                    } else {
-                        "QR, copy, and share contain the protected address shown. Automatic arrival confirmation is shown only for Public NIGHT."
-                    }
-                }
+
             }
         }
     };
@@ -5332,9 +5319,7 @@ fn ReceiveSheet(
             div { class: "receive-sheet__handle", aria_hidden: "true" }
             div { class: "receive-sheet__heading",
                 div {
-                    p { class: "card-eyebrow", "Midnight account" }
                     h2 { id: "receive-sheet-title", "Receive assets" }
-                    p { "Choose exactly which receive destination to share." }
                 }
                 button {
                     class: "receive-sheet__close",
@@ -6029,7 +6014,6 @@ fn ReceiveAddress(kind: String, value: String) -> Element {
             div { class: "address-qr privacy-qr", role: "img", aria_label: "QR code for {ui::address_kind(&kind)} receive address",
                 if let Some(svg) = qr {
                     div { class: "address-qr__frame", dangerous_inner_html: "{svg}" }
-                    p { "Scan to receive at the public address shown above." }
                 } else {
                     p { role: "alert", "This address could not be encoded as a QR code." }
                 }
@@ -6903,22 +6887,15 @@ fn newest_credential(credentials: &[CredentialView]) -> Option<&CredentialView> 
 }
 
 fn home_shielded_value(status: &WalletShieldedSyncView) -> String {
-    if let Some(balance) = status
-        .balances
-        .iter()
-        .find(|balance| balance.token_type_hex == NATIVE_SHIELDED_NIGHT_TOKEN_TYPE)
-    {
-        let amount = ui::format_shielded_amount(&balance.token_type_hex, &balance.atomic_units);
-        return if status.is_complete() {
-            amount
-        } else {
-            format!("{amount} · last known")
-        };
-    }
-    if !status.is_complete() {
+    let Some(units) = selected_realm_sync::observed_shielded_night_units(status) else {
         return "—".to_owned();
+    };
+    let amount = ui::format_night_amount(units);
+    if status.is_complete() {
+        amount
+    } else {
+        format!("{amount} · last known")
     }
-    ui::format_shielded_amount(NATIVE_SHIELDED_NIGHT_TOKEN_TYPE, "0")
 }
 
 fn home_transaction_amount(transaction: &oxid_wallet_application::WalletTransactionView) -> String {
