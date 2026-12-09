@@ -67,9 +67,7 @@ masking and native privacy policy are implemented (`ui-profiles.md`).
   **Developer tools** secondary hub from the profile sheet: Capability manifest,
   Proof benchmark, and Event log each use a focused pushable route with Back;
   the product tab bar is hidden there so no wallet destination is claimed.
-- Vault tab: Passport Vault becomes a **product card on Home** (and a
-  section reachable from it), not a permanent global tab — it is one product
-  in the stack, monobank-style, present when its capability is composed.
+- Passport Vault is a **row on Home** when its capability is composed.
 
 **Navigation mechanics:** ADR-0086 uses the existing signal as a closed,
 bounded root-plus-secondary stack so sub-screens get explicit back behavior
@@ -79,31 +77,25 @@ transient actions (receive QR, confirm, quick actions); full pages for
 multi-step flows (send wizard, onboarding, backup) — the NN/g sheet-vs-page
 rule adopted verbatim.
 
-## Home anatomy (the flagship screen)
+## Home, Wallet, and Documents
 
-Order, top to bottom:
-1. **Hero**: total NIGHT value, large; DUST as a small capsule; the
-   source/freshness pill (Live / Cached / Simulated) as a colored dot +
-   word, tappable for the one-sentence explanation. Secret-mode masks the
-   number, never the pill.
-2. **Action row** (4 buttons): Receive · Send · Present · Scan.
-3. **Card stack** (swipable, full-width, monobank-style): the NIGHT account
-   card, the shielded card, the newest credential card ("Digital Passport"),
-   the Passport Vault card. Each card: product-family color, one primary
-   number/status, long-press for contextual quick actions.
-4. **Security status strip** (one line): trust signals as a glanceable row,
-   linking to Settings. ADR-0087 renders only observable facts: protection
-   state/class and backup capability. “Backed up” and “Biometrics” remain
-   forbidden until dedicated application facts exist.
-5. **Recent activity** (up to 3 current transaction items + "See all"). The
-   broader identity/Vault feed remains pending its application read model.
+Home starts with **Receive**, **Send**, and **Present**. The center **Scan**
+action is available through the tab bar. One row shows the selected network
+and account freshness/source and opens Wallet. Documents and the optional
+Passport Vault are visible in a vertical list. Wallet security and up to three
+recent transfers follow. Home does not display a balance, address, block height,
+or identifier; the existing privacy setting applies to transfer amounts.
 
-Phase 1b routes Receive and Send to the existing Wallet controls, Present to
-Documents, and Scan through the same `QrScannerPort` plus
-`RouteIdentityRequestUseCase` path as the center action. The product cards route
-to Wallet, Documents, or Passport Vault. Home owns no state transition and
-renders no claim, DID, address, opaque credential/transaction identifier,
-cursor, block height, or epoch value.
+Wallet shows NIGHT with its source next to the balance and the selected network
+in the picker. Saved and simulated amounts carry a short explanation. The status
+card gives NIGHT and DUST their own rows; progress, recovery, protected review,
+and developer synchronization evidence are available when applicable.
+
+Documents has one primary **Add document** action. **Present** and **Manage
+identities** apply to the page, while a saved document row opens details with
+issuer, issue time, and verification evidence. The identity inventory puts
+Create/Resume and Resolve ahead of the records. Each record still opens its
+public DID details, copy action, and available maintenance actions.
 
 ## Screen map (delta from today)
 

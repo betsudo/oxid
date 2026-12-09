@@ -191,11 +191,11 @@ test("Android Home automation follows the realm-scoped product composition", asy
   const end = flow.indexOf("\nasync function setInput", start);
   const home = flow.slice(start, end);
 
-  assert.match(home, /\.home-hero.*Current realm/s);
+  assert.match(home, /#home-network-status/);
   assert.match(home, /\.home-quick-actions/);
   assert.match(home, /button\.home-card--assets\[aria-label\^="Open Wallet for "\]/);
   for (const label of [
-    "Open newest document",
+    "Open Documents",
     "Open Passport Vault",
     "Open wallet security settings",
     "See all activity",

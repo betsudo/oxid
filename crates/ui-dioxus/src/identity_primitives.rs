@@ -6,19 +6,12 @@ pub(super) const EMPTY_STATE_PRIMITIVE: &str = "EmptyState";
 pub(super) const REVIEW_SHEET_PRIMITIVE: &str = "Sheet";
 
 #[component]
-pub(super) fn IdentityEmptyState(
-    title: String,
-    description: String,
-    scope: String,
-    class: String,
-) -> Element {
+pub(super) fn IdentityEmptyState(title: String, description: String) -> Element {
     rsx! {
-        article { class: "empty-state surface-card {class}",
+        article { class: "empty-state surface-card identity-empty-state--compact",
             "data-ui-primitive": EMPTY_STATE_PRIMITIVE,
-            span { class: "empty-state__mark", aria_hidden: "true", "◇" }
             h2 { "{title}" }
             p { "{description}" }
-            span { class: "status-pill", "{scope}" }
         }
     }
 }
@@ -54,8 +47,6 @@ mod tests {
             IdentityEmptyState {
                 title: "No identities yet".to_owned(),
                 description: "Create or resolve an identity.".to_owned(),
-                scope: "Profile scoped".to_owned(),
-                class: "did-empty-state".to_owned(),
             }
         }
     }
@@ -123,14 +114,13 @@ mod tests {
     fn shared_empty_state_owns_the_semantic_primitive() {
         assert_eq!(EMPTY_STATE_PRIMITIVE, "EmptyState");
         let rendered = rendered_text(empty_state_harness);
-        assert_eq!(rendered.len(), 3);
+        assert_eq!(rendered.len(), 2);
         assert!(rendered.iter().any(|text| text == "No identities yet"));
         assert!(
             rendered
                 .iter()
                 .any(|text| text == "Create or resolve an identity.")
         );
-        assert!(rendered.iter().any(|text| text == "Profile scoped"));
 
         let attributes = rendered_attributes(empty_state_harness);
         assert!(attributes.iter().any(|(name, value)| {

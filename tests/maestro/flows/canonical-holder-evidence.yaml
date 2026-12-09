@@ -26,11 +26,10 @@ name: canonical iOS public holder evidence
 - tapOn: "Go back"
 - tapOn: "Documents"
 - assertVisible: "Documents"
-- scrollUntilVisible:
-    element:
-      text: "No documents yet"
-    direction: DOWN
-- assertVisible: "No documents yet"
+- assertVisible: "Add document"
+- extendedWaitUntil:
+    visible: "No documents yet"
+    timeout: 20000
 - takeScreenshot: lunar-aegis-ios-06-documents-empty
 - tapOn: "Activity"
 - assertVisible: "Activity"

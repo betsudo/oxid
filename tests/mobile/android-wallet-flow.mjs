@@ -237,10 +237,10 @@ async function createFreshProfile() {
 async function assertHomeComposition() {
   await clickButton("Home");
   const compositionExpression = `(() => ({
-    realm: document.querySelector('.home-hero')?.textContent.includes("Current realm") === true,
+    realm: Boolean(document.querySelector("#home-network-status")),
     actions: Boolean(document.querySelector('.home-quick-actions')),
     wallet: Boolean(document.querySelector('button.home-card--assets[aria-label^="Open Wallet for "]')),
-    document: Boolean(document.querySelector('button[aria-label="Open newest document"]')),
+    document: Boolean(document.querySelector('button[aria-label="Open Documents"]')),
     vault: Boolean(document.querySelector('button[aria-label="Open Passport Vault"]')),
     security: Boolean(document.querySelector('button[aria-label="Open wallet security settings"]')),
     activity: Boolean(document.querySelector('button[aria-label="See all activity"]')),
@@ -253,12 +253,13 @@ async function assertHomeComposition() {
     await new Promise((resolve) => setTimeout(resolve, 100));
   } while (Date.now() < deadline);
   if (!Object.values(composition).every(Boolean)) {
-    throw new Error(`five-part Home composition was incomplete: ${JSON.stringify(composition)}`);
+    throw new Error(`Home composition was incomplete: ${JSON.stringify(composition)}`);
   }
   const truthful = await evaluate(`(() => {
     const labels = Array.from(document.querySelectorAll('.home-quick-action'))
       .map((element) => element.textContent.trim());
-    return ["Receive", "Send", "Present", "Scan"].every((label) => labels.includes(label))
+    return labels.join(",") === "Receive,Send,Present"
+      && Boolean(document.querySelector(".bottom-nav__scan"))
       && !document.body.innerText.includes("Backed up");
   })()`);
   if (!truthful) {
@@ -573,7 +574,7 @@ try {
     await waitForButton("Use my receive address", 90_000);
     const result = await evaluate(`(() => ({
       live: document.querySelector('.status-pill')?.textContent.trim() === 'Live',
-      synchronized: document.querySelector('.trust-line')?.innerText.includes('Synced · Live source'),
+      synchronized: Boolean(document.querySelector('.wallet-hero[data-live-account-synced="true"]')),
       scannerNoticeAbsent: !document.body.innerText.includes('QR scanning was cancelled.'),
     }))()`);
     if (!result.live || !result.synchronized || !result.scannerNoticeAbsent) {
@@ -602,7 +603,7 @@ try {
     await waitForButton("Use my receive address", 90_000);
     const result = await evaluate(`(() => ({
       live: document.querySelector('.status-pill')?.textContent.trim() === 'Live',
-      synchronized: document.querySelector('.trust-line')?.innerText.includes('Synced · Live source'),
+      synchronized: Boolean(document.querySelector('.wallet-hero[data-live-account-synced="true"]')),
       unshielded: Boolean(document.querySelector('button[aria-label="Copy Unshielded receive address"]')),
       shielded: Boolean(document.querySelector('button[aria-label="Copy Shielded receive address"]')),
       failedClosed: !document.body.innerText.includes('Account state could not be loaded safely.'),
@@ -618,7 +619,7 @@ try {
     await waitForButton("Manage identities");
     await clickButton("Home");
     await waitFor(
-      "document.querySelector('.home-hero')?.textContent.includes('Current realm')",
+      "Boolean(document.querySelector('#home-network-status'))",
       "Home route after presentation shortcut",
     );
     await openReceiveSheet();
@@ -661,7 +662,7 @@ try {
     await clickButton("Home");
     await waitFor(
       `document.querySelector('.app-header__title strong')?.textContent === 'Home'
-        && document.querySelector('.home-hero')?.textContent.includes('Current realm')
+        && Boolean(document.querySelector('#home-network-status'))
         && Boolean(${buttonExpression("Receive")})`,
       "populated Home route before Receive",
     );
@@ -1030,7 +1031,7 @@ try {
     await clickButton("Home");
     await waitFor(
       `document.querySelector('.app-header__title strong')?.textContent === 'Home'
-        && document.querySelector('.home-hero')?.textContent.includes('Current realm')
+        && Boolean(document.querySelector('#home-network-status'))
         && Boolean(${buttonExpression("Receive")})`,
       "populated Home route before native share",
     );

@@ -35,15 +35,9 @@ pub(crate) const fn account_source_note(value: WalletAccountSource) -> &'static 
         WalletAccountSource::Live => {
             "Live account state reported by the configured Midnight adapter."
         }
-        WalletAccountSource::Cached => {
-            "Showing local state from the most recent successful synchronization."
-        }
-        WalletAccountSource::Simulated => {
-            "Development-only public fixture state; no chain was contacted."
-        }
-        WalletAccountSource::Unavailable => {
-            "Native custody and a live Midnight account source are not connected yet."
-        }
+        WalletAccountSource::Cached => "Showing the last synced balance.",
+        WalletAccountSource::Simulated => "Demo balance. No live network was contacted.",
+        WalletAccountSource::Unavailable => "A live balance is unavailable.",
     }
 }
 

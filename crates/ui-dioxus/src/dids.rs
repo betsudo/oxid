@@ -412,20 +412,6 @@ pub(super) fn DidsPage(
                 .as_ref()
                 .map_or("idle", |preview| ui::review_state(&preview.state));
             rsx! {
-                if active_journey == DidJourney::Inventory {
-                    section { class: "page-heading did-page-heading",
-                        p { class: "eyebrow", "Midnight identity" }
-                        p {
-                            if records.is_empty() {
-                                "Create a managed identity or save a public DID you want to follow."
-                            } else if records.len() == 1 {
-                                "1 identity in this wallet and network. Tap it to view or manage its DID document."
-                            } else {
-                                "{records.len()} identities in this wallet and network. Tap one to view or manage its DID document."
-                            }
-                        }
-                    }
-                }
                 if active_journey == DidJourney::Create {
                     div { class: "did-journey-header",
                         button {
@@ -991,12 +977,24 @@ pub(super) fn DidsPage(
                 }
                 }
                 if active_journey == DidJourney::Inventory {
+                    div { class: "did-inventory-actions",
+                        button {
+                            class: "primary-action",
+                            r#type: "button",
+                            onclick: move |_| journey.set(DidJourney::Create),
+                            if retained_deployment.is_some() { "Resume DID publication" } else { "Create a DID" }
+                        }
+                        button {
+                            class: "secondary-action",
+                            r#type: "button",
+                            onclick: move |_| journey.set(DidJourney::Resolve),
+                            "Resolve a DID"
+                        }
+                    }
                     if records.is_empty() {
                         IdentityEmptyState {
                             title: "No identities yet".to_owned(),
-                            description: "Create a DID controlled by this wallet, or resolve an existing public DID.".to_owned(),
-                            scope: "Profile and network scoped".to_owned(),
-                            class: "did-empty-state".to_owned(),
+                            description: "Create your own DID or look up a public one.".to_owned(),
                         }
                     } else {
                         section { class: "did-inventory", aria_label: "Saved decentralized identifiers",
@@ -1057,20 +1055,6 @@ pub(super) fn DidsPage(
                                     }
                                 }
                             }
-                        }
-                    }
-                    div { class: "did-inventory-actions",
-                        button {
-                            class: "primary-action",
-                            r#type: "button",
-                            onclick: move |_| journey.set(DidJourney::Create),
-                            if retained_deployment.is_some() { "Resume DID publication" } else { "Create a DID" }
-                        }
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            onclick: move |_| journey.set(DidJourney::Resolve),
-                            "Resolve a DID"
                         }
                     }
                 } else if let DidJourney::Detail(selected_did) = active_journey.clone() {

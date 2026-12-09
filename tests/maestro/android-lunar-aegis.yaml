@@ -35,7 +35,7 @@ androidWebViewHierarchy: devtools
     timeout: 60000
 - tapOn: "Close standalone demo setup"
 - tapOn: "Home"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"
 - tapOn: "Switch wallet profile"
 - assertVisible: "Active wallet profile"
 - tapOn: "Close profile chooser"
@@ -43,7 +43,7 @@ androidWebViewHierarchy: devtools
 - assertVisible: "Settings"
 - assertVisible: "Session privacy.*"
 - tapOn: "Session privacy.*"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"
 - takeScreenshot: lunar-aegis-android-03-home-public-revealed
 - tapOn: "Open global application menu"
 - assertVisible: "Session privacy.*Private values revealed"
@@ -56,15 +56,15 @@ androidWebViewHierarchy: devtools
 # The only post-protection screenshot is the public simulated Home route after
 # the explicit bounded reveal; the flow immediately re-masks before Settings.
 - tapOn: "Home"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"
 - tapOn: "Receive"
 - assertVisible: "Receive assets"
 - tapOn: "Close Receive"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"
 - tapOn: "Send"
 - assertVisible: "SEND NIGHT"
 - tapOn: "Go back"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"
 - tapOn: "Documents"
 - scrollUntilVisible:
     element:

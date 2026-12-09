@@ -8,5 +8,5 @@ name: wallet synchronization status
     element: "Wallet status"
     direction: DOWN
     centerElement: true
-- assertVisible: "Selected realm"
+- assertVisible: "NIGHT sync"
 # Do not claim terminal synchronization; lifecycle tests own that state.

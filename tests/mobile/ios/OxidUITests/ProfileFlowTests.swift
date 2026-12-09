@@ -59,13 +59,12 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         home.tap()
         XCTAssertTrue(
-            application.staticTexts["Continue your work"].waitForExistence(timeout: 15)
+            application.buttons["Open Wallet for Local (undeployed)"].waitForExistence(timeout: 15)
         )
         for action in ["Receive", "Send", "Present"] {
             XCTAssertTrue(application.buttons[action].exists)
         }
-        XCTAssertTrue(application.buttons["Open Wallet for Local (undeployed)"].exists)
-        XCTAssertTrue(application.buttons["Open newest document"].exists)
+        XCTAssertTrue(application.buttons["Open Documents"].exists)
         XCTAssertFalse(application.buttons["Open Passport Vault"].exists)
         XCTAssertTrue(application.buttons["Open wallet security settings"].exists)
         XCTAssertTrue(application.buttons["See all activity"].exists)

@@ -148,12 +148,7 @@ pub(super) fn AccountSyncCard(
             let mut action_state = state;
             rsx! {
                 article { class: "surface-card account-sync-card",
-                    div { class: "wallet-sync-row__heading",
-                        div {
-                            p { class: "card-eyebrow", "Selected realm" }
-                            h2 { "Wallet status" }
-                        }
-                    }
+                    h2 { "Wallet status" }
                     div { class: "account-sync-card__rows", "data-testid": "wallet-status-facets",
                         div { class: "account-sync-card__row", "data-testid": "wallet-night-status",
                             strong { "NIGHT sync" }

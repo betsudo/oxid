@@ -6,4 +6,4 @@ name: profile and realm switching
 - tapOn: "Switch wallet profile"
 - assertVisible: "Active wallet profile"
 - tapOn: "Close profile chooser"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"

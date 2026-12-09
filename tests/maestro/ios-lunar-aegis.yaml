@@ -35,7 +35,7 @@ name: Lunar Aegis iOS simulated holder journey
     timeout: 60000
 - tapOn: "Close standalone demo setup"
 - tapOn: "Home"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"
 - takeScreenshot: lunar-aegis-ios-03-home-empty
 - tapOn: "Receive"
 - assertVisible: "Receive assets"
@@ -45,7 +45,7 @@ name: Lunar Aegis iOS simulated holder journey
 - assertVisible: "SEND NIGHT"
 - takeScreenshot: lunar-aegis-ios-05-send-entry
 - tapOn: "Go back"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"
 # Canonical 375-point route-transition evidence: navigate from scrolled
 # Documents through Activity to Settings and retain visible destination titles.
 - tapOn: "Documents"

@@ -18,4 +18,4 @@ name: home receive send entry
       platform: iOS
     commands:
       - tapOn: "Go back"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"

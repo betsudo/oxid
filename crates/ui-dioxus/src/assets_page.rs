@@ -329,13 +329,8 @@ pub(super) fn AssetsPage(
             };
 
             rsx! {
-                section { class: "wallet-hero", "data-ui-primitive": "Card StatusPill",
-                    div { class: "wallet-hero__heading-row",
-                        p { class: "eyebrow", "Assets" }
-                        span { class: if account.source == WalletAccountSource::Simulated { "status-pill warning" } else { "status-pill" },
-                            "{source_label}"
-                        }
-                    }
+                section { class: "wallet-hero surface-card", aria_label: "NIGHT balance", "data-ui-primitive": "Card StatusPill",
+                    "data-live-account-synced": account.source == WalletAccountSource::Live && account.sync.state == WalletSyncState::Synced,
                     div { class: "wallet-hero__number-row",
                         strong {
                             class: "wallet-balance privacy-value",
@@ -343,24 +338,24 @@ pub(super) fn AssetsPage(
                             "{night}"
                         }
                         span { "NIGHT" }
+                        if secret_mode.is_masked() {
+                            span { class: "visually-hidden", "Balance hidden" }
+                        }
                     }
-                    p { class: "wallet-hero__hint", "{account_hint}" }
-                }
-
-                section { class: "trust-line", role: "status",
-                    span { class: "trust-line__icon", aria_hidden: "true", if unavailable { "○" } else { "◇" } }
-                    div {
-                        strong { "{active_profile.display_name} · {account.network_name}" }
-                        p {
-                            if let Some(height) = account.sync.chain_tip_height {
-                                "{ui::account_sync_state(account.sync.state)} · block {height} · {source_label} source"
-                            } else {
-                                "{ui::account_sync_state(account.sync.state)} · {source_label} source"
-                            }
+                    div { class: "wallet-hero__heading-row",
+                        span {
+                            class: if account.source == WalletAccountSource::Live { "status-pill" } else { "status-pill warning" },
+                            "{source_label}"
                         }
-                        if let Some(lifecycle_label) = lifecycle_label.as_deref() {
-                            small { class: "dev-lifecycle-marker", "{lifecycle_label}" }
+                        if let Some(height) = account.sync.chain_tip_height {
+                            span { class: "wallet-hero__block", "Block {height}" }
                         }
+                    }
+                    if is_busy || account.source != WalletAccountSource::Live {
+                        p { class: "wallet-hero__hint", "{account_hint}" }
+                    }
+                    if let Some(lifecycle_label) = lifecycle_label.as_deref() {
+                        small { class: "dev-lifecycle-marker", "{lifecycle_label}" }
                     }
                 }
 

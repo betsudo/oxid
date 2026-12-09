@@ -1587,7 +1587,6 @@ enum HomeQuickAction {
     Receive,
     Send,
     Present,
-    Scan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1595,7 +1594,6 @@ enum HomeQuickActionTarget {
     ReceiveSheet,
     Send,
     Present,
-    Scan,
 }
 
 impl HomeQuickAction {
@@ -1604,7 +1602,6 @@ impl HomeQuickAction {
             Self::Receive => "Receive",
             Self::Send => "Send",
             Self::Present => "Present",
-            Self::Scan => "Scan",
         }
     }
 
@@ -1613,7 +1610,6 @@ impl HomeQuickAction {
             Self::Receive => LUCIDE_RECEIVE,
             Self::Send => LUCIDE_SEND,
             Self::Present => LUCIDE_BADGE_CHECK,
-            Self::Scan => LUCIDE_SCAN_LINE,
         }
     }
 
@@ -1622,16 +1618,14 @@ impl HomeQuickAction {
             Self::Receive => HomeQuickActionTarget::ReceiveSheet,
             Self::Send => HomeQuickActionTarget::Send,
             Self::Present => HomeQuickActionTarget::Present,
-            Self::Scan => HomeQuickActionTarget::Scan,
         }
     }
 }
 
-const HOME_QUICK_ACTIONS: [HomeQuickAction; 4] = [
+const HOME_QUICK_ACTIONS: [HomeQuickAction; 3] = [
     HomeQuickAction::Receive,
     HomeQuickAction::Send,
     HomeQuickAction::Present,
-    HomeQuickAction::Scan,
 ];
 
 impl PrimaryDestination {
@@ -3761,10 +3755,6 @@ fn WalletApp() -> Element {
         identity_ingress_notice_snapshot.is_some(),
         pending_identity_request_has_raw_uri,
     );
-    let home_scanner = services.qr_scanner();
-    let home_router = services.route_identity_request();
-    let home_scan_services = services.clone();
-    let home_scan_profile_id = active_profile.id.clone();
     let navigation_scanner = services.qr_scanner();
     let navigation_router = services.route_identity_request();
     let navigation_scan_services = services.clone();
@@ -3918,7 +3908,6 @@ fn WalletApp() -> Element {
                         HomePage {
                             key: "{active_profile.id}",
                             active_profile: active_profile.clone(),
-                            scan_busy: identity_scan_busy(),
                             on_select_primary: move |destination| {
                                 navigation.write().select_primary(destination);
                                 header_menu.set(HeaderMenu::Closed);
@@ -3942,24 +3931,6 @@ fn WalletApp() -> Element {
                             on_present: move |_| {
                                 navigation.write().push(Route::Present);
                                 header_menu.set(HeaderMenu::Closed);
-                            },
-                            on_scan: move |_| {
-                                start_identity_scan(
-                                    IdentityScanDependencies {
-                                        services: home_scan_services.clone(),
-                                        profile_id: home_scan_profile_id.clone(),
-                                        scanner: Arc::clone(&home_scanner),
-                                        router: Arc::clone(&home_router),
-                                    },
-                                    IdentityScanSignals {
-                                        busy: identity_scan_busy,
-                                        notice: identity_ingress_notice,
-                                        pending_request: pending_identity_request,
-                                        pending_payment: pending_payment_request,
-                                        navigation,
-                                        header_menu,
-                                    },
-                                );
                             },
                         }
                     },
@@ -4947,14 +4918,12 @@ fn ProfileManager(
 #[component]
 fn HomePage(
     active_profile: WalletProfileView,
-    scan_busy: bool,
     on_select_primary: EventHandler<PrimaryDestination>,
     on_open_vault: EventHandler<MouseEvent>,
     on_open_settings: EventHandler<MouseEvent>,
     on_receive: EventHandler<MouseEvent>,
     on_send: EventHandler<MouseEvent>,
     on_present: EventHandler<MouseEvent>,
-    on_scan: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
     let brand = consume_context::<BrandProfile>();
@@ -4974,48 +4943,14 @@ fn HomePage(
         });
     });
 
-    match state.read().clone() {
+    let overview = match state.read().clone() {
         HomePageState::Loading => rsx! {
-            section { class: "home-hero home-hero--loading", role: "status", aria_busy: "true",
-                p { class: "eyebrow", "Current realm" }
-                h2 { class: "home-hero__realm-title", "Loading network…" }
-                p { class: "home-hero__hint", "Preparing {active_profile.display_name} without carrying values across profiles." }
-            }
-            HomeQuickActions { scan_busy, on_receive, on_send, on_present, on_scan }
-            section { class: "home-card-stack", aria_label: "Loading wallet products", aria_busy: "true",
-                for label in if show_vault {
-                    vec!["Wallet", "Newest document", "Passport Vault"]
-                } else {
-                    vec!["Wallet", "Newest document"]
-                } {
-                    article { class: "home-card home-card--loading", key: "{label}",
-                        p { class: "card-eyebrow", "{label}" }
-                        span { class: "loading-mark", aria_hidden: "true" }
-                    }
-                }
-            }
-            article { class: "home-security-strip surface-card", aria_busy: "true",
-                span { class: "loading-mark", aria_hidden: "true" }
-                span { "Checking wallet security…" }
-            }
-            article { class: "home-activity-preview surface-card", aria_busy: "true",
-                h2 { "Recent activity" }
-                p { "Loading your latest wallet events…" }
-            }
+            p { class: "home-loading", role: "status", aria_busy: "true", "Loading wallet overview…" }
         },
         HomePageState::Failed => rsx! {
-            section { class: "home-hero home-hero--unavailable",
-                div { class: "home-hero__heading-row",
-                    p { class: "eyebrow", "Current realm" }
-                    span { class: "status-pill warning", "Unavailable" }
-                }
-                h2 { class: "home-hero__realm-title", "{active_profile.display_name}" }
-                p { class: "home-hero__hint", "The selected network context could not be loaded safely." }
-            }
-            HomeQuickActions { scan_busy, on_receive, on_send, on_present, on_scan }
             article { class: "empty-state surface-card", role: "alert",
-                h2 { "Home is unavailable" }
-                p { "Your complete wallet and documents are still available from their tabs." }
+                h2 { "Wallet overview unavailable" }
+                p { "Open Wallet or Documents to check their latest state." }
                 button {
                     class: "secondary-action",
                     r#type: "button",
@@ -5043,11 +4978,10 @@ fn HomePage(
                 credentials,
                 vault,
             } = *projection;
+            let (network, status) = home_wallet_summary(&account);
             rsx! {
-                HomeHero { active_profile: active_profile.clone(), account: (*account).clone() }
-                HomeQuickActions { scan_busy, on_receive, on_send, on_present, on_scan }
-                HomeProductStack {
-                    account: (*account).clone(),
+                HomeNetworkSummary { network, status, on_select_primary }
+                HomeResources {
                     credentials,
                     vault,
                     on_select_primary,
@@ -5057,46 +4991,42 @@ fn HomePage(
                 HomeActivityPreview { account: *account, on_select_primary }
             }
         }
+    };
+
+    rsx! {
+        HomeQuickActions { on_receive, on_send, on_present }
+        {overview}
     }
 }
 
 #[component]
-fn HomeHero(active_profile: WalletProfileView, account: WalletAccountView) -> Element {
-    let source = ui::account_source(account.source);
-    let freshness = ui::account_sync_state(account.sync.state);
-    let status_class = if matches!(
-        account.source.as_str(),
-        "simulated" | "cached" | "unavailable"
-    ) {
-        "status-pill warning"
-    } else {
-        "status-pill"
-    };
-
+fn HomeNetworkSummary(
+    network: String,
+    status: String,
+    on_select_primary: EventHandler<PrimaryDestination>,
+) -> Element {
     rsx! {
-        section { class: "home-hero",
-            div { class: "home-hero__heading-row",
-                p { class: "eyebrow", "Current realm" }
-                span {
-                    class: "{status_class}",
-                    aria_label: "Account source {source}; freshness {freshness}",
-                    "{source} · {freshness}"
-                }
+        button {
+            class: "home-card home-card--assets",
+            r#type: "button",
+            aria_label: "Open Wallet for {network}",
+            aria_describedby: "home-network-status",
+            onclick: move |_| on_select_primary.call(PrimaryDestination::Wallet),
+            span { class: "home-card__body",
+                span { class: "home-card__detail", "Network" }
+                strong { class: "home-card__value", "{network}" }
+                span { id: "home-network-status", class: "home-card__detail", "{status}" }
             }
-            h2 { class: "home-hero__realm-title", "{account.network_name}" }
-            p { class: "home-hero__profile", "{active_profile.display_name} · {account.chain}" }
-            p { class: "home-hero__hint", "{ui::account_source_note(account.source)}" }
+            span { class: "home-card__link", aria_hidden: "true", "›" }
         }
     }
 }
 
 #[component]
 fn HomeQuickActions(
-    scan_busy: bool,
     on_receive: EventHandler<MouseEvent>,
     on_send: EventHandler<MouseEvent>,
     on_present: EventHandler<MouseEvent>,
-    on_scan: EventHandler<MouseEvent>,
 ) -> Element {
     rsx! {
         section { class: "home-quick-actions", aria_label: "Wallet quick actions",
@@ -5106,13 +5036,11 @@ fn HomeQuickActions(
                     key: "{action.label()}",
                     r#type: "button",
                     aria_label: "{action.label()}",
-                    disabled: home_quick_action_disabled(action, scan_busy),
                     onclick: move |event| {
                         match action.target() {
                             HomeQuickActionTarget::ReceiveSheet => on_receive.call(event),
                             HomeQuickActionTarget::Send => on_send.call(event),
                             HomeQuickActionTarget::Present => on_present.call(event),
-                            HomeQuickActionTarget::Scan => on_scan.call(event),
                         }
                     },
                     span {
@@ -5125,10 +5053,6 @@ fn HomeQuickActions(
             }
         }
     }
-}
-
-const fn home_quick_action_disabled(action: HomeQuickAction, scan_busy: bool) -> bool {
-    matches!(action, HomeQuickAction::Scan) && scan_busy
 }
 
 #[component]
@@ -5528,86 +5452,53 @@ fn record_receive_availability_diagnostic(services: &WalletUiServices, state: &R
 }
 
 #[component]
-fn HomeProductStack(
-    account: WalletAccountView,
+fn HomeResources(
     credentials: HomeResource<Vec<CredentialView>>,
     vault: HomeResource<Box<PassportVaultView>>,
     on_select_primary: EventHandler<PrimaryDestination>,
     on_open_vault: EventHandler<MouseEvent>,
 ) -> Element {
     let brand = consume_context::<BrandProfile>();
-    let (wallet_title, wallet_detail) = home_wallet_summary(&account);
 
     rsx! {
-        section { class: "home-section", aria_label: "Profile spaces",
-            div { class: "home-section__heading",
-                div {
-                    p { class: "card-eyebrow", "Profile spaces" }
-                    h2 { "Continue your work" }
-                }
-                small { "Swipe" }
-            }
-            div { class: "home-card-stack",
-                button {
-                    class: "home-card home-card--assets",
-                    r#type: "button",
-                    aria_label: "Open Wallet for {wallet_title}",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Wallet),
-                    p { class: "card-eyebrow", "Wallet" }
-                    strong { class: "home-card__value", "{wallet_title}" }
-                    span { class: "home-card__detail", "{wallet_detail}" }
-                    span { class: "home-card__link", "Open Wallet →" }
-                }
-                button {
-                    class: "home-card home-card--identity",
-                    r#type: "button",
-                    aria_label: "Open newest document",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Documents),
-                    p { class: "card-eyebrow", "Newest document" }
-                    match credentials {
-                        HomeResource::Ready(credentials) => {
-                            if let Some(credential) = newest_credential(&credentials) {
-                                rsx! {
-                                    strong { class: "home-card__value", "{credential.display_name}" }
-                                    span { class: "home-card__detail", "{account.network_name} · {ui::credential_format(&credential.format)} · {ui::verification_outcome(&credential.verification_outcome)}" }
-                                }
-                            } else {
-                                rsx! {
-                                    strong { class: "home-card__value", "No documents yet" }
-                                    span { class: "home-card__detail", "Add a verified document from Documents." }
-                                }
-                            }
-                        },
-                        HomeResource::Unavailable => rsx! {
-                            strong { class: "home-card__value", "Documents unavailable" }
-                            span { class: "home-card__detail", "Open Documents to retry the protected inventory." }
-                        },
-                    }
-                    span { class: "home-card__link", "Open Documents →" }
-                }
-                if brand.show_vault_card() {
-                    button {
-                        class: "home-card home-card--vault",
-                        r#type: "button",
-                        aria_label: "Open Passport Vault",
-                        onclick: move |event| on_open_vault.call(event),
-                        p { class: "card-eyebrow", "Passport Vault" }
-                        match vault {
-                            HomeResource::Ready(vault) => {
-                                let lock_count = vault.locks.len();
-                                let lock_label = if lock_count == 1 { "active lock" } else { "active locks" };
-                                rsx! {
-                                    strong { class: "home-card__value", "{lock_count} {lock_label}" }
-                                    span { class: "home-card__detail", "{ui::vault_contract_source(&vault.source)} · value details stay in Vault" }
-                                }
-                            },
-                            HomeResource::Unavailable => rsx! {
-                                strong { class: "home-card__value", "Vault unavailable" }
-                                span { class: "home-card__detail", "Open Passport Vault to retry its public state." }
-                            },
+        section { class: "home-card-stack", aria_label: "Wallet resources",
+            button {
+                class: "home-card home-card--identity",
+                r#type: "button",
+                aria_label: "Open Documents",
+                onclick: move |_| on_select_primary.call(PrimaryDestination::Documents),
+                span { class: "home-card__body",
+                    span { class: "home-card__detail", "Documents" }
+                    strong { class: "home-card__value",
+                        match &credentials {
+                            HomeResource::Ready(credentials) => newest_credential(credentials)
+                                .map_or("No documents yet", |credential| credential.display_name.as_str()),
+                            HomeResource::Unavailable => "Documents unavailable",
                         }
-                        span { class: "home-card__link", "Open Vault →" }
                     }
+                }
+                span { class: "home-card__link", aria_hidden: "true", "›" }
+            }
+            if brand.show_vault_card() {
+                button {
+                    class: "home-card home-card--vault",
+                    r#type: "button",
+                    aria_label: "Open Passport Vault",
+                    onclick: move |event| on_open_vault.call(event),
+                    span { class: "home-card__body",
+                        strong { class: "home-card__value", "Passport Vault" }
+                        span { class: "home-card__detail",
+                            match &vault {
+                                HomeResource::Ready(vault) => {
+                                    let count = vault.locks.len();
+                                    let label = if count == 1 { "active lock" } else { "active locks" };
+                                    format!("{count} {label} · {}", ui::vault_contract_source(&vault.source))
+                                },
+                                HomeResource::Unavailable => "Vault unavailable".to_owned(),
+                            }
+                        }
+                    }
+                    span { class: "home-card__link", aria_hidden: "true", "›" }
                 }
             }
         }
@@ -5661,10 +5552,7 @@ fn HomeActivityPreview(
     rsx! {
         article { class: "home-activity-preview surface-card",
             div { class: "home-activity-preview__heading",
-                div {
-                    p { class: "card-eyebrow", "Wallet history" }
-                    h2 { "Recent activity" }
-                }
+                h2 { "Recent activity" }
                 button {
                     class: "text-action",
                     r#type: "button",
@@ -5675,8 +5563,7 @@ fn HomeActivityPreview(
             }
             if account.transactions.is_empty() {
                 div { class: "home-activity-preview__empty",
-                    strong { "Nothing here yet" }
-                    p { "Your latest Midnight transfers will appear here." }
+                    p { "No transfers yet." }
                 }
             } else {
                 div { class: "activity-list",
@@ -5724,26 +5611,23 @@ fn DocumentsPage(
 
     rsx! {
         if selected_document.read().is_none() {
-            section { class: "page-heading",
-                p { class: "eyebrow", "Your holder wallet" }
-                p { "Review what is stored, who issued it, and whether it is ready to use." }
-            }
             div { class: "documents-actions",
                 button {
                     class: "primary-action", r#type: "button",
                     onclick: move |event| on_add_document.call(event),
                     "Add document"
                 }
-                button {
-                    class: "secondary-action", r#type: "button",
-                    onclick: move |event| on_present.call(event),
-                    "Present"
-                }
-                button {
-                    class: "secondary-action", r#type: "button",
-                    aria_label: "Manage identities",
-                    onclick: move |event| on_manage_identities.call(event),
-                    "Manage identities"
+                div { class: "documents-actions__secondary", role: "group", aria_label: "Document and identity actions",
+                    button {
+                        class: "secondary-action", r#type: "button",
+                        onclick: move |event| on_present.call(event),
+                        "Present"
+                    }
+                    button {
+                        class: "secondary-action", r#type: "button",
+                        onclick: move |event| on_manage_identities.call(event),
+                        "Manage identities"
+                    }
                 }
             }
         }
@@ -5845,9 +5729,7 @@ fn DocumentsPage(
                 } else if credentials.is_empty() {
                     IdentityEmptyState {
                         title: "No documents yet".to_owned(),
-                        description: "Add a credential offer to review it before anything is stored in your wallet.".to_owned(),
-                        scope: "Profile scoped".to_owned(),
-                        class: String::new(),
+                        description: "Scan a QR code or open an offer to add a document.".to_owned(),
                     }
                 } else {
                     section { class: "credential-inventory", aria_label: "Saved documents",
@@ -11088,10 +10970,6 @@ mod tests {
             HomeQuickAction::Present.target(),
             HomeQuickActionTarget::Present
         );
-        assert_eq!(HomeQuickAction::Scan.target(), HomeQuickActionTarget::Scan);
-        assert!(home_quick_action_disabled(HomeQuickAction::Scan, true));
-        assert!(!home_quick_action_disabled(HomeQuickAction::Scan, false));
-        assert!(!home_quick_action_disabled(HomeQuickAction::Receive, true));
     }
 
     #[test]
@@ -12456,6 +12334,8 @@ mod tests {
             );
         }
 
+        assert!(!credential_inventory_source.contains("credential.issuer_did"));
+        assert!(!credential_inventory_source.contains("credential.issued_at_ms"));
         let accessible_choice =
             "aria_label: \"Use {candidate.display_name}, matching document {ordinal}\"";
         assert!(rendered_source.contains(accessible_choice));
