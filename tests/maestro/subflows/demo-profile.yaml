@@ -13,4 +13,4 @@ name: safe demo profile
     timeout: 60000
 - tapOn: "Close standalone demo setup"
 - tapOn: "Home"
-- assertVisible: "Current realm"
+- assertVisible: "Open Wallet for .*"

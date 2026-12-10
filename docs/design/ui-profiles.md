@@ -18,11 +18,11 @@ data, exactly as AGENT.md demands.
   composition feature** — `compile_error!` otherwise — so neither can exist
   in a production build. Release CI additionally asserts the distributed
   artifacts contain neither feature.
-- **P3 — Secret mode.** A runtime quick toggle in every build (the eye in
-  the top bar, ≤ 2 taps from anywhere). Masks by the matrix below and
-  **auto-re-arms**: re-mask on app background, on unlock, and after a
-  configurable timeout. Momentary reveal per-value (press-and-hold), never a
-  global un-mask without the toggle.
+- **P3 — Privacy mode.** Balances are visible on launch. Enable session
+  masking in Settings → Preferences or from the application menu. While
+  enabled, a manual reveal lasts up to 10 minutes and ends on a profile
+  switch, wallet unlock, or app background. Press and hold to briefly reveal
+  one marked value.
 - **P4 — Display-only masking.** Masking applies at render time to already-
   public view strings. DTOs, use-case outputs, logs, and the headless
   protocol are byte-identical with masking on or off. (Masking is a privacy

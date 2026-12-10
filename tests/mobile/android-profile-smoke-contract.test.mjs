@@ -191,11 +191,11 @@ test("Android Home automation follows the realm-scoped product composition", asy
   const end = flow.indexOf("\nasync function setInput", start);
   const home = flow.slice(start, end);
 
-  assert.match(home, /\.home-hero.*Current realm/s);
+  assert.match(home, /#home-network-status/);
   assert.match(home, /\.home-quick-actions/);
   assert.match(home, /button\.home-card--assets\[aria-label\^="Open Wallet for "\]/);
   for (const label of [
-    "Open newest document",
+    "Open Documents",
     "Open Passport Vault",
     "Open wallet security settings",
     "See all activity",
@@ -214,7 +214,7 @@ test("Android Home automation follows the realm-scoped product composition", asy
   assert.doesNotMatch(flow, /1 shielded notes/);
   assert.match(
     flow,
-    /clickButton\("Create a DID"\).*clickButton\("Create off-chain demo identity"\)/s,
+    /clickButton\("Create a DID"\).*#did-off-chain.*clickButton\("Create DID"\)/s,
   );
   assert.match(flow, /clickFirstDidCard\(\)/);
   assert.doesNotMatch(flow, /Use standalone login request/);

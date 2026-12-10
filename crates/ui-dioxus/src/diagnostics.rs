@@ -464,32 +464,11 @@ pub(super) fn DiagnosticsPage(active_profile: WalletProfileView) -> Element {
     let view_state = diagnostic_view_state(&diagnostic_state.read(), diagnostic_events.len());
     rsx! {
         div { "data-screen": "diagnostics-overview", "data-view-state": "{view_state}",
-            section { class: "page-heading",
-                p { class: "eyebrow", "Capability status" }
-                p { "This view reports only capabilities that are actually composed into the current application." }
-            }
-            div { class: "diagnostic-grid",
-            CapabilityStatus { name: "Profile lifecycle", state: "Create · list · select · restore".to_owned(), ready: true }
-            CapabilityStatus { name: "Profile metadata store", state: "Persistent · public metadata only".to_owned(), ready: true }
-            CapabilityStatus { name: "Protected secret store", state: protection_state, ready: protection_ready }
-            CapabilityStatus { name: "Midnight account", state: midnight_state, ready: midnight_ready }
-            CapabilityStatus { name: "Transaction completion", state: completion_state, ready: midnight_ready }
-            CapabilityStatus { name: "Local proof provider", state: "Device-gated".to_owned(), ready: false }
-            CapabilityStatus { name: "DID adapter", state: did_adapter_state.to_owned(), ready: credential_protocol_ready }
-            CapabilityStatus {
-                name: "Credential protocols",
-                state: credential_protocol_state.to_owned(),
-                ready: credential_protocol_ready,
-            }
-        }
-            section { class: "surface-card", "data-ui-primitive": "StateSurface",
-            p { class: "card-eyebrow", "Secret-safe runtime health" }
-            p { "Telemetry is off. Events use fixed codes, retain no payloads, and disappear when this process exits." }
-            section { class: "diagnostic-event-log", aria_label: "Local event log",
+            section { class: "surface-card diagnostic-event-log", aria_label: "Local event log", "data-ui-primitive": "StateSurface",
                 div { class: "diagnostic-event-log__toolbar",
                     div { class: "diagnostic-event-log__heading",
                         h2 { "Local event log" }
-                        p { "Retained events for this process." }
+                        p { "Telemetry off" }
                     }
                     DiagnosticEventControls {
                         loading: diagnostic_toolbar.loading,
@@ -503,7 +482,10 @@ pub(super) fn DiagnosticsPage(active_profile: WalletProfileView) -> Element {
                         on_clear: move |_| clear_confirmation.set(true),
                     }
                 }
-                CapabilityStatus { name: "Bounded event ring", state: diagnostic_summary, ready: diagnostics_ready }
+                p { class: "field-hint", "Event codes only. Cleared when Oxid closes." }
+                if !diagnostics_ready || !diagnostics_empty {
+                    p { class: "field-hint", "{diagnostic_summary}" }
+                }
                 if clear_confirmation() {
                     ClearDiagnosticsConfirmation {
                         on_confirm: move |_| {
@@ -518,18 +500,16 @@ pub(super) fn DiagnosticsPage(active_profile: WalletProfileView) -> Element {
                         on_cancel: move |_| clear_confirmation.set(false),
                     }
                 }
-                div { class: "diagnostic-grid",
-                    CapabilityStatus { name: "Privacy boundary", state: "No persistence · no upload · no payloads".to_owned(), ready: true }
-                    if diagnostics_empty && diagnostics_ready {
-                        article { class: "capability-row",
-                            span { class: "capability-dot ready" }
-                            div { strong { "No diagnostic events recorded" } p { "Runtime health is clean for this process." } }
-                        }
-                    }
-                    for (code, detail) in diagnostic_rows {
-                        article { class: "capability-row", key: "{code}",
-                            span { class: "capability-dot queued" }
-                            div { strong { "{code}" } p { "{detail}" } }
+                if !diagnostic_rows.is_empty() {
+                    details { class: "diagnostic-capabilities",
+                        summary { "Event counts" }
+                        div { class: "diagnostic-grid",
+                            for (code, detail) in diagnostic_rows {
+                                article { class: "capability-row", key: "{code}",
+                                    span { class: "capability-dot queued" }
+                                    div { strong { "{code}" } p { "{detail}" } }
+                                }
+                            }
                         }
                     }
                 }
@@ -544,6 +524,22 @@ pub(super) fn DiagnosticsPage(active_profile: WalletProfileView) -> Element {
                     key_prefix: "diagnostic-event",
                 }
             }
+            details { class: "surface-card diagnostic-capabilities",
+                summary { "App capabilities" }
+                div { class: "diagnostic-grid",
+                    CapabilityStatus { name: "Profile lifecycle", state: "Create · list · select · restore".to_owned(), ready: true }
+                    CapabilityStatus { name: "Profile metadata store", state: "Persistent · public metadata only".to_owned(), ready: true }
+                    CapabilityStatus { name: "Protected secret store", state: protection_state, ready: protection_ready }
+                    CapabilityStatus { name: "Midnight account", state: midnight_state, ready: midnight_ready }
+                    CapabilityStatus { name: "Transaction completion", state: completion_state, ready: midnight_ready }
+                    CapabilityStatus { name: "Local proof provider", state: "Device-gated".to_owned(), ready: false }
+                    CapabilityStatus { name: "DID adapter", state: did_adapter_state.to_owned(), ready: credential_protocol_ready }
+                    CapabilityStatus {
+                        name: "Credential protocols",
+                        state: credential_protocol_state.to_owned(),
+                        ready: credential_protocol_ready,
+                    }
+                }
             }
         }
     }
@@ -600,8 +596,7 @@ pub(super) fn DeveloperDiagnosticsPage() -> Element {
     rsx! {
         div { "data-screen": "event-log", "data-view-state": "{view_state}",
             section { class: "page-heading",
-                p { class: "eyebrow", "Development tool" }
-                p { "Bounded, payload-free events for this process only. Telemetry is off." }
+                p { "This session only · telemetry off" }
             }
             section { class: "surface-card diagnostic-event-log", aria_label: "Recent diagnostic events", "data-ui-primitive": "StateSurface",
             DiagnosticEventControls {
@@ -677,29 +672,31 @@ fn DiagnosticEventFeed(
     key_prefix: &'static str,
 ) -> Element {
     rsx! {
-        div { class: "diagnostic-event-filters", "data-ui-primitive": "TaskRow",
-            label { class: "confirmation-check",
-                input { r#type: "checkbox", checked: show_info(), "data-action": "filter-info-events", onchange: move |event| show_info.set(event.checked()) }
-                span { "Info" }
+        if has_retained_events {
+            div { class: "diagnostic-event-filters", "data-ui-primitive": "TaskRow",
+                label { class: "confirmation-check",
+                    input { r#type: "checkbox", checked: show_info(), "data-action": "filter-info-events", onchange: move |event| show_info.set(event.checked()) }
+                    span { "Info" }
+                }
+                label { class: "confirmation-check",
+                    input { r#type: "checkbox", checked: show_warnings(), "data-action": "filter-warning-events", onchange: move |event| show_warnings.set(event.checked()) }
+                    span { "Warnings" }
+                }
+                label { class: "confirmation-check",
+                    input { r#type: "checkbox", checked: show_errors(), "data-action": "filter-error-events", onchange: move |event| show_errors.set(event.checked()) }
+                    span { "Errors" }
+                }
             }
-            label { class: "confirmation-check",
-                input { r#type: "checkbox", checked: show_warnings(), "data-action": "filter-warning-events", onchange: move |event| show_warnings.set(event.checked()) }
-                span { "Warnings" }
+            label { class: "network-field",
+                span { "Search fixed event codes" }
+                input { r#type: "search", value: "{event_query}", "data-action": "search-event-codes", placeholder: "midnight.dust", oninput: move |event| event_query.set(event.value()) }
             }
-            label { class: "confirmation-check",
-                input { r#type: "checkbox", checked: show_errors(), "data-action": "filter-error-events", onchange: move |event| show_errors.set(event.checked()) }
-                span { "Errors" }
-            }
-        }
-        label { class: "network-field",
-            span { "Search fixed event codes" }
-            input { r#type: "search", value: "{event_query}", "data-action": "search-event-codes", placeholder: "midnight.dust", oninput: move |event| event_query.set(event.value()) }
         }
         if events.is_empty() && ready {
             if has_retained_events {
                 p { class: "field-hint", "No retained events match these filters." }
             } else {
-                p { class: "field-hint", "No events have been retained in this process." }
+                p { class: "field-hint", role: "status", "No events recorded." }
             }
         }
         div { class: "diagnostic-grid",

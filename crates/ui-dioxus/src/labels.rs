@@ -35,15 +35,9 @@ pub(crate) const fn account_source_note(value: WalletAccountSource) -> &'static 
         WalletAccountSource::Live => {
             "Live account state reported by the configured Midnight adapter."
         }
-        WalletAccountSource::Cached => {
-            "Showing local state from the most recent successful synchronization."
-        }
-        WalletAccountSource::Simulated => {
-            "Development-only public fixture state; no chain was contacted."
-        }
-        WalletAccountSource::Unavailable => {
-            "Native custody and a live Midnight account source are not connected yet."
-        }
+        WalletAccountSource::Cached => "Showing the last synced balance.",
+        WalletAccountSource::Simulated => "Demo balance. No live network was contacted.",
+        WalletAccountSource::Unavailable => "A live balance is unavailable.",
     }
 }
 
@@ -278,6 +272,7 @@ pub(crate) fn midnight_network(value: &str) -> &'static str {
         "preview" => "Preview",
         "devnet" => "Development network",
         "undeployed" => "Standalone development",
+        "offchain" => "Off-chain",
         _ => "Network unavailable",
     }
 }
@@ -623,6 +618,20 @@ pub(crate) fn format_atomic_units(value: &str, decimals: u8) -> String {
     } else {
         format!("{whole}.{fraction}")
     }
+}
+
+/// Wallet balances show at least two decimals without rounding atomic units.
+pub(crate) fn format_wallet_balance(value: &str, decimals: u8) -> String {
+    let mut formatted = format_atomic_units(value, decimals);
+    if formatted == "—" {
+        return formatted;
+    }
+    match formatted.split_once('.') {
+        None => formatted.push_str(".00"),
+        Some((_, fraction)) if fraction.len() == 1 => formatted.push('0'),
+        Some(_) => {}
+    }
+    formatted
 }
 
 pub(crate) fn format_asset_amount(value: &str, decimals: u8, symbol: &str) -> String {

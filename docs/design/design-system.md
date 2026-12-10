@@ -128,6 +128,13 @@ ceremony beyond the OS biometric UI.
 
 ## Copy system
 
+**Every line earns its place.** Use the shortest copy that helps someone choose,
+act, understand a result, or recover from a problem. Say each thing once. Let
+the title, field label, control state, or button carry its own meaning. Add
+inline text when it changes the decision, explains a consequence, or gives
+the user a next step. Put technical context in expandable details. Keep
+consent, errors, and recovery instructions visible where users need them.
+
 **The labeling layer (hard rule).** Every machine string crosses a label
 function before rsx: states, modes, sources, formats, authentication labels,
 reason codes. Today's `replace('_', " ")` and raw leaks

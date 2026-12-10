@@ -685,6 +685,7 @@ fn wallet_ui(
                 application.deploy_did(),
                 application.resolve_did(),
                 application.list_did_records(),
+                application.save_did_details(),
                 application.update_did(),
                 application.deactivate_did(),
                 application.sign_did_payload(),

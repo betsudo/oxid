@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const app = await readFile("crates/ui-dioxus/src/lib.rs", "utf8");
+const settings = await readFile("crates/ui-dioxus/src/settings_pages.rs", "utf8");
 const assets = await readFile("crates/ui-dioxus/src/assets_page.rs", "utf8");
 const vault = await readFile("crates/ui-dioxus/src/passport_vault.rs", "utf8");
 
@@ -26,8 +27,26 @@ test("primary page content does not repeat the visible destination heading", () 
 });
 
 test("realm and balance values remain subordinate to the route heading", () => {
-  assert.match(app, /h2 \{ class: "home-hero__realm-title"/);
-  assert.doesNotMatch(app, /h1 \{ class: "home-hero__realm-title"/);
+  assert.match(app, /strong \{ class: "home-card__value", "\{network\}"/);
+  assert.match(app, /aria_describedby: "home-network-status"/);
+  assert.doesNotMatch(app, /h[12] \{[^\n]*\{network\}/);
   assert.match(assets, /strong \{ class: "wallet-balance/);
   assert.doesNotMatch(assets, /h1 \{/);
+});
+
+test("Network compatibility is a Settings task and About stays last", () => {
+  const [tasks, about] = settings.split("pub(super) fn SettingsAbout");
+  const actions = [...tasks.matchAll(/"data-action": "([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(actions, [
+    "open-security",
+    "open-backup",
+    "open-recovery",
+    "open-preferences",
+    "open-diagnostics",
+    "open-network-compatibility",
+    "open-about",
+  ]);
+  assert.match(app, /on_open_network_compatibility: move \|_\| navigation\.write\(\)\.push\(Route::NetworkCompatibility\)/);
+  assert.doesNotMatch(about, /Network compatibility|Diagnostics/);
+  assert.match(about, /"Version"[\s\S]*"License"/);
 });

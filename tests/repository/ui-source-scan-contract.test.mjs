@@ -100,8 +100,10 @@ test("settings and developer surfaces expose stable privacy-safe contracts", asy
   const sourceRoot = path.join(repository, "crates", "ui-dioxus", "src");
   const sourceFiles = [
     "lib.rs",
+    "activity_page.rs",
     "profile_quick_switcher.rs",
     "diagnostics.rs",
+    "settings_pages.rs",
     "developer_tools.rs",
     "proof_benchmark.rs",
   ];
@@ -117,6 +119,9 @@ test("settings and developer surfaces expose stable privacy-safe contracts", asy
     "settings-recovery",
     "settings-preferences",
     "settings-about",
+    '"data-action": "open-diagnostics"',
+    "wallet-activity",
+    "identity-activity",
     "profile-management",
     "diagnostics-overview",
     "developer-tools-hub",

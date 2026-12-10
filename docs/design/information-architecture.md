@@ -49,12 +49,10 @@ surface, so no behavior or authority moved into navigation.
 - **IDs** (user-facing name: *Documents* — EUDI vocabulary) — credential
   cards, DID management behind a secondary "Manage identities" surface,
   issuance entry ("Add document").
-- **Activity** — the target unified, filterable feed: transactions, credential
-  issuances, shares/presentations, logins, vault events. The delivered Phase 1
-  surface currently projects wallet transactions and submission recovery;
-  identity/Vault events require a later application interaction log. Identity wallets
-  are regulator-bound to a complete interaction log (EUDI); monobank's audit
-  says users want one history. One feed, typed entries, per-item detail.
+- **Activity** — a switch between Wallet history and Identity history. Wallet
+  shows transfers and recovery. Identity shows credential issuance and
+  sharing. Passport Vault shows its existing operations on its own screen
+  when that capability is available.
 
 **Top bar:** profile avatar (tap = profile/settings sheet: profile switcher,
 security, backup, preferences, diagnostics-when-dev) and page title. The
@@ -67,9 +65,7 @@ masking and native privacy policy are implemented (`ui-profiles.md`).
   **Developer tools** secondary hub from the profile sheet: Capability manifest,
   Proof benchmark, and Event log each use a focused pushable route with Back;
   the product tab bar is hidden there so no wallet destination is claimed.
-- Vault tab: Passport Vault becomes a **product card on Home** (and a
-  section reachable from it), not a permanent global tab — it is one product
-  in the stack, monobank-style, present when its capability is composed.
+- Passport Vault is a **row on Home** when its capability is composed.
 
 **Navigation mechanics:** ADR-0086 uses the existing signal as a closed,
 bounded root-plus-secondary stack so sub-screens get explicit back behavior
@@ -79,31 +75,55 @@ transient actions (receive QR, confirm, quick actions); full pages for
 multi-step flows (send wizard, onboarding, backup) — the NN/g sheet-vs-page
 rule adopted verbatim.
 
-## Home anatomy (the flagship screen)
+## Home, Wallet, and Documents
 
-Order, top to bottom:
-1. **Hero**: total NIGHT value, large; DUST as a small capsule; the
-   source/freshness pill (Live / Cached / Simulated) as a colored dot +
-   word, tappable for the one-sentence explanation. Secret-mode masks the
-   number, never the pill.
-2. **Action row** (4 buttons): Receive · Send · Present · Scan.
-3. **Card stack** (swipable, full-width, monobank-style): the NIGHT account
-   card, the shielded card, the newest credential card ("Digital Passport"),
-   the Passport Vault card. Each card: product-family color, one primary
-   number/status, long-press for contextual quick actions.
-4. **Security status strip** (one line): trust signals as a glanceable row,
-   linking to Settings. ADR-0087 renders only observable facts: protection
-   state/class and backup capability. “Backed up” and “Biometrics” remain
-   forbidden until dedicated application facts exist.
-5. **Recent activity** (up to 3 current transaction items + "See all"). The
-   broader identity/Vault feed remains pending its application read model.
+Home starts with **Receive**, **Send**, and **Present**. The center **Scan**
+action is available through the tab bar. One row shows the selected network
+and account freshness/source and opens Wallet. Documents and the optional
+Passport Vault are visible in a vertical list. Wallet security and up to two
+recent transfers follow. Home does not display a balance, address, block height,
+or identifier; the existing privacy setting applies to transfer amounts.
 
-Phase 1b routes Receive and Send to the existing Wallet controls, Present to
-Documents, and Scan through the same `QrScannerPort` plus
-`RouteIdentityRequestUseCase` path as the center action. The product cards route
-to Wallet, Documents, or Passport Vault. Home owns no state transition and
-renders no claim, DID, address, opaque credential/transaction identifier,
-cursor, block height, or epoch value.
+Wallet shows the selected profile and a labelled network indicator in its
+context row. The indicator opens network selection and synchronization details.
+Live, saved, simulated, and unavailable states are distinct. NIGHT, Shielded
+NIGHT, and DUST each have their own row above Receive and Send. DUST uses
+smaller text. Amounts wrap within their row, show at least two decimal places,
+and retain any additional precision. Saved amounts carry a freshness label.
+The two latest transfers link to Activity. Advanced receive address tools
+remain available below the preview.
+
+Documents has one primary **Add document** action. **Present** and **Manage
+identities** apply to the page, while a saved document row opens details with
+issuer, issue time, and verification status. Detailed checks expand on demand. The identity inventory puts Create/Resume and Resolve ahead
+of the records. Create asks for a name and optional description. Publication
+uses the selected Midnight network by default. Switch on **Off-chain** to
+create a self-contained Midnight DID without publishing a transaction. Both fields are local
+to the wallet profile, travel in its encrypted backup, and can be edited without
+updating the public DID. DID details also show the public identifier, copy action,
+and available maintenance actions, with version and update time under Document
+metadata.
+
+### DID inventory compatibility
+
+Existing DID inventories and backup snapshots use schema v1 and open on upgrade.
+Saving the first name upgrades the DID inventory to schema v2 in the same atomic
+write. An encrypted backup that includes a named DID also uses v2 for its DID
+snapshot. Earlier builds support v1 only. Before downgrading, keep a current
+encrypted backup for restoring names with a compatible build. Restore a
+pre-upgrade v1 backup into a clean wallet on the earlier build.
+
+Activity opens on Wallet history. The Identity switch opens a separate view
+with credential offers and sharing activity. Each history loads independently
+for the active profile. Wallet rows show direction, amount when a transfer has
+one asset change, and outcome. Source, observed time and transaction identifiers
+remain accessible in the details.
+
+Settings opens as a single list of tasks, with Security, Backup and Recovery
+first. Diagnostics places refresh and clear beside the local event log and
+groups app capabilities in one expandable panel. Network compatibility shows
+build and API versions, connection status, and a redacted diagnostic report.
+About is the last task and shows the app version and license.
 
 ## Screen map (delta from today)
 
@@ -113,7 +133,7 @@ cursor, block height, or epoch value.
 | Vault (5616-5925) | Home card → Vault section | Duplicated create-lock forms merged; contract-call lifecycle becomes a stepper (journeys.md §Vault). |
 | DIDs (6015-6491) | IDs → "Manage identities" | DIDs are plumbing for most users; credentials are the product. Keep full DID management one level down, not a tab. |
 | Credentials (7291-7672) | IDs (Documents) | Card grid of issuer-branded credential cards; protocol entry cards ("OpenID4VCI 1.0 Final" eyebrows) replaced by one "Add document" action + scan. |
-| Diagnostics (7674-7751) | Settings → About/Diagnostics; expanded in dev profile | The 8 capability rows become the seed of the dev capability viewer. |
+| Diagnostics (7674-7751) | Settings → Diagnostics; expanded in dev profile | The 8 capability rows become the seed of the dev capability viewer. |
 | Settings (7766-8227) | Avatar sheet → Settings | Split into Security, Backup, Preferences, About; backup copy rewritten (journeys.md §Backup). |
 | Profile (8238-8288) | Avatar sheet → profile switcher | Same use cases, sheet presentation. |
 

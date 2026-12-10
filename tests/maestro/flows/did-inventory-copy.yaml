@@ -20,17 +20,44 @@ name: DID inventory and public identifier copy
     timeout: 20000
 - assertVisible: "Resolve a DID"
 - tapOn: "Create a DID"
+- tapOn: "Name"
+- inputText: "Demo identity"
+- hideKeyboard
+- assertVisible: "Demo identity"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: "^[01]$"
+          retryTapIfNoChange: false
+          rightOf:
+            text: "^Off-chain$"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: "Off-chain"
+- assertNotVisible: "Network · .*"
 - scrollUntilVisible:
     element:
-      text: "Create off-chain demo identity"
+      text: "Create DID"
     direction: DOWN
     speed: 40
     timeout: 20000
-- tapOn: "Create off-chain demo identity"
-- assertVisible: "DID details"
+- assertVisible:
+    text: "^Create DID$"
+    enabled: true
+- tapOn:
+    text: "^Create DID$"
+    enabled: true
+- extendedWaitUntil:
+    visible: "DID details"
+    timeout: 25000
+- assertVisible: "Demo identity"
 - scrollUntilVisible:
     element:
-      text: "Resolved locally from the self-contained public state above.*"
+      text: "Off-chain DID · resolved on this device."
     direction: DOWN
     speed: 40
     timeout: 20000

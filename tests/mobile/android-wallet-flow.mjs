@@ -189,6 +189,14 @@ async function openWallet() {
   await clickButton("Wallet");
 }
 
+async function waitForWalletAddresses() {
+  await waitFor(
+    `Boolean(document.querySelector('button[aria-label="Copy Unshielded receive address"]'))`,
+    "protected receive address",
+    90_000,
+  );
+}
+
 async function openReceiveSheet() {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await clickButtonByLabel("Receive");
@@ -237,10 +245,10 @@ async function createFreshProfile() {
 async function assertHomeComposition() {
   await clickButton("Home");
   const compositionExpression = `(() => ({
-    realm: document.querySelector('.home-hero')?.textContent.includes("Current realm") === true,
+    realm: Boolean(document.querySelector("#home-network-status")),
     actions: Boolean(document.querySelector('.home-quick-actions')),
     wallet: Boolean(document.querySelector('button.home-card--assets[aria-label^="Open Wallet for "]')),
-    document: Boolean(document.querySelector('button[aria-label="Open newest document"]')),
+    document: Boolean(document.querySelector('button[aria-label="Open Documents"]')),
     vault: Boolean(document.querySelector('button[aria-label="Open Passport Vault"]')),
     security: Boolean(document.querySelector('button[aria-label="Open wallet security settings"]')),
     activity: Boolean(document.querySelector('button[aria-label="See all activity"]')),
@@ -253,12 +261,13 @@ async function assertHomeComposition() {
     await new Promise((resolve) => setTimeout(resolve, 100));
   } while (Date.now() < deadline);
   if (!Object.values(composition).every(Boolean)) {
-    throw new Error(`five-part Home composition was incomplete: ${JSON.stringify(composition)}`);
+    throw new Error(`Home composition was incomplete: ${JSON.stringify(composition)}`);
   }
   const truthful = await evaluate(`(() => {
     const labels = Array.from(document.querySelectorAll('.home-quick-action'))
       .map((element) => element.textContent.trim());
-    return ["Receive", "Send", "Present", "Scan"].every((label) => labels.includes(label))
+    return labels.join(",") === "Receive,Send,Present"
+      && Boolean(document.querySelector(".bottom-nav__scan"))
       && !document.body.innerText.includes("Backed up");
   })()`);
   if (!truthful) {
@@ -410,8 +419,19 @@ try {
     await createFreshProfile();
     await openWallet();
     await waitFor(
+      `(() => {
+        const value = document.querySelector('.wallet-balance');
+        return document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'revealed'
+          && value && value.getAttribute('aria-hidden') === 'false'
+          && getComputedStyle(value).color !== 'rgba(0, 0, 0, 0)';
+      })()`,
+      "balance visible by default",
+    );
+    await clickButtonByLabel("Open global application menu");
+    await clickGlobalAction("Session privacy");
+    await waitFor(
       `document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'masked'`,
-      "default masked secret mode",
+      "explicitly enabled privacy mode",
     );
     await waitFor(
       `(() => {
@@ -449,11 +469,13 @@ try {
     await createFreshProfile();
     await openWallet();
     await clickButtonByLabel("Activate protected Midnight account");
-    await waitForButton("Sync now", 90_000);
+    await waitForWalletAddresses();
 
     await openIdentities();
     await clickButton("Create a DID");
-    await clickButton("Create off-chain demo identity");
+    await setInputById("identity-local-name", "Demo identity");
+    await evaluate('document.querySelector("#did-off-chain").click()');
+    await clickButton("Create DID");
     await waitFor(
       "document.body.textContent.includes('DID details') && Boolean(document.querySelector('.did-detail-hero'))",
       "managed DID for complete backup",
@@ -579,10 +601,10 @@ try {
     }
     process.stdout.write(`${JSON.stringify({ mode, ...geometry })}\n`);
   } else if (mode === "live-account-after-touch") {
-    await waitForButton("Use my receive address", 90_000);
+    await waitForWalletAddresses();
     const result = await evaluate(`(() => ({
-      live: document.querySelector('.status-pill')?.textContent.trim() === 'Live',
-      synchronized: document.querySelector('.trust-line')?.innerText.includes('Synced · Live source'),
+      live: document.querySelector('.wallet-context__network')?.dataset.networkTone === 'positive',
+      synchronized: Boolean(document.querySelector('.wallet-hero[data-live-account-synced="true"]')),
       scannerNoticeAbsent: !document.body.innerText.includes('QR scanning was cancelled.'),
     }))()`);
     if (!result.live || !result.synchronized || !result.scannerNoticeAbsent) {
@@ -596,7 +618,7 @@ try {
       "honest process-local account reactivation",
     );
     const result = await evaluate(`(() => ({
-      notConnected: document.querySelector('.status-pill')?.textContent.trim() === 'Not connected',
+      notConnected: ['critical', 'neutral'].includes(document.querySelector('.wallet-context__network')?.dataset.networkTone),
       accountAddressWithheld: !document.querySelector('button[aria-label="Copy Unshielded receive address"]'),
       failedClosed: !document.body.innerText.includes('Account state could not be loaded safely.'),
     }))()`);
@@ -608,10 +630,10 @@ try {
     await createFreshProfile();
     await openWallet();
     await clickButtonByLabel("Activate protected Midnight account");
-    await waitForButton("Use my receive address", 90_000);
+    await waitForWalletAddresses();
     const result = await evaluate(`(() => ({
-      live: document.querySelector('.status-pill')?.textContent.trim() === 'Live',
-      synchronized: document.querySelector('.trust-line')?.innerText.includes('Synced · Live source'),
+      live: document.querySelector('.wallet-context__network')?.dataset.networkTone === 'positive',
+      synchronized: Boolean(document.querySelector('.wallet-hero[data-live-account-synced="true"]')),
       unshielded: Boolean(document.querySelector('button[aria-label="Copy Unshielded receive address"]')),
       shielded: Boolean(document.querySelector('button[aria-label="Copy Shielded receive address"]')),
       failedClosed: !document.body.innerText.includes('Account state could not be loaded safely.'),
@@ -627,7 +649,7 @@ try {
     await waitForButton("Manage identities");
     await clickButton("Home");
     await waitFor(
-      "document.querySelector('.home-hero')?.textContent.includes('Current realm')",
+      "Boolean(document.querySelector('#home-network-status'))",
       "Home route after presentation shortcut",
     );
     await openReceiveSheet();
@@ -657,20 +679,16 @@ try {
       await clickButtonByLabel("Close Receive");
       await openWallet();
     }
-    await waitForButton("Sync now", 90_000);
+    await waitForWalletAddresses();
     await waitForButton("Scan");
-
-    await clickButton("Sync now");
     await waitFor(
       "document.querySelector('.account-sync-card')?.textContent.includes('12 DUST') && document.querySelector('.account-sync-card')?.textContent.includes('1 protected notes') && document.querySelector('.account-sync-card')?.textContent.includes('5 NIGHT')",
       "exact simulated account, DUST, and shielded synchronization",
     );
-    await waitForButton("Sync now");
-
     await clickButton("Home");
     await waitFor(
       `document.querySelector('.app-header__title strong')?.textContent === 'Home'
-        && document.querySelector('.home-hero')?.textContent.includes('Current realm')
+        && Boolean(document.querySelector('#home-network-status'))
         && Boolean(${buttonExpression("Receive")})`,
       "populated Home route before Receive",
     );
@@ -720,6 +738,7 @@ try {
 
     await clickButtonByLabel("Close Receive");
     await openWallet();
+    await clickButton("Send");
     await clickButton("Use my receive address");
     await clickButtonByLabel("Continue to transfer amount");
     await setInput("Amount in NIGHT", "1.5");
@@ -739,15 +758,16 @@ try {
     const walletResult = await evaluate(`(() => ({
       submitted: document.body.innerText.includes("Transfer confirmed"),
       simulated: document.body.innerText.includes("Mode: Simulated — runs locally, nothing on Midnight"),
-      dustSynced: document.body.innerText.includes("12 DUST"),
-      shieldedSynced: document.body.innerText.includes("1 protected notes")
-        && document.body.innerText.includes("5 NIGHT"),
+      dustSynced: document.querySelector('.account-sync-card')?.textContent.includes("12 DUST"),
+      shieldedSynced: document.querySelector('.account-sync-card')?.textContent.includes("1 protected notes")
+        && document.querySelector('.account-sync-card')?.textContent.includes("5 NIGHT"),
     }))()`);
     await openIdentities();
     await waitForButton("Create a DID");
     await clickButton("Create a DID");
-    await waitForButton("Create off-chain demo identity");
-    await clickButton("Create off-chain demo identity");
+    await setInputById("identity-local-name", "Demo identity");
+    await evaluate('document.querySelector("#did-off-chain").click()');
+    await clickButton("Create DID");
     await waitFor(
       "document.body.textContent.includes('DID details') && Boolean(document.querySelector('.did-detail-hero'))",
       "created managed standalone DID",
@@ -1039,7 +1059,7 @@ try {
     await clickButton("Home");
     await waitFor(
       `document.querySelector('.app-header__title strong')?.textContent === 'Home'
-        && document.querySelector('.home-hero')?.textContent.includes('Current realm')
+        && Boolean(document.querySelector('#home-network-status'))
         && Boolean(${buttonExpression("Receive")})`,
       "populated Home route before native share",
     );

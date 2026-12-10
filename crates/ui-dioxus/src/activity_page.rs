@@ -14,7 +14,169 @@ use oxid_protocol_application::{
     CredentialIssuanceActivityView,
 };
 
-use super::{WalletUiServices, activity_observed_at_line, labels, run_ui_blocking};
+use super::{
+    AccountPageState, PrimaryDestination, SubmissionRecoveryPane, WalletAccountSource,
+    WalletAccountView, WalletUiServices, activity_observed_at, home_transaction_amount, labels,
+    load_account_page, run_ui_blocking, truncate_middle,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivityScope {
+    Wallet,
+    Identity,
+}
+
+#[component]
+pub(super) fn ActivityPage(profile_id: String) -> Element {
+    let mut scope = use_signal(|| ActivityScope::Wallet);
+    rsx! {
+        div { class: "activity-page",
+            div { class: "activity-switcher", role: "group", aria_label: "Activity type",
+                button {
+                    class: "activity-switcher__option", r#type: "button",
+                    aria_label: "Wallet activity",
+                    aria_pressed: if scope() == ActivityScope::Wallet { "true" } else { "false" },
+                    onclick: move |_| scope.set(ActivityScope::Wallet),
+                    "Wallet"
+                }
+                button {
+                    class: "activity-switcher__option", r#type: "button",
+                    aria_label: "Identity activity",
+                    aria_pressed: if scope() == ActivityScope::Identity { "true" } else { "false" },
+                    onclick: move |_| scope.set(ActivityScope::Identity),
+                    "Identity"
+                }
+            }
+            match scope() {
+                ActivityScope::Wallet => rsx! { WalletActivity { profile_id } },
+                ActivityScope::Identity => rsx! {
+                    section { class: "activity-page", "data-screen": "identity-activity", aria_label: "Identity history",
+                        CredentialIssuanceActivitySection { profile_id: profile_id.clone() }
+                        CredentialPresentationActivitySection { profile_id }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn WalletActivity(profile_id: String) -> Element {
+    let services = consume_context::<WalletUiServices>();
+    let mut state = use_signal(|| AccountPageState::Loading);
+    let retry_profile_id = profile_id.clone();
+    let activity_profile_id = profile_id.clone();
+    let services_for_load = services.clone();
+    use_effect(move || {
+        let services = services_for_load.clone();
+        let profile_id = profile_id.clone();
+        spawn(async move {
+            state.set(
+                run_ui_blocking(move || load_account_page(&services, &profile_id))
+                    .await
+                    .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
+            );
+        });
+    });
+
+    rsx! {
+        section { class: "activity-page", "data-screen": "wallet-activity", aria_label: "Wallet history",
+            match state.read().clone() {
+                AccountPageState::Loading => rsx! {
+                    article { class: "empty-state surface-card", role: "status", aria_busy: "true",
+                        span { class: "loading-mark", aria_hidden: "true" }
+                        h2 { "Loading wallet activity" }
+                    }
+                },
+                AccountPageState::Failed { error, .. } => rsx! {
+                    article { class: "empty-state surface-card", role: "alert",
+                        h2 { "Wallet activity unavailable" }
+                        p { "{error}" }
+                        button {
+                            class: "secondary-action",
+                            r#type: "button",
+                            onclick: move |_| {
+                                let services = services.clone();
+                                let profile_id = retry_profile_id.clone();
+                                state.set(AccountPageState::Loading);
+                                spawn(async move {
+                                    state.set(
+                                        run_ui_blocking(move || load_account_page(&services, &profile_id))
+                                            .await
+                                            .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
+                                    );
+                                });
+                            },
+                            "Retry wallet activity"
+                        }
+                    }
+                },
+                AccountPageState::Ready { account, .. } => {
+                    let unavailable = account.source == WalletAccountSource::Unavailable;
+                    rsx! { AccountActivityCard { account: *account, unavailable } }
+                },
+            }
+            SubmissionRecoveryPane { profile_id: activity_profile_id }
+        }
+    }
+}
+
+#[component]
+fn AccountActivityCard(account: WalletAccountView, unavailable: bool) -> Element {
+    let source_freshness = wallet_activity_freshness(account.source);
+    rsx! {
+        article { class: "surface-card",
+            div { class: "activity-section-heading",
+                h2 { "On-chain transfers" }
+                span { "{source_freshness}" }
+            }
+            if account.transactions.is_empty() {
+                p { class: "activity-empty-state",
+                    if unavailable { "Open Wallet to reconnect to Midnight." } else { "No transfers yet." }
+                }
+            } else {
+                div { class: "activity-list", aria_label: "Wallet transaction activity",
+                    for transaction in account.transactions.iter() {
+                        details { class: "activity-row", key: "{transaction.transaction_id}",
+                            summary {
+                                span { class: "activity-row__mark", aria_hidden: "true", "{labels::transaction_mark(&transaction.direction)}" }
+                                span { class: "activity-row__content",
+                                    span { class: "activity-row__summary",
+                                        strong { "{labels::transaction_direction(&transaction.direction)}" }
+                                        small { "{labels::transaction_status(&transaction.status)}" }
+                                    }
+                                    if let [change] = transaction.changes.as_slice() {
+                                        span { class: "activity-row__amount privacy-value",
+                                            "{labels::format_asset_amount(&change.balance.atomic_units, change.balance.decimals, &change.balance.symbol)}"
+                                        }
+                                    }
+                                }
+                                span { class: "activity-row__arrow", aria_hidden: "true", "›" }
+                            }
+                            dl { class: "preview-list",
+                                div { dt { "Source" } dd { "{source_freshness}" } }
+                                div { dt { "Observed" } dd { class: "privacy-value", "{activity_observed_at(transaction.observed_at_millis)}" } }
+                                div { dt { "Transaction" } dd { class: "privacy-value", "{truncate_middle(&transaction.transaction_id, 12, 6)}" } }
+                                if let Some(block_height) = transaction.block_height {
+                                    div { dt { "Block" } dd { "{block_height}" } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+const fn wallet_activity_freshness(source: WalletAccountSource) -> &'static str {
+    match source {
+        WalletAccountSource::Live => "Live account",
+        WalletAccountSource::Cached => "Saved snapshot",
+        WalletAccountSource::Simulated => "Simulated fixture",
+        WalletAccountSource::Unavailable => "Source unavailable",
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum VaultActivityPageState {
@@ -54,9 +216,7 @@ pub(super) fn PassportVaultActivitySection(profile_id: String) -> Element {
 pub(super) fn PassportVaultActivityCard(state: VaultActivityPageState) -> Element {
     rsx! {
         article { class: "surface-card",
-            p { class: "card-eyebrow", "Passport Vault activity" }
             h2 { "Vault operations" }
-            p { class: "activity-source-note", "Source: application-owned Vault operation lifecycle. Sensitive protocol and credential payloads are never retained." }
             match state {
                 VaultActivityPageState::Loading => rsx! {
                     p { class: "activity-empty-state", role: "status", "Loading Vault activity…" }
@@ -65,7 +225,7 @@ pub(super) fn PassportVaultActivityCard(state: VaultActivityPageState) -> Elemen
                     p { class: "activity-empty-state", role: "status", "Vault activity is unavailable. {error}" }
                 },
                 VaultActivityPageState::Ready(activity) if activity.records.is_empty() => {
-                    let empty_message = "No Passport Vault operations are available for this profile yet.";
+                    let empty_message = "No Vault operations yet.";
                     rsx! {
                         p { class: "activity-empty-state", "{empty_message}" }
                     }
@@ -75,23 +235,21 @@ pub(super) fn PassportVaultActivityCard(state: VaultActivityPageState) -> Elemen
                     rsx! {
                         div { class: "activity-list", aria_label: "Passport Vault activity",
                             for record in activity.records {
-                                article { class: "activity-row", key: "{record.id.value()}",
-                                    span { class: "activity-row__mark", aria_hidden: "true", "◇" }
-                                    div {
-                                        strong { "{vault_activity_operation(record.operation)}" }
-                                        small { "{vault_activity_status(record.status)}" }
-                                        small { class: "activity-row__source", "{vault_activity_source(record.source)} · Session record" }
-                                        small { class: "privacy-value", "{activity_observed_at_line(record.observed_at_millis)}" }
+                                details { class: "activity-row", key: "{record.id.value()}",
+                                    summary {
+                                        span { class: "activity-row__mark", aria_hidden: "true", "◇" }
+                                        span { class: "activity-row__summary",
+                                            strong { "{vault_activity_operation(record.operation)}" }
+                                            small { "{vault_activity_status(record.status)} · Session record" }
+                                        }
+                                        span { class: "activity-row__arrow", aria_hidden: "true", "›" }
                                     }
-                                    details { class: "activity-row__details",
-                                        summary { "Operation details" }
-                                        dl { class: "preview-list",
-                                            div { dt { "Source" } dd { "{vault_activity_source(record.source)}" } }
-                                            div { dt { "Status" } dd { "{vault_activity_status(record.status)}" } }
-                                            div { dt { "Finality" } dd { "{record.finality.name()}" } }
-                                            if let Some(lock_id) = record.lock_id {
-                                                div { dt { "Lock" } dd { "#{lock_id}" } }
-                                            }
+                                    dl { class: "preview-list",
+                                        div { dt { "Source" } dd { "{vault_activity_source(record.source)}" } }
+                                        div { dt { "Observed" } dd { class: "privacy-value", "{activity_observed_at(record.observed_at_millis)}" } }
+                                        div { dt { "Finality" } dd { "{record.finality.name()}" } }
+                                        if let Some(lock_id) = record.lock_id {
+                                            div { dt { "Lock" } dd { "#{lock_id}" } }
                                         }
                                     }
                                 }
@@ -177,9 +335,7 @@ pub(super) fn CredentialIssuanceActivityCard(
 ) -> Element {
     rsx! {
         article { class: "surface-card", aria_label: "Credential issuance activity",
-            p { class: "card-eyebrow", "Credential issuance activity" }
             h2 { "Credential issuance" }
-            p { class: "activity-source-note", "Source: application-owned issuance lifecycle. Offers, claims, proofs, keys, credential bytes, protocol identifiers, and raw errors are never retained." }
             match state {
                 CredentialIssuanceActivityPageState::Loading => rsx! {
                     p { class: "activity-empty-state", role: "status", "Loading credential issuance activity…" }
@@ -191,7 +347,7 @@ pub(super) fn CredentialIssuanceActivityCard(
                     }
                 },
                 CredentialIssuanceActivityPageState::Ready(activity) if activity.records.is_empty() => {
-                    let empty_message = "No credential issuance activity is available for this profile yet. Scan or open a credential offer to begin a review.";
+                    let empty_message = "No credential offers reviewed yet.";
                     let status_role = "status";
                     rsx! {
                         p { class: "activity-empty-state", role: "{status_role}", "{empty_message}" }
@@ -202,27 +358,25 @@ pub(super) fn CredentialIssuanceActivityCard(
                     rsx! {
                         div { class: "activity-list", aria_label: "Credential issuance activity",
                             for record in activity.records {
-                                article { class: "activity-row", key: "{record.id.value()}",
-                                    span { class: "activity-row__mark", aria_hidden: "true", "◇" }
-                                    div {
-                                        strong { "Credential issuance" }
-                                        small { "{credential_issuance_activity_status(record.status)}" }
-                                        small { class: "activity-row__source", "{credential_issuance_activity_source(record.source)} · Session record" }
-                                        small { class: "privacy-value", "{activity_observed_at_line(record.observed_at_millis)}" }
-                                    }
-                                    details { class: "activity-row__details",
-                                        summary { "Issuance details" }
-                                        dl { class: "preview-list",
-                                            div { dt { "Source" } dd { "{credential_issuance_activity_source(record.source)}" } }
-                                            div { dt { "Status" } dd { "{credential_issuance_activity_status(record.status)}" } }
-                                            div { dt { "Finality" } dd { "{record.finality.name()}" } }
-                                            div { dt { "Issuer endpoint" } dd { "{record.issuer}" } }
-                                            div { dt { "Configurations" } dd {
-                                                for configuration in record.credential_configuration_ids {
-                                                    span { "{configuration} " }
-                                                }
-                                            } }
+                                details { class: "activity-row", key: "{record.id.value()}",
+                                    summary {
+                                        span { class: "activity-row__mark", aria_hidden: "true", "◇" }
+                                        span { class: "activity-row__summary",
+                                            strong { "Credential issuance" }
+                                            small { "{credential_issuance_activity_status(record.status)} · Session record" }
                                         }
+                                        span { class: "activity-row__arrow", aria_hidden: "true", "›" }
+                                    }
+                                    dl { class: "preview-list",
+                                        div { dt { "Source" } dd { "{credential_issuance_activity_source(record.source)}" } }
+                                        div { dt { "Observed" } dd { class: "privacy-value", "{activity_observed_at(record.observed_at_millis)}" } }
+                                        div { dt { "Finality" } dd { "{record.finality.name()}" } }
+                                        div { dt { "Issuer endpoint" } dd { "{record.issuer}" } }
+                                        div { dt { "Configurations" } dd {
+                                            for configuration in record.credential_configuration_ids {
+                                                span { "{configuration} " }
+                                            }
+                                        } }
                                     }
                                 }
                             }
@@ -303,9 +457,7 @@ pub(super) fn CredentialPresentationActivityCard(
 ) -> Element {
     rsx! {
         article { class: "surface-card", aria_label: "Credential presentation activity",
-            p { class: "card-eyebrow", "Credential presentation activity" }
             h2 { "Credential sharing" }
-            p { class: "activity-source-note", "Source: application-owned consented presentation lifecycle. Claims, disclosed values, proofs, keys, protocol payloads, identifiers, and raw errors are never retained." }
             match state {
                 CredentialPresentationActivityPageState::Loading => rsx! {
                     p { class: "activity-empty-state", role: "{credential_presentation_activity_status_role()}", "Loading credential presentation activity…" }
@@ -321,25 +473,23 @@ pub(super) fn CredentialPresentationActivityCard(
                     rsx! {
                         div { class: "activity-list", aria_label: "Credential presentation activity",
                             for record in activity.records {
-                                article { class: "activity-row", key: "{record.id.value()}",
-                                    span { class: "activity-row__mark", aria_hidden: "true", "◇" }
-                                    div {
-                                        strong { "Credential presentation" }
-                                        small { "{credential_presentation_activity_status(record.status)}" }
-                                        small { class: "activity-row__source", "{credential_presentation_activity_source(record.source)} · Session record" }
-                                        small { class: "privacy-value", "{activity_observed_at_line(record.observed_at_millis)}" }
+                                details { class: "activity-row", key: "{record.id.value()}",
+                                    summary {
+                                        span { class: "activity-row__mark", aria_hidden: "true", "◇" }
+                                        span { class: "activity-row__summary",
+                                            strong { "Credential presentation" }
+                                            small { "{credential_presentation_activity_status(record.status)} · Session record" }
+                                        }
+                                        span { class: "activity-row__arrow", aria_hidden: "true", "›" }
                                     }
-                                    details { class: "activity-row__details",
-                                        summary { "Presentation details" }
-                                        dl { class: "preview-list",
-                                            div { dt { "Source" } dd { "{credential_presentation_activity_source(record.source)}" } }
-                                            div { dt { "Status" } dd { "{credential_presentation_activity_status(record.status)}" } }
-                                            div { dt { "Finality" } dd { "{record.finality.name()}" } }
-                                            div { dt { "Type" } dd { "{record.presentation_type}" } }
-                                            div { dt { "Purpose" } dd { "{record.purpose}" } }
-                                            if let Some(verifier) = record.verifier {
-                                                div { dt { "Verifier" } dd { "{verifier}" } }
-                                            }
+                                    dl { class: "preview-list",
+                                        div { dt { "Source" } dd { "{credential_presentation_activity_source(record.source)}" } }
+                                        div { dt { "Observed" } dd { class: "privacy-value", "{activity_observed_at(record.observed_at_millis)}" } }
+                                        div { dt { "Finality" } dd { "{record.finality.name()}" } }
+                                        div { dt { "Type" } dd { "{record.presentation_type}" } }
+                                        div { dt { "Purpose" } dd { "{record.purpose}" } }
+                                        if let Some(verifier) = record.verifier {
+                                            div { dt { "Verifier" } dd { "{verifier}" } }
                                         }
                                     }
                                 }
@@ -354,7 +504,7 @@ pub(super) fn CredentialPresentationActivityCard(
 }
 
 const fn credential_presentation_activity_empty_message() -> &'static str {
-    "No credential presentation activity is available for this profile yet. Open Present or scan a verifier request to begin a review."
+    "No sharing requests reviewed yet."
 }
 
 const fn credential_presentation_activity_status_role() -> &'static str {
@@ -380,6 +530,51 @@ const fn credential_presentation_activity_source(
 ) -> &'static str {
     match source {
         CredentialPresentationActivitySource::OpenId4Vp => "OpenID4VP",
+    }
+}
+
+#[component]
+pub(super) fn RecentWalletActivity(
+    account: WalletAccountView,
+    on_select_primary: EventHandler<PrimaryDestination>,
+) -> Element {
+    rsx! {
+        article { class: "home-activity-preview surface-card",
+            div { class: "home-activity-preview__heading",
+                h2 { "Recent activity" }
+                button {
+                    class: "text-action",
+                    r#type: "button",
+                    aria_label: "See all activity",
+                    onclick: move |_| on_select_primary.call(PrimaryDestination::Activity),
+                    "See all"
+                }
+            }
+            if account.transactions.is_empty() {
+                div { class: "home-activity-preview__empty",
+                    p {
+                        match account.source {
+                            WalletAccountSource::Unavailable => "Activity unavailable.",
+                            WalletAccountSource::Cached => "No transfers in the saved snapshot.",
+                            _ => "No transfers yet.",
+                        }
+                    }
+                }
+            } else {
+                div { class: "activity-list",
+                    for (index, transaction) in account.transactions.iter().take(2).enumerate() {
+                        div { class: "activity-row", key: "{index}",
+                            span { class: "activity-row__mark", aria_hidden: "true", "{labels::transaction_mark(&transaction.direction)}" }
+                            div {
+                                strong { "{labels::transaction_direction(&transaction.direction)}" }
+                                small { "{labels::transaction_status(&transaction.status)}" }
+                            }
+                            span { class: "home-activity-preview__amount privacy-value", "{home_transaction_amount(transaction)}" }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -442,6 +637,26 @@ mod tests {
     }
 
     #[test]
+    fn wallet_activity_provenance_distinguishes_live_saved_and_fixture_data() {
+        assert_eq!(
+            wallet_activity_freshness(WalletAccountSource::Live),
+            "Live account"
+        );
+        assert_eq!(
+            wallet_activity_freshness(WalletAccountSource::Cached),
+            "Saved snapshot"
+        );
+        assert_eq!(
+            wallet_activity_freshness(WalletAccountSource::Simulated),
+            "Simulated fixture"
+        );
+        assert_eq!(
+            wallet_activity_freshness(WalletAccountSource::Unavailable),
+            "Source unavailable"
+        );
+    }
+
+    #[test]
     fn empty_and_unavailable_states_remain_explicit() {
         let empty = rendered_text(VaultActivityPageState::Ready(PassportVaultActivityView {
             source: "application_event_projection".to_owned(),
@@ -451,7 +666,7 @@ mod tests {
         assert!(
             empty
                 .iter()
-                .any(|text| text.contains("No Passport Vault operations"))
+                .any(|text| text.contains("No Vault operations"))
         );
 
         let unavailable = rendered_text(VaultActivityPageState::Unavailable(
@@ -472,7 +687,7 @@ mod tests {
         assert!(
             empty_text
                 .iter()
-                .any(|text| text.contains("No credential issuance activity")),
+                .any(|text| text.contains("No credential offers reviewed")),
             "{empty_text:?}"
         );
         assert!(
@@ -571,7 +786,7 @@ mod tests {
         assert!(
             empty
                 .iter()
-                .any(|value| value.contains("No credential presentation activity")),
+                .any(|value| value.contains("No sharing requests reviewed")),
             "{empty:?} {empty_dom}"
         );
         assert!(empty_dom.contains("role") && empty_dom.contains("status"));

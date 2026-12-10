@@ -5,8 +5,7 @@ name: documents empty state
 - runFlow: ../subflows/demo-profile.yaml
 - tapOn: "Documents"
 - assertVisible: "Documents"
-- scrollUntilVisible:
-    element:
-      text: "No documents yet"
-    direction: DOWN
-- assertVisible: "No documents yet"
+- assertVisible: "Add document"
+- extendedWaitUntil:
+    visible: "No documents yet"
+    timeout: 20000

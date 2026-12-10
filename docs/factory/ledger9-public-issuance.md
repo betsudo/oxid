@@ -139,7 +139,7 @@ settings. Pin the Portal deployment manifest the same way as Preview.
 OXID_MOBILE_CUSTODY=native OXID_MOBILE_PORTAL_PROFILE=preprod   ./bootstrap.sh -- bash scripts/run-ios-simulator.sh build
 ```
 
-Open **Settings → About → Network compatibility**. Use **Enter project ID**
+Open **Settings → Network compatibility**. Use **Enter project ID**
 to supply PreProd access or **Update project ID** to replace a stored ID in
 the native secure field. Use **Check again** after saving. The credential
 is stored in a device-only Keychain item and stays outside the
@@ -168,7 +168,7 @@ that the APK signer matches the installed Oxid app and that the version
 supports an in-place upgrade. Install on the authorized phone with
 `adb -s "$AUTHORIZED_DEVICE" install -r`.
 
-Open **Settings → About → Network compatibility** and use **Enter project
+Open **Settings → Network compatibility** and use **Enter project
 ID** or **Update project ID**. Save the ID in the Android password prompt and
 tap **Check again**. Oxid encrypts the credential with a dedicated Android Keystore key and stores it
 in the app's no-backup directory. The signed PreProd build uses a new
