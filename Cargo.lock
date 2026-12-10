@@ -2397,9 +2397,9 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -2464,9 +2464,9 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
 name = "elliptic-curve"
-version = "0.14.1"
+version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d65aa39b3a5c1c9c1b745c9a019234bb7a21b77abcb4f4d266d706e2d577d65"
+checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
 dependencies = [
  "base16ct",
  "crypto-bigint",
@@ -4889,7 +4889,7 @@ dependencies = [
 [[package]]
 name = "midnight-compact-runtime"
 version = "0.2.0"
-source = "git+https://github.com/betsudo/compact?rev=f82efe9a1c79d65d127822ec87f51337dabd329b#f82efe9a1c79d65d127822ec87f51337dabd329b"
+source = "git+https://github.com/betsudo/compact?rev=3ddd2a907c53740ec1ec2dcbd535e55be34af280#3ddd2a907c53740ec1ec2dcbd535e55be34af280"
 dependencies = [
  "ecdsa",
  "ff 0.13.1",
@@ -4920,7 +4920,7 @@ dependencies = [
 [[package]]
 name = "midnight-compact-runtime-macros"
 version = "0.2.0"
-source = "git+https://github.com/betsudo/compact?rev=f82efe9a1c79d65d127822ec87f51337dabd329b#f82efe9a1c79d65d127822ec87f51337dabd329b"
+source = "git+https://github.com/betsudo/compact?rev=3ddd2a907c53740ec1ec2dcbd535e55be34af280#3ddd2a907c53740ec1ec2dcbd535e55be34af280"
 dependencies = [
  "proc-macro2",
  "quote 1.0.47",
@@ -4987,7 +4987,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-domain"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -5001,7 +5001,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-jubjub-schnorr"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
 dependencies = [
  "hex",
  "midnight-transient-crypto 3.1.0",
@@ -5013,7 +5013,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-method"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
 dependencies = [
  "blake2",
  "hex",
@@ -5027,7 +5027,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-runtime"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
 dependencies = [
  "async-trait",
  "blake2",
@@ -5595,7 +5595,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-families"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
 dependencies = [
  "midnight-base-crypto 1.1.1",
  "midnight-compact-runtime",
@@ -5606,7 +5606,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-proof"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
 dependencies = [
  "midnight-did-jubjub-schnorr",
  "midnight-transient-crypto 3.1.0",
@@ -5619,7 +5619,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-runtime"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=a35b412b415140d5461622df3f5878b86dd933e1#a35b412b415140d5461622df3f5878b86dd933e1"
+source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
 dependencies = [
  "midnight-base-crypto 1.1.1",
  "midnight-compact-runtime",
@@ -9698,7 +9698,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -115,18 +115,18 @@
     "midnight-identity-ledger9": {
       "flake": false,
       "locked": {
-        "lastModified": 1796267544,
-        "narHash": "sha256-/JbzbQP5/w1hzMiIQYwRokCX6hIbjPl1c59Tyltg4k0=",
+        "lastModified": 1796919318,
+        "narHash": "sha256-Z4dqrGfPxbWG5X/fc/l4Iri0hFAqLpYZ4VaHt6tBe6M=",
         "ref": "develop",
-        "rev": "a35b412b415140d5461622df3f5878b86dd933e1",
-        "revCount": 301,
+        "rev": "cf4013b6385aff62a47d986202e7ee8541f60444",
+        "revCount": 296,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/betsudo/midnight-identity"
       },
       "original": {
         "ref": "develop",
-        "rev": "a35b412b415140d5461622df3f5878b86dd933e1",
+        "rev": "cf4013b6385aff62a47d986202e7ee8541f60444",
         "submodules": true,
         "type": "git",
         "url": "https://github.com/betsudo/midnight-identity"

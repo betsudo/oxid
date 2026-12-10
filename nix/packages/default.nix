@@ -127,8 +127,8 @@
       };
       cargoOutputHashes = {
         "midnight-base-crypto-1.1.1" = "sha256-vcEV7IsLsZtMH21ciGTwuUV94tc0lz6a3TBq2rifHnA=";
-        "midnight-compact-runtime-0.2.0" = "sha256-LYh/2+sspJ3dhtA4X8XywR4KXePmOhyGv0YJpXO9pHs=";
-        "midnight-did-domain-0.5.0" = "sha256-/JbzbQP5/w1hzMiIQYwRokCX6hIbjPl1c59Tyltg4k0=";
+        "midnight-compact-runtime-0.2.0" = "sha256-5tZUO3+lb+C7eTH9Yg3K/9IHp9jCGjocBh0oOGakBks=";
+        "midnight-did-domain-0.5.0" = "sha256-Z4dqrGfPxbWG5X/fc/l4Iri0hFAqLpYZ4VaHt6tBe6M=";
         "midnight-proofs-0.8.2" = "sha256-zn4WN8z9q2Zxw4yOKm3ulI327CZV6UAJrhNNVIlHzWo=";
         "midnight-zkir-3.2.1" = "sha256-gVoIbElLKV+CNpqLyvDoVr8er8b8b+86b2pOvqtpfHA=";
       };
