@@ -104,6 +104,15 @@ updating the public DID. DID details also show the public identifier, copy actio
 and available maintenance actions, with version and update time under Document
 metadata.
 
+### DID inventory compatibility
+
+Existing DID inventories and backup snapshots use schema v1 and open on upgrade.
+Saving the first name upgrades the DID inventory to schema v2 in the same atomic
+write. An encrypted backup that includes a named DID also uses v2 for its DID
+snapshot. Earlier builds support v1 only. Before downgrading, keep a current
+encrypted backup for restoring names with a compatible build. Restore a
+pre-upgrade v1 backup into a clean wallet on the earlier build.
+
 Activity opens on Wallet history. The Identity switch opens a separate view
 with credential offers and sharing activity. Each history loads independently
 for the active profile. Wallet rows show direction, amount when a transfer has

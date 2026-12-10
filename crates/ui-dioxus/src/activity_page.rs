@@ -156,7 +156,7 @@ fn AccountActivityCard(account: WalletAccountView, unavailable: bool) -> Element
                             dl { class: "preview-list",
                                 div { dt { "Source" } dd { "{source_freshness}" } }
                                 div { dt { "Observed" } dd { class: "privacy-value", "{activity_observed_at(transaction.observed_at_millis)}" } }
-                                div { dt { "Transaction" } dd { class: "privacy-value", title: "{transaction.transaction_id}", "{truncate_middle(&transaction.transaction_id, 12, 6)}" } }
+                                div { dt { "Transaction" } dd { class: "privacy-value", "{truncate_middle(&transaction.transaction_id, 12, 6)}" } }
                                 if let Some(block_height) = transaction.block_height {
                                     div { dt { "Block" } dd { "{block_height}" } }
                                 }

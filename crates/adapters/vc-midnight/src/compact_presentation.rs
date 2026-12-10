@@ -2343,6 +2343,7 @@ mod tests {
         let (did, method_id) = holder_reference(&credential).expect("holder reference");
         let public_key = EmbeddedGroupAffine::generator() * EmbeddedFr::from(987_654_321_u64);
         DidRecordView {
+            local_details: None,
             refresh_availability: DidRefreshAvailability::Unavailable,
             document: DidDocumentView {
                 contexts: vec!["https://www.w3.org/ns/did/v1".to_owned()],
