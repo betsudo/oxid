@@ -23,15 +23,37 @@ name: DID inventory and public identifier copy
 - tapOn: "Name"
 - inputText: "Demo identity"
 - hideKeyboard
-- tapOn: "Off-chain"
+- assertVisible: "Demo identity"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: "^[01]$"
+          retryTapIfNoChange: false
+          rightOf:
+            text: "^Off-chain$"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: "Off-chain"
+- assertNotVisible: "Network · .*"
 - scrollUntilVisible:
     element:
       text: "Create DID"
     direction: DOWN
     speed: 40
     timeout: 20000
-- tapOn: "Create DID"
-- assertVisible: "DID details"
+- assertVisible:
+    text: "^Create DID$"
+    enabled: true
+- tapOn:
+    text: "^Create DID$"
+    enabled: true
+- extendedWaitUntil:
+    visible: "DID details"
+    timeout: 25000
 - assertVisible: "Demo identity"
 - scrollUntilVisible:
     element:
