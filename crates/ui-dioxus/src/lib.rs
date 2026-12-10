@@ -23,6 +23,12 @@ mod header_menu;
 mod identity_primitives;
 mod identity_scan;
 mod labels;
+mod network_compatibility;
+pub use network_compatibility::{
+    ComponentVersions, NetworkCheck, NetworkCompatibility, NetworkCompatibilityPage,
+    NetworkCompatibilityUi,
+};
+
 mod passport_vault;
 mod profile_guard;
 mod profile_quick_switcher;
@@ -33,6 +39,8 @@ mod screen_privacy;
 mod secret_mode;
 mod selected_realm_sync;
 mod send_recipient;
+mod settings_pages;
+use settings_pages::{SettingsAbout, SettingsTasks};
 mod wallet_onboarding;
 mod wallet_realm_lifecycle;
 mod wallet_realm_sync_services;
@@ -201,7 +209,7 @@ use header_menu::{GlobalApplicationMenu, GlobalMenuAction, GlobalMenuTrigger, He
 use labels as ui;
 use passport_vault::PassportVaultPage;
 use profile_quick_switcher::{ProfilePage, ProfileSwitcherMenu, profile_switch_is_allowed};
-#[cfg(any(target_os = "ios", target_os = "android"))]
+#[cfg(target_os = "ios")]
 use screen_privacy::protect_suspended_snapshot;
 use screen_privacy::route_forces_screen_privacy;
 use secret_mode::{SecretModeController, SecretModeState, SessionPrivacyCard};
@@ -1721,6 +1729,7 @@ enum Route {
     About,
     BackupRecovery,
     Diagnostics,
+    NetworkCompatibility,
     #[cfg(feature = "ui-profile-dev")]
     Developer,
     #[cfg(feature = "ui-profile-dev")]
@@ -1754,6 +1763,7 @@ impl Route {
             Self::About => "About",
             Self::BackupRecovery => "Backup & recovery",
             Self::Diagnostics => "Diagnostics",
+            Self::NetworkCompatibility => "Network compatibility",
             #[cfg(feature = "ui-profile-dev")]
             Self::Developer => "Developer tools",
             #[cfg(feature = "ui-profile-dev")]
@@ -1787,6 +1797,7 @@ impl Route {
             | Self::About
             | Self::BackupRecovery
             | Self::Diagnostics
+            | Self::NetworkCompatibility
             | Self::Profile => None,
             #[cfg(feature = "ui-profile-dev")]
             Self::Developer
@@ -3466,6 +3477,8 @@ fn WalletApp() -> Element {
     let identity_link_wake = use_signal(|| 0_u64);
     let mut realm_lifecycle_wake = use_signal(|| WalletRealmLifecycleWake::INITIAL);
     let realm_projection_wake = use_signal(|| 0_u64);
+    network_compatibility::use_network_compatibility_wake(realm_lifecycle_wake);
+
     use_context_provider(|| realm_lifecycle_wake);
     use_context_provider(|| WalletRealmProjectionWake(realm_projection_wake));
     wallet_realm_lifecycle::use_wallet_realm_lifecycle_driver(
@@ -3489,6 +3502,15 @@ fn WalletApp() -> Element {
     let screen_privacy = services.screen_privacy();
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let screen_privacy_for_lifecycle = Arc::clone(&screen_privacy);
+    #[cfg(target_os = "android")]
+    {
+        let screen_privacy = Arc::clone(&screen_privacy);
+        // Complete the native foreground handshake on a cold mount, including
+        // mounts that missed the host's initial Resumed event.
+        use_effect(move || {
+            let _ = screen_privacy.set_protected(true);
+        });
+    }
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let diagnostic_events_for_lifecycle = Arc::clone(&services.diagnostic_events);
     #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -3513,8 +3535,9 @@ fn WalletApp() -> Element {
                         DiagnosticCode::WalletLifecycleSuspended,
                         DiagnosticSeverity::Info,
                     );
-                    // Protect the OS snapshot immediately. Dioxus signal writes
-                    // wait until Resumed, when the WebView is active again.
+                    // Android protects its snapshot in MainActivity.onPause.
+                    // iOS still needs the scene overlay armed before suspension.
+                    #[cfg(target_os = "ios")]
                     protect_suspended_snapshot(
                         screen_privacy_for_lifecycle.as_ref(),
                         diagnostic_events_for_lifecycle.as_ref(),
@@ -3528,6 +3551,12 @@ fn WalletApp() -> Element {
                     );
                     identity_link_wake.set(identity_link_wake().wrapping_add(1));
                     realm_lifecycle_wake.set(realm_lifecycle_wake().resumed());
+                    #[cfg(all(target_os = "android", debug_assertions))]
+                    eprintln!("oxid_wallet_lifecycle android_foreground_dispatched");
+                    // Android only accepts an unprotect request after a protected
+                    // policy update in the current foreground generation.
+                    #[cfg(target_os = "android")]
+                    let _ = screen_privacy_for_lifecycle.set_protected(true);
                     secret_mode.rearm();
                 }
                 _ => {}
@@ -3847,6 +3876,11 @@ fn WalletApp() -> Element {
             }
 
             main { class: "page-content",
+                if matches!(content_route, Route::Wallet | Route::Send | Route::ManageIdentities) {
+                    network_compatibility::NetworkCompatibilityNotice {
+                        on_open: move |_| navigation.write().push(Route::NetworkCompatibility),
+                    }
+                }
                 match content_route {
                     Route::Home => rsx! {
                         HomePage {
@@ -3929,6 +3963,7 @@ fn WalletApp() -> Element {
                         }
                     },
                     Route::Diagnostics => rsx! { DiagnosticsPage { active_profile: active_profile.clone() } },
+                    Route::NetworkCompatibility => rsx! { NetworkCompatibilityPage {} },
                     #[cfg(feature = "ui-profile-dev")]
                     Route::Developer => rsx! {
                         DeveloperToolsHub {
@@ -4005,6 +4040,7 @@ fn WalletApp() -> Element {
                             on_open_section: move |section: SettingsSection| navigation.write().push(section.route()),
                             on_open_profile: move |_| navigation.write().push(Route::Profile),
                             on_open_diagnostics: move |_| navigation.write().push(Route::Diagnostics),
+                            on_open_network_compatibility: move |_| navigation.write().push(Route::NetworkCompatibility),
                             on_open_developer: move |_| {
                                 #[cfg(feature = "ui-profile-dev")]
                                 navigation.write().push(Route::Developer);
@@ -5914,6 +5950,8 @@ fn SendTransferPanel(
     mut pending_payment_request: Signal<Option<PendingPaymentRequest>>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
+    let transactions_paused = try_consume_context::<NetworkCompatibilityUi>()
+        .is_some_and(|compatibility| compatibility.write_notice().is_some());
     let brand = consume_context::<BrandProfile>();
     let mut panel = use_signal(|| TransferPanelState::Editing);
     let mut wizard_step = use_signal(|| SendWizardStep::Recipient);
@@ -6164,7 +6202,7 @@ fn SendTransferPanel(
                                 class: "primary-action",
                                 r#type: "button",
                                 aria_label: "Review exact transfer",
-                                disabled: !can_review,
+                                disabled: !can_review || transactions_paused,
                                 onclick: move |_| {
                                 match night_display_to_atomic_units(&amount.read()) {
                                     Ok(amount_atomic_units) => {
@@ -6289,6 +6327,7 @@ fn SendTransferPanel(
                                 class: "primary-action",
                                 r#type: "button",
                                 aria_label: "Authorize reviewed NIGHT transfer",
+                                disabled: transactions_paused,
                                 onclick: move |_| {
                                     let service = services.authorize_wallet_transfer();
                                     let command = AuthorizeWalletTransferCommand {
@@ -6357,6 +6396,7 @@ fn SendTransferPanel(
                             class: "primary-action",
                             r#type: "button",
                                 aria_label: "Continue to NIGHT transfer confirmation",
+                                disabled: transactions_paused,
                                 onclick: move |_| confirmation_open.set(true),
                                 "Continue to confirm"
                             }
@@ -6400,6 +6440,7 @@ fn SendTransferPanel(
                         class: "primary-action",
                         r#type: "button",
                         aria_label: "Prove and submit NIGHT transfer",
+                        disabled: transactions_paused,
                         onclick: move |_| {
                             panel.set(TransferPanelState::Submitting(submitting_preview.clone()));
                             let service = services.submit_wallet_transfer();
@@ -8948,6 +8989,7 @@ fn SettingsPage(
     on_open_section: EventHandler<SettingsSection>,
     on_open_profile: EventHandler<MouseEvent>,
     on_open_diagnostics: EventHandler<MouseEvent>,
+    on_open_network_compatibility: EventHandler<MouseEvent>,
     on_open_developer: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
@@ -9472,19 +9514,6 @@ fn SettingsPage(
     let deployment_profile_card = rsx! { DeploymentProfileCard {} };
     #[cfg(not(feature = "standalone-deployment-profile"))]
     let deployment_profile_card = rsx! {};
-    #[cfg(feature = "ui-profile-dev")]
-    let developer_tools_row = rsx! {
-        button { class: "settings-task-row", r#type: "button", aria_label: "Open developer tools", onclick: move |event| on_open_developer.call(event),
-            span { "Developer tools" }
-            span { class: "settings-task-arrow", aria_hidden: "true", "›" }
-        }
-    };
-    #[cfg(not(feature = "ui-profile-dev"))]
-    let developer_tools_row = {
-        let _ = on_open_developer;
-        rsx! {}
-    };
-
     let screen_id = settings_screen_id(section);
     let view_state = match section {
         SettingsSection::Security | SettingsSection::Backup | SettingsSection::Recovery => {
@@ -9499,32 +9528,8 @@ fn SettingsPage(
     rsx! {
         div { class: "settings-page", "data-screen": "{screen_id}", "data-view-state": "{view_state}",
             if section == SettingsSection::Hub {
-                section { class: "settings-task-hub surface-card", aria_label: "Settings tasks",
-                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Security", "data-action": "open-security", onclick: move |_| on_open_section.call(SettingsSection::Security),
-                        span { "Security" }
-                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
-                    }
-                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Backup", "data-action": "open-backup", onclick: move |_| on_open_section.call(SettingsSection::Backup),
-                        span { "Backup" }
-                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
-                    }
-                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Recovery", "data-action": "open-recovery", onclick: move |_| on_open_section.call(SettingsSection::Recovery),
-                        span { "Recovery" }
-                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
-                    }
-                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Preferences", "data-action": "open-preferences", onclick: move |_| on_open_section.call(SettingsSection::Preferences),
-                        span { "Preferences" }
-                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
-                    }
-                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Diagnostics", "data-action": "open-diagnostics", onclick: move |event| on_open_diagnostics.call(event),
-                        span { "Diagnostics" }
-                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
-                    }
-                    {developer_tools_row}
-                    button { class: "settings-task-row", r#type: "button", aria_label: "Open About", "data-action": "open-about", onclick: move |_| on_open_section.call(SettingsSection::About),
-                        span { "About" }
-                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
-                    }
+                SettingsTasks {
+                    on_open_section, on_open_diagnostics, on_open_network_compatibility, on_open_developer,
                 }
             }
             if section == SettingsSection::Preferences {
@@ -9559,13 +9564,7 @@ fn SettingsPage(
                 SessionPrivacyCard { secret_mode }
             }
             if section == SettingsSection::About {
-                article { class: "surface-card",
-                    h2 { "{brand.product_name()}" }
-                    dl { class: "preview-list",
-                        div { dt { "Version" } dd { {env!("CARGO_PKG_VERSION")} } }
-                        div { dt { "License" } dd { {env!("CARGO_PKG_LICENSE")} } }
-                    }
-                }
+                SettingsAbout {}
             }
         }
     }

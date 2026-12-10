@@ -8,11 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use oxid_adapter_deployment_profile::{
     AuthenticatedDeploymentProfile, DeploymentProfileVerifier, DeploymentTrustRoot,
 };
-use oxid_adapter_midnight::MidnightPublicChainPreflightError;
 
+#[cfg(any(target_os = "ios", target_os = "android"))]
+use super::production_midnight_config;
 use super::{
-    AuthenticatedProductionDeployment, ProductionDeploymentCompositionError as StartupError,
-    authenticate_public_portal_manifest, production_midnight_config,
+    ProductionDeploymentCompositionError as StartupError, authenticate_public_portal_manifest,
 };
 use crate::portal::PortalIdentityConfiguration;
 
@@ -41,110 +41,107 @@ fn admit_public_inputs(
     Ok((profile, portal))
 }
 
-/// Startup for three independent, build-pinned public inputs. The signed
-/// network and Portal policy are checked before any node request.
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub fn compose_embedded_preview_portal(
+pub struct PublicPortalConnection {
+    access: oxid_adapter_midnight::PublicNetworkAccess,
+    config: oxid_adapter_midnight::MidnightStandaloneConfig,
+    genesis: [u8; 32],
+    expires_at: u64,
+    #[cfg(feature = "preprod-portal")]
+    bundled_project_id: Option<&'static str>,
+    refresh: std::sync::Mutex<()>,
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+impl PublicPortalConnection {
+    /// Runs on a wallet worker. The report never includes credential inputs.
+    pub fn check(&self) -> oxid_platform_ports::NetworkCompatibility {
+        let Ok(_single_flight) = self.refresh.try_lock() else {
+            return self.access.report();
+        };
+        if !now().is_ok_and(|seconds| seconds < self.expires_at) {
+            return self.access.deployment_expired();
+        }
+        #[cfg(target_os = "android")]
+        if !matches!(
+            crate::initialize_android_tls(),
+            crate::AndroidTlsInitialization::Ready
+        ) {
+            return self.access.report();
+        }
+        #[cfg(feature = "preprod-portal")]
+        let credential = if self.config.indexer().network_id().as_str() == "preprod" {
+            let secret = match self.bundled_project_id {
+                Some(project_id) => Some(project_id.to_owned()),
+                None => oxid_adapter_mobile_native::read_preprod_project_id()
+                    .ok()
+                    .flatten()
+                    .map(|mut secret| std::mem::take(&mut *secret)),
+            };
+            secret.and_then(|secret| {
+                oxid_adapter_midnight::MidnightPreprodCredential::new(secret).ok()
+            })
+        } else {
+            None
+        };
+        #[cfg(not(feature = "preprod-portal"))]
+        let credential = None;
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return self.access.report();
+        };
+        runtime.block_on(self.access.check(&self.config, &self.genesis, credential))
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn now() -> Result<u64, StartupError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .map_err(|_| StartupError::InvalidSignedPublicPortalProfile)
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn compose_embedded_public_portal(
     reviewed_trust_root: &[u8],
     signed_profile: &[u8],
     portal_manifest: &[u8],
-) -> Result<crate::services::ApplicationServices, StartupError> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| StartupError::InvalidSignedPublicPortalProfile)?
-        .as_secs();
+    network: &str,
+    bundled_project_id: Option<&'static str>,
+) -> Result<(crate::services::ApplicationServices, PublicPortalConnection), StartupError> {
+    #[cfg(not(feature = "preprod-portal"))]
+    let _ = bundled_project_id;
     let (profile, portal) = admit_public_inputs(
         reviewed_trust_root,
         signed_profile,
         portal_manifest,
-        now,
-        "preview",
+        now()?,
+        network,
     )?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| StartupError::PublicPortalRuntimeUnavailable)?;
-    let deployment = runtime.block_on(authenticate_preview_deployment(profile))?;
-    runtime.block_on(verify_public_prover(&deployment))?;
-    super::public_portal::compose_authenticated_public_portal(deployment, portal)
+    let access = oxid_adapter_midnight::PublicNetworkAccess::default();
+    let config = production_midnight_config(&profile)?
+        .with_public_access(access.clone())
+        .map_err(|_| StartupError::InvalidMidnightProfile)?;
+    let connection = PublicPortalConnection {
+        access,
+        config: config.clone(),
+        genesis: *profile.midnight().genesis_hash(),
+        expires_at: profile.valid_until_seconds(),
+        #[cfg(feature = "preprod-portal")]
+        bundled_project_id,
+        refresh: std::sync::Mutex::new(()),
+    };
+    let application = super::public_portal::compose_signed_public_portal(&profile, config, portal)?;
+    Ok((application, connection))
 }
 
-async fn authenticate_preview_deployment(
-    profile: AuthenticatedDeploymentProfile,
-) -> Result<AuthenticatedProductionDeployment, StartupError> {
-    use MidnightPublicChainPreflightError as Error;
-
-    let midnight = production_midnight_config(&profile)?;
-    midnight
-        .verify_preview_chain(profile.midnight().genesis_hash())
-        .await
-        .map_err(|error| match error {
-            Error::InvalidCredential | Error::InvalidRoute => StartupError::InvalidMidnightProfile,
-            Error::NodeUnavailable => StartupError::ChainIdentityUnavailable,
-            Error::GenesisMismatch => StartupError::ChainIdentityMismatch,
-            Error::IndexerUnavailable => StartupError::PreviewIndexerUnavailable,
-            Error::IndexerWebsocketUnavailable => StartupError::PreviewIndexerWebsocketUnavailable,
-            Error::ChainViewMismatch => StartupError::PreviewChainViewMismatch,
-            Error::IncompatibleRuntime => StartupError::PreviewIncompatibleRuntime,
-        })?;
-    Ok(AuthenticatedProductionDeployment { profile, midnight })
-}
-
-/// Startup for a signed PreProd Portal profile and its device-local access credential.
-#[cfg(all(feature = "preprod-portal", target_os = "ios"))]
-pub fn compose_embedded_preprod_portal(
-    reviewed_trust_root: &[u8],
-    signed_profile: &[u8],
-    portal_manifest: &[u8],
-) -> Result<crate::services::ApplicationServices, StartupError> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| StartupError::InvalidSignedPublicPortalProfile)?
-        .as_secs();
-    let (profile, portal) = admit_public_inputs(
-        reviewed_trust_root,
-        signed_profile,
-        portal_manifest,
-        now,
-        "preprod",
-    )?;
-    let mut secret = oxid_adapter_mobile_native::read_preprod_project_id()
-        .map_err(|_| StartupError::PreprodCredentialUnavailable)?
-        .ok_or(StartupError::PreprodCredentialRequired)?;
-    let credential =
-        oxid_adapter_midnight::MidnightPreprodCredential::new(std::mem::take(&mut *secret))
-            .map_err(|_| StartupError::PreprodCredentialUnavailable)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|_| StartupError::PublicPortalRuntimeUnavailable)?;
-    let deployment =
-        runtime.block_on(super::authenticate_preprod_deployment(profile, credential))?;
-    runtime.block_on(verify_public_prover(&deployment))?;
-    super::public_portal::compose_authenticated_public_portal(deployment, portal)
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
-async fn verify_public_prover(
-    deployment: &super::AuthenticatedProductionDeployment,
-) -> Result<(), StartupError> {
-    use oxid_adapter_midnight::MidnightProofServerVersionError;
-
-    deployment
-        .midnight
-        .verify_public_proof_server()
-        .await
-        .map_err(|error| match error {
-            MidnightProofServerVersionError::Unavailable => {
-                StartupError::PublicProofServerUnavailable
-            }
-            MidnightProofServerVersionError::IncompatibleVersion => {
-                StartupError::PublicProofServerIncompatibleVersion
-            }
-        })
-}
-
-#[cfg(all(feature = "preprod-portal", target_os = "ios"))]
+#[cfg(all(
+    feature = "preprod-portal",
+    any(target_os = "ios", target_os = "android")
+))]
 pub fn begin_preprod_project_id_setup() -> Result<(), StartupError> {
     oxid_adapter_mobile_native::begin_preprod_project_id_setup()
         .map_err(|_| StartupError::PreprodCredentialUnavailable)
@@ -181,10 +178,6 @@ mod tests {
         assert_eq!(profile.midnight().network_id(), "preprod");
         assert!(portal.client_factory.deployment().is_public_network());
         assert!(portal.test_ingress.is_none());
-        assert_eq!(
-            futures::executor::block_on(authenticate_preview_deployment(profile)).err(),
-            Some(StartupError::InvalidMidnightProfile),
-        );
         assert_eq!(
             admit_public_inputs(TRUST, PROFILE, MANIFEST, NOW, "preprod").err(),
             Some(StartupError::InvalidMidnightProfile),

@@ -50,6 +50,9 @@ fn main() {
             embed_preprod_simulator_keychain_identity(&manifest_directory);
         }
     }
+    if cfg!(feature = "preprod-portal") {
+        embed_private_preprod_project_id(&output_directory);
+    }
     authorize_portal_profile();
     let brand = oxid_brand_build::load_brand_pack(&brand_directory)
         .unwrap_or_else(|error| panic!("default brand pack is invalid: {error}"));
@@ -58,12 +61,108 @@ fn main() {
     oxid_brand_build::generate_brand(&brand_directory, output_directory.clone())
         .unwrap_or_else(|error| panic!("default brand generation failed: {error}"));
     embed_portal_manifests(&output_directory);
+    let lock = repository_root.join("Cargo.lock");
+    println!("cargo:rerun-if-changed={}", lock.display());
+    let packages = fs::read_to_string(&lock)
+        .expect("workspace lockfile")
+        .parse::<toml::Value>()
+        .expect("valid workspace lockfile");
+    let packages = packages["package"].as_array().expect("lockfile packages");
+    let version = |name| {
+        packages
+            .iter()
+            .find(|package| package["name"].as_str() == Some(name))
+            .and_then(|package| package["version"].as_str())
+            .expect("pinned Midnight component")
+    };
+    println!(
+        "cargo:rustc-env=OXID_BUILD_LEDGER_VERSION={}",
+        version("midnight-ledger-v9")
+    );
+    // The dependency comes from the same Git source as the Ledger 9 crate.
+    let ledger_source = packages
+        .iter()
+        .find(|p| p["name"].as_str() == Some("midnight-ledger-v9"))
+        .and_then(|p| p.get("source"))
+        .expect("Ledger 9 Git source");
+    let onchain = packages
+        .iter()
+        .find(|p| {
+            p["name"].as_str() == Some("midnight-onchain-runtime")
+                && p.get("source") == Some(ledger_source)
+        })
+        .and_then(|p| p["version"].as_str())
+        .expect("pinned Ledger 9 Onchain Runtime");
+    println!("cargo:rustc-env=OXID_BUILD_ONCHAIN_RUNTIME_VERSION={onchain}");
+    let compatibility = repository_root.join("config/midnight-integration-compatibility.json");
+    println!("cargo:rerun-if-changed={}", compatibility.display());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(compatibility).expect("reviewed compatibility manifest"))
+            .expect("valid compatibility manifest");
+    let proof = manifest["sharedStack"]["proofServerRelease"]
+        .as_str()
+        .expect("reviewed prover version");
+    println!("cargo:rustc-env=OXID_BUILD_PROVER_VERSION={proof}");
 
     println!("cargo:rerun-if-changed={}", brand_directory.display());
     println!(
         "cargo:rerun-if-changed={}",
         manifest_directory.join("Dioxus.toml").display()
     );
+}
+
+fn embed_private_preprod_project_id(out_dir: &std::path::Path) {
+    use std::io::Write as _;
+
+    const INPUT: &str = "OXID_PRIVATE_PREPROD_PROJECT_ID_FILE";
+    println!("cargo:rerun-if-env-changed={INPUT}");
+    println!("cargo:rerun-if-env-changed=CI");
+    let project_id = if let Some(input) = env::var_os(INPUT) {
+        assert!(
+            env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android")
+                && env::var_os("CI").is_none(),
+            "private PreProd inputs require a local Android build"
+        );
+        let input = PathBuf::from(input);
+        assert!(
+            input.is_absolute(),
+            "private PreProd input path must be absolute"
+        );
+        println!("cargo:rerun-if-changed={}", input.display());
+        let metadata = fs::symlink_metadata(&input).expect("private PreProd input is unreadable");
+        #[cfg(unix)]
+        let owner_only = {
+            use std::os::unix::fs::PermissionsExt as _;
+            metadata.permissions().mode() & 0o077 == 0
+        };
+        #[cfg(not(unix))]
+        let owner_only = false;
+        assert!(
+            metadata.is_file() && owner_only && metadata.len() <= 128,
+            "private PreProd input must be an owner-only regular file"
+        );
+        let value = fs::read_to_string(input).expect("private PreProd input is unreadable");
+        assert!(
+            value.starts_with("nightpreprod")
+                && (20..=128).contains(&value.len())
+                && value.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+            "invalid private PreProd project ID"
+        );
+        value
+    } else {
+        String::new()
+    };
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+        .open(out_dir.join("private-preprod-access"))
+        .and_then(|mut file| file.write_all(project_id.as_bytes()))
+        .expect("could not write private PreProd build input");
 }
 
 fn authorize_portal_profile() {
@@ -157,9 +256,15 @@ fn public_portal_network() -> Option<&'static str> {
 }
 
 fn authorize_public_portal_build(network: &str) {
+    if cfg!(feature = "development-dynamic-preprod-issuers") {
+        assert!(
+            network == "preprod" && env::var("PROFILE").is_ok_and(|profile| profile == "debug"),
+            "dynamic PreProd issuer testing requires a PreProd debug build"
+        );
+    }
     assert!(
         env::var("CARGO_CFG_TARGET_OS")
-            .is_ok_and(|target| target == "ios" || (target == "android" && network == "preview")),
+            .is_ok_and(|target| matches!(target.as_str(), "ios" | "android")),
         "the selected public Portal profile is unavailable on this target"
     );
     let conflicting = [

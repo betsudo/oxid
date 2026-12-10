@@ -10,6 +10,9 @@ publish = false
 
 [features]
 default = []
+# Development-only admission of additional public PreProd Digital Passport
+# issuers. Release profiles must not enable this feature.
+development-dynamic-preprod-issuers = []
 # The strict Portal client remains available on native desktop/headless builds.
 # Mobile builds must opt into every HTTP/runtime dependency explicitly.
 portal-http-mobile = [

@@ -106,17 +106,24 @@ preprod-observation = [
 ]
 # Explicit signed Preview issuer profile with protected platform custody.
 preview-portal = [
+  "dep:tokio",
   "mobile",
   "dep:futures",
   "dep:oxid-adapter-deployment-profile",
   "oxid-composition/public-portal",
 ]
-# Signed PreProd issuer profile with device-local credential provisioning (iOS).
+# Signed PreProd issuer profile with device-local credential provisioning.
 preprod-portal = [
+  "dep:tokio",
   "mobile",
   "dep:futures",
   "dep:oxid-adapter-deployment-profile",
   "oxid-composition/preprod-portal",
+]
+# Opt-in for local issuance testing before HTTPS-to-DID binding is available.
+development-dynamic-preprod-issuers = [
+  "preprod-portal",
+  "oxid-composition/development-dynamic-preprod-issuers",
 ]
 # Opt-in iOS/Android standalone proof conformance harness. This embeds the
 # reviewed Compact artifact closure and selects the foreground-only worker;
@@ -134,6 +141,7 @@ android-jni-exception-recovery-test = [
 [dependencies]
 dioxus = { workspace = true, features = ["launch"] }
 futures = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 oxid-composition.workspace = true
 oxid-ui-dioxus.workspace = true
 
@@ -161,6 +169,8 @@ oxid-adapter-deployment-profile = { workspace = true, optional = true }
 oxid-adapter-identity-ingress.workspace = true
 oxid-brand-build.workspace = true
 sha2.workspace = true
+serde_json.workspace = true
+toml = "=0.8.2"
 
 [lints]
 workspace = true

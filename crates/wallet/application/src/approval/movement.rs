@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// The two independently approved DUST registration transitions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DustRegistrationApprovalStep {
+    Authorize,
+    Submit,
+}
+
+/// Trusted mobile approval for an exact DUST registration preview.
+pub trait DustRegistrationApprovalPort: Send + Sync {
+    fn approve(
+        &self,
+        step: DustRegistrationApprovalStep,
+        profile: &WalletProfileId,
+        preview: &WalletDustRegistrationPreview,
+    ) -> Result<(), TrustedWalletApprovalError>;
+}
+
 /// Approval for the exact prepared transfer, never its submission.
 pub enum AuthorizeTransferApproval {}
 /// Separate approval for an already-authorized retained transfer.

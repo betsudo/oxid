@@ -443,7 +443,8 @@ fn main() {
     let ui = wallet_ui(&application);
     let launcher = dioxus::LaunchBuilder::new()
         .with_context(ui)
-        .with_context(generated_brand::BRAND_PROFILE);
+        .with_context(generated_brand::BRAND_PROFILE)
+        .with_context(COMPONENT_VERSIONS);
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         let app_links = application.identity_link_ingress();
@@ -496,6 +497,14 @@ fn main() {
     ))]
     launcher.launch(oxid_ui_dioxus::App);
 }
+
+const COMPONENT_VERSIONS: oxid_ui_dioxus::ComponentVersions = oxid_ui_dioxus::ComponentVersions {
+    app: env!("CARGO_PKG_VERSION"),
+    ledger: env!("OXID_BUILD_LEDGER_VERSION"),
+    onchain_runtime: env!("OXID_BUILD_ONCHAIN_RUNTIME_VERSION"),
+    indexer_api: 4,
+    proof_server: env!("OXID_BUILD_PROVER_VERSION"),
+};
 
 fn wallet_ui(
     application: &oxid_composition::ApplicationServices,

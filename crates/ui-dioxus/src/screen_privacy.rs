@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", test))]
 use oxid_diagnostics_application::{DiagnosticCode, DiagnosticEventSinkPort, DiagnosticSeverity};
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", test))]
 use oxid_platform_ports::ScreenPrivacyPort;
 
 use crate::Route;
@@ -16,6 +16,7 @@ pub(crate) const fn route_forces_screen_privacy(route: Route) -> bool {
             | Route::Recovery
             | Route::Preferences
             | Route::About
+            | Route::NetworkCompatibility
             | Route::BackupRecovery
             | Route::Documents
             | Route::CredentialRequest
@@ -25,7 +26,7 @@ pub(crate) const fn route_forces_screen_privacy(route: Route) -> bool {
     )
 }
 
-#[cfg(any(target_os = "ios", target_os = "android", test))]
+#[cfg(any(target_os = "ios", test))]
 pub(crate) fn protect_suspended_snapshot(
     screen_privacy: &dyn ScreenPrivacyPort,
     diagnostic_events: &dyn DiagnosticEventSinkPort,

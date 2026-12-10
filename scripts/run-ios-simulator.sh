@@ -137,6 +137,14 @@ validate_pinned_build_input() {
 }
 
 portal_profile="${OXID_MOBILE_PORTAL_PROFILE:-unavailable}"
+dynamic_preprod_issuers="${OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS:-0}"
+case "$dynamic_preprod_issuers:$portal_profile" in
+  0:*|1:preprod) ;;
+  *)
+    echo "OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS must be 0, or 1 with the PreProd Portal profile." >&2
+    exit 1
+    ;;
+esac
 portal_manifest_path=""
 portal_manifest_sha256=""
 portal_profile_authority_path=""
@@ -180,6 +188,9 @@ case "$portal_profile" in
       fi
       portal_artifact_binding="|$portal_profile=$signed_profile_digest/$trust_digest/$portal_manifest_sha256"
       mobile_features="$portal_profile-portal"
+      if [ "$dynamic_preprod_issuers" = 1 ]; then
+        mobile_features="$mobile_features,development-dynamic-preprod-issuers"
+      fi
     fi
     ;;
   *)

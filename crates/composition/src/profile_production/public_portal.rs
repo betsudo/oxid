@@ -23,7 +23,7 @@ pub(super) fn public_portal_state_root(
     feature = "public-portal",
     any(target_os = "ios", target_os = "android")
 ))]
-pub(super) use native::compose_authenticated_public_portal;
+pub(super) use native::compose_signed_public_portal;
 
 #[cfg(all(
     feature = "public-portal",
@@ -45,13 +45,12 @@ mod native {
         JsonDidDeploymentOperationRepository, JsonDidRecordRepository,
     };
     use oxid_adapter_storage_json::JsonWalletProfileRepository;
-    use oxid_adapter_storage_mobile::MobileWalletSecurity;
+    use oxid_adapter_storage_mobile::{MobileDustRegistrationApproval, MobileWalletSecurity};
     use oxid_adapter_vc_midnight::{DigitalPassportDisclosureAdapter, MidnightCredentialVerifier};
     use oxid_credential_application::UnavailableCredentialInbox;
     use oxid_identity_application::MidnightNetwork;
-    use oxid_wallet_domain::ChainNetworkId;
+    use oxid_wallet_application::{ChainNetworkId, WalletApprovalService};
 
-    use super::super::AuthenticatedProductionDeployment;
     use super::public_portal_state_root;
     use crate::did_deployment::{native_did_deployment, native_did_proving_material};
     use crate::identity::{
@@ -61,18 +60,22 @@ mod native {
     use crate::passport_vault::PassportVaultRepositoryComposition;
     use crate::portal::PortalIdentityConfiguration;
     use crate::services::ApplicationServices;
-    use crate::wiring::{compose_with_identity_adapters, with_native_wallet_onboarding};
+    use crate::wiring::{
+        compose_with_identity_adapters_and_approvals, with_native_wallet_onboarding,
+    };
+    use oxid_adapter_deployment_profile::AuthenticatedDeploymentProfile;
+    use oxid_adapter_midnight::MidnightStandaloneConfig;
 
     use super::super::ProductionDeploymentCompositionError as CompositionError;
 
-    /// Installs native Portal issuance only after signed profile, chain identity,
-    /// and exact Portal manifest admission. State and journals belong to that
-    /// chain's genesis. The wallet uses platform-backed custody for signing.
-    pub(in crate::profile_production) fn compose_authenticated_public_portal(
-        deployment: AuthenticatedProductionDeployment,
+    /// Opens the signed realm's protected storage. The Midnight adapter keeps
+    /// its live chain requests closed until the connection admits them.
+    pub(in crate::profile_production) fn compose_signed_public_portal(
+        profile: &AuthenticatedDeploymentProfile,
+        config: MidnightStandaloneConfig,
         portal: PortalIdentityConfiguration,
     ) -> Result<ApplicationServices, CompositionError> {
-        let network = MidnightNetwork::parse(deployment.profile.midnight().network_id())
+        let network = MidnightNetwork::parse(profile.midnight().network_id())
             .filter(|network| {
                 matches!(network, MidnightNetwork::Preview | MidnightNetwork::Preprod)
             })
@@ -88,11 +91,7 @@ mod native {
         let state_root = platform_profiles
             .configured_path()
             .and_then(|path| {
-                public_portal_state_root(
-                    path,
-                    network,
-                    deployment.profile.midnight().genesis_hash(),
-                )
+                public_portal_state_root(path, network, profile.midnight().genesis_hash())
             })
             .ok_or(CompositionError::PlatformStorageUnavailable)?;
         let profiles = Arc::new(JsonWalletProfileRepository::new(
@@ -126,7 +125,7 @@ mod native {
             .map_err(|_| CompositionError::InvalidMidnightProfile)?;
         let midnight = Arc::new(
             protected_standalone_midnight_wallet_with_checkpoint_options_and_proving_material(
-                deployment.midnight.clone(),
+                config.clone(),
                 Some(account),
                 Some(dust),
                 Some(shielded),
@@ -145,13 +144,40 @@ mod native {
             )
             .with_ledger9_jubjub_jwk(),
         );
-        let verifier = Arc::new(MidnightCredentialVerifier::with_compact_policy(
-            Arc::clone(&issuer_resolver),
-            Arc::clone(&issuer_resolver),
+        let (client_factory, verifier) = match network {
+            #[cfg(all(feature = "development-dynamic-preprod-issuers", debug_assertions))]
+            MidnightNetwork::Preprod => (
+                client_factory
+                    .with_development_dynamic_preprod_issuers()
+                    .map_err(|_| CompositionError::InvalidSsiProfile)?,
+                Arc::new(
+                    MidnightCredentialVerifier::with_dynamic_preprod_compact_policy(
+                        Arc::clone(&issuer_resolver),
+                        Arc::clone(&issuer_resolver),
+                        clock.clone(),
+                    ),
+                ),
+            ),
+            _ => (
+                client_factory,
+                Arc::new(MidnightCredentialVerifier::with_compact_policy(
+                    Arc::clone(&issuer_resolver),
+                    Arc::clone(&issuer_resolver),
+                    clock.clone(),
+                    trust_anchor,
+                )),
+            ),
+        };
+        let dust_network = ChainNetworkId::parse(network.as_str())
+            .map_err(|_| CompositionError::InvalidMidnightProfile)?;
+        let approvals = Arc::new(WalletApprovalService::with_dust_registration_approval(
             clock,
-            trust_anchor,
+            Arc::new(MobileDustRegistrationApproval::new(
+                dust_network,
+                Arc::clone(&security),
+            )),
         ));
-        let mut services = compose_with_identity_adapters(
+        let mut services = compose_with_identity_adapters_and_approvals(
             Arc::clone(&profiles),
             Arc::clone(&security),
             Arc::clone(&midnight),
@@ -180,9 +206,11 @@ mod native {
             },
             PassportVaultRepositoryComposition::unavailable(),
             |security| security,
+            Some(approvals),
+            None,
         );
         services.deploy_did = native_did_deployment(
-            &deployment.midnight,
+            &config,
             Arc::clone(&security),
             Arc::clone(&midnight),
             Arc::clone(&services.did_resolution_port),

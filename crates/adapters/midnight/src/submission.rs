@@ -72,11 +72,12 @@ use crate::{
 const DUST_QUERY: &str = include_str!("../queries/dust_ledger_events.graphql");
 const MIXED_DUST_QUERY: &str = include_str!("../queries/mixed_dust_ledger_events.graphql");
 const CHAIN_TIP_QUERY: &str = include_str!("../queries/chain_tip.graphql");
+const CHAIN_IDENTITY_TIP_QUERY: &str = include_str!("../queries/chain_identity_tip.graphql");
 const DUST_BALANCE_SEGMENT: u16 = 0xFEED;
 use crate::preprod_transport::{
     INDEXER_ROUTE, INDEXER_SOCKET_ROUTE, MidnightPreprodCredential, MidnightPreprodPreflightError,
-    MidnightPublicChainPreflightError, MidnightTransportRoute, is_preprod_node_route,
-    preflight_blockfrost_preprod, verify_public_chain,
+    MidnightPublicChainPreflightError, MidnightTransportRoute, PublicChainPreflight,
+    is_preprod_node_route, preflight_blockfrost_preprod, verify_public_chain,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -309,14 +310,28 @@ impl MidnightStandaloneConfig {
         mut self,
         credential: MidnightPreprodCredential,
     ) -> Result<Self, MidnightStandaloneConfigError> {
-        if self.indexer.network_id().as_str() != "preprod"
-            || self.indexer_http_url != INDEXER_ROUTE
-            || self.indexer.websocket_url() != INDEXER_SOCKET_ROUTE
-            || !is_preprod_node_route(&self.node_websocket_url)
-        {
+        if !self.valid_preprod_routes() {
             return Err(MidnightStandaloneConfigError::InvalidPreprodRoutes);
         }
         self.indexer.preprod_credential = Some(Arc::new(credential));
+        Ok(self)
+    }
+
+    fn valid_preprod_routes(&self) -> bool {
+        self.indexer.network_id().as_str() == "preprod"
+            && self.indexer_http_url == INDEXER_ROUTE
+            && self.indexer.websocket_url() == INDEXER_SOCKET_ROUTE
+            && is_preprod_node_route(&self.node_websocket_url)
+    }
+
+    pub fn with_public_access(
+        mut self,
+        access: crate::PublicNetworkAccess,
+    ) -> Result<Self, MidnightStandaloneConfigError> {
+        if self.indexer.network_id().as_str() == "preprod" && !self.valid_preprod_routes() {
+            return Err(MidnightStandaloneConfigError::InvalidPreprodRoutes);
+        }
+        self.indexer.public_access = Some(access);
         Ok(self)
     }
 
@@ -357,7 +372,7 @@ impl MidnightStandaloneConfig {
             self.indexer_http_url(),
             self.indexer.websocket_url(),
             genesis_hash,
-            None,
+            PublicChainPreflight::Preview,
         )
         .await
     }
@@ -376,9 +391,23 @@ impl MidnightStandaloneConfig {
         verify_ledger9_proof_server_version(&endpoint).await
     }
 
+    pub(crate) async fn observe_public_prover(&self) -> Option<oxid_platform_ports::ApiVersion> {
+        let MidnightProvingMode::Remote { proof_server_url } = &self.proving else {
+            return None;
+        };
+        let endpoint = Url::parse(proof_server_url).ok()?;
+        if endpoint.scheme() != "https" {
+            return None;
+        }
+        let bytes = read_proof_server_version(&endpoint).await.ok()?;
+        oxid_platform_ports::ApiVersion::parse(std::str::from_utf8(&bytes).ok()?)
+    }
+
     /// Supplies only the two authenticated read routes needed by contract-state readers.
     pub fn contract_state_authentication(&self) -> Option<Arc<dyn NativeRequestAuthentication>> {
-        self.indexer.preprod_credential.as_ref()?;
+        if self.indexer.public_access.is_none() {
+            self.indexer.preprod_credential.as_ref()?;
+        }
         Some(Arc::new(self.clone()))
     }
 
@@ -387,12 +416,35 @@ impl MidnightStandaloneConfig {
             &self.indexer_http_url,
             self.indexer.preprod_credential.as_deref(),
         )
+        .with_public_access(
+            self.indexer.public_access.as_ref(),
+            crate::public_network::PublicService::IndexerHttp,
+        )
+    }
+
+    pub(crate) fn replay_allowed(&self) -> bool {
+        self.indexer
+            .public_access
+            .as_ref()
+            .is_none_or(crate::PublicNetworkAccess::replay_allowed)
+    }
+
+    fn write_runtime(&self) -> Result<Option<u32>, WalletTransactionPortError> {
+        self.indexer
+            .public_access
+            .as_ref()
+            .map(crate::PublicNetworkAccess::write_runtime)
+            .transpose()
     }
 
     fn node_route(&self) -> MidnightTransportRoute<'_> {
         MidnightTransportRoute::new(
             &self.node_websocket_url,
             self.indexer.preprod_credential.as_deref(),
+        )
+        .with_public_access(
+            self.indexer.public_access.as_ref(),
+            crate::public_network::PublicService::Node,
         )
     }
 
@@ -730,8 +782,13 @@ impl<C> MidnightTransactionCompleter for LiveMidnightTransactionCompleter<C>
 where
     C: ClockPort + 'static,
 {
+    fn ensure_compatible(&self) -> Result<(), WalletTransactionPortError> {
+        self.config.write_runtime().map(|_| ())
+    }
+
     fn registration_context(&self) -> MidnightRegistrationContextFuture<'_> {
         Box::pin(async move {
+            self.ensure_compatible()?;
             let chain_tip = fetch_chain_tip(self.config.indexer_http_route()).await?;
             Ok(MidnightRegistrationContext {
                 timestamp: chain_tip.timestamp,
@@ -785,6 +842,7 @@ where
 {
     let cancellation = request.cancellation_token();
     ensure_submission_active(&cancellation)?;
+    let admitted_runtime = config.write_runtime()?;
     let chain_tip = fetch_chain_tip(config.indexer_http_route()).await?;
     ensure_submission_active(&cancellation)?;
     let dust_public_key = DustPublicKey::from(keys.current.clone());
@@ -849,6 +907,9 @@ where
     let mut reconciled = None;
     for _ in 0..MAX_FEE_RECONCILIATION_ITERATIONS {
         ensure_submission_active(&cancellation)?;
+        if config.write_runtime()? != admitted_runtime {
+            return Err(WalletTransactionPortError::InvalidChainState);
+        }
         let mut candidate_dust_state = original_dust_state.clone();
         let (balanced, funded_fee) = balance_dust(
             original_transaction.clone(),
@@ -918,8 +979,12 @@ where
     } else {
         None
     };
+    if config.write_runtime()? != admitted_runtime {
+        return Err(WalletTransactionPortError::InvalidChainState);
+    }
     let (transaction_hash, block_hash, block_height) = submit_unsigned(
         config.node_route(),
+        admitted_runtime,
         &transaction_bytes,
         &request,
         fee_specks,
@@ -958,7 +1023,6 @@ fn ensure_dust_sync_active(
 }
 
 pub(crate) struct ChainTip {
-    pub(crate) height: u64,
     pub(crate) timestamp: Timestamp,
     pub(crate) parameters: LedgerParameters,
 }
@@ -976,18 +1040,18 @@ pub(super) async fn fetch_chain_tip_with_headers(
     endpoint: &str,
     headers: reqwest::header::HeaderMap,
 ) -> Result<ChainTip, WalletTransactionPortError> {
-    let body = fetch_chain_tip_body(endpoint, headers).await?;
+    let body = fetch_chain_tip_body(endpoint, headers, CHAIN_TIP_QUERY).await?;
     decode_chain_tip_body(&body)
 }
 
-/// Returns the Ledger 9 tip height, block hash, and runtime for node comparison.
+/// Returns the indexed tip height, block hash, and runtime without reading spend parameters.
 pub(super) async fn fetch_identified_chain_tip(
     route: MidnightTransportRoute<'_>,
 ) -> Result<(u64, [u8; 32], u32), WalletTransactionPortError> {
     let headers = route
         .headers()
         .map_err(|_| WalletTransactionPortError::Unavailable)?;
-    let body = fetch_chain_tip_body(route.endpoint(), headers).await?;
+    let body = fetch_chain_tip_body(route.endpoint(), headers, CHAIN_IDENTITY_TIP_QUERY).await?;
     decode_identified_chain_tip(&body)
 }
 
@@ -995,30 +1059,35 @@ fn decode_identified_chain_tip(
     body: &[u8],
 ) -> Result<(u64, [u8; 32], u32), WalletTransactionPortError> {
     let root = parse_chain_tip_body(body)?;
-    let tip = decode_chain_tip(&root)?;
-    let hash = root
-        .pointer("/data/block/hash")
+    let block = chain_tip_block(&root)?;
+    let height = block
+        .get("height")
+        .and_then(Value::as_u64)
+        .ok_or(WalletTransactionPortError::InvalidChainState)?;
+    let hash = block
+        .get("hash")
         .and_then(Value::as_str)
         .ok_or(WalletTransactionPortError::InvalidChainState)?;
     let mut bytes = [0; 32];
     hex::decode_to_slice(hash.strip_prefix("0x").unwrap_or(hash), &mut bytes)
         .map_err(|_| WalletTransactionPortError::InvalidChainState)?;
-    let runtime = root
-        .pointer("/data/block/protocolVersion")
+    let runtime = block
+        .get("protocolVersion")
         .and_then(Value::as_u64)
         .and_then(|version| u32::try_from(version).ok())
         .ok_or(WalletTransactionPortError::InvalidChainState)?;
-    Ok((tip.height, bytes, runtime))
+    Ok((height, bytes, runtime))
 }
 
 async fn fetch_chain_tip_body(
     endpoint: &str,
     headers: reqwest::header::HeaderMap,
+    query: &str,
 ) -> Result<Vec<u8>, WalletTransactionPortError> {
     ensure_tls_provider()?;
     let endpoint = Url::parse(endpoint).map_err(|_| WalletTransactionPortError::Unavailable)?;
     let client = chain_tip_client(&endpoint)?;
-    let mut request = chain_tip_request(endpoint.as_str())?;
+    let mut request = chain_tip_request(endpoint.as_str(), query)?;
     request.headers_mut().extend(headers);
     let response = client
         .execute(request)
@@ -1030,9 +1099,12 @@ async fn fetch_chain_tip_body(
         .map_err(|_| WalletTransactionPortError::InvalidChainState)
 }
 
-fn chain_tip_request(endpoint: &str) -> Result<reqwest::Request, WalletTransactionPortError> {
+fn chain_tip_request(
+    endpoint: &str,
+    query: &str,
+) -> Result<reqwest::Request, WalletTransactionPortError> {
     let endpoint = Url::parse(endpoint).map_err(|_| WalletTransactionPortError::Unavailable)?;
-    let body = serde_json::to_vec(&json!({ "query": CHAIN_TIP_QUERY, "variables": {} }))
+    let body = serde_json::to_vec(&json!({ "query": query, "variables": {} }))
         .map_err(|_| WalletTransactionPortError::InvalidData)?;
     let mut request = reqwest::Request::new(Method::POST, endpoint);
     request.headers_mut().insert(
@@ -1074,7 +1146,9 @@ fn parse_chain_tip_body(body: &[u8]) -> Result<Value, WalletTransactionPortError
     serde_json::from_slice(body).map_err(|_| WalletTransactionPortError::InvalidChainState)
 }
 
-fn decode_chain_tip(root: &Value) -> Result<ChainTip, WalletTransactionPortError> {
+fn chain_tip_block(
+    root: &Value,
+) -> Result<&serde_json::Map<String, Value>, WalletTransactionPortError> {
     if root
         .get("errors")
         .and_then(Value::as_array)
@@ -1082,15 +1156,13 @@ fn decode_chain_tip(root: &Value) -> Result<ChainTip, WalletTransactionPortError
     {
         return Err(WalletTransactionPortError::InvalidChainState);
     }
-    let block = root
-        .pointer("/data/block")
+    root.pointer("/data/block")
         .and_then(Value::as_object)
-        .ok_or(WalletTransactionPortError::InvalidChainState)?;
-    let height = block
-        .get("height")
-        .and_then(Value::as_i64)
-        .and_then(|value| u64::try_from(value).ok())
-        .ok_or(WalletTransactionPortError::InvalidChainState)?;
+        .ok_or(WalletTransactionPortError::InvalidChainState)
+}
+
+fn decode_chain_tip(root: &Value) -> Result<ChainTip, WalletTransactionPortError> {
+    let block = chain_tip_block(root)?;
     let timestamp_millis = block
         .get("timestamp")
         .and_then(Value::as_i64)
@@ -1104,7 +1176,6 @@ fn decode_chain_tip(root: &Value) -> Result<ChainTip, WalletTransactionPortError
     let parameters = midnight_serialize::tagged_deserialize(&parameters_bytes[..])
         .map_err(|_| WalletTransactionPortError::InvalidChainState)?;
     Ok(ChainTip {
-        height,
         // Midnight indexer v4 exposes its DateTime scalar as Unix
         // milliseconds. The ledger Timestamp is second-granular.
         timestamp: Timestamp::from_secs(timestamp_millis / 1_000),
@@ -1854,10 +1925,23 @@ impl HttpDustProvingProvider {
 async fn verify_ledger9_proof_server_version(
     endpoint: &Url,
 ) -> Result<(), MidnightProofServerVersionError> {
-    use MidnightProofServerVersionError::{IncompatibleVersion, Unavailable};
+    use MidnightProofServerVersionError::IncompatibleVersion;
 
-    // Paired with the Ledger 9.1.0.2 dependency and its proof wire format.
-    const PROOF_SERVER_VERSION: &[u8] = b"9.0.2";
+    let body = read_proof_server_version(endpoint).await?;
+    if std::str::from_utf8(&body)
+        .ok()
+        .and_then(oxid_platform_ports::ApiVersion::parse)
+        != Some(crate::public_network::PROOF_SERVER_VERSION)
+    {
+        return Err(IncompatibleVersion);
+    }
+    Ok(())
+}
+
+async fn read_proof_server_version(
+    endpoint: &Url,
+) -> Result<Vec<u8>, MidnightProofServerVersionError> {
+    use MidnightProofServerVersionError::Unavailable;
     let response = chain_tip_client(endpoint)
         .map_err(|_| Unavailable)?
         .get(format!(
@@ -1870,13 +1954,9 @@ async fn verify_ledger9_proof_server_version(
     if !response.status().is_success() {
         return Err(Unavailable);
     }
-    let body = bounded_response(response, 64)
+    bounded_response(response, 64)
         .await
-        .map_err(|_| Unavailable)?;
-    if body != PROOF_SERVER_VERSION {
-        return Err(IncompatibleVersion);
-    }
-    Ok(())
+        .map_err(|_| Unavailable)
 }
 
 async fn prove_via_http(
@@ -1973,6 +2053,7 @@ fn acknowledge_and_begin_broadcast(
 
 async fn submit_unsigned(
     route: MidnightTransportRoute<'_>,
+    admitted_runtime: Option<u32>,
     transaction: &[u8],
     request: &MidnightCompletionRequest,
     fee_specks: u128,
@@ -1982,6 +2063,9 @@ async fn submit_unsigned(
         .await
         .map_err(|_| WalletTransactionPortError::Timeout)?
         .map_err(|_| WalletTransactionPortError::Unavailable)?;
+    if admitted_runtime.is_some_and(|expected| client.runtime_version().spec_version != expected) {
+        return Err(WalletTransactionPortError::InvalidChainState);
+    }
     let call = dynamic::tx(
         "Midnight",
         "send_mn_transaction",
@@ -2447,6 +2531,7 @@ mod tests {
             let (result, ()) = tokio::join!(
                 submit_unsigned(
                     MidnightTransportRoute::new(&endpoint, None),
+                    None,
                     &[0],
                     &request,
                     entry.fee_specks,
@@ -3097,7 +3182,6 @@ mod tests {
         }))
         .expect("valid chain tip decodes");
 
-        assert_eq!(tip.height, 5_255);
         assert_eq!(tip.timestamp, Timestamp::from_secs(1_750_000_000));
         assert_eq!(tip.parameters, INITIAL_PARAMETERS);
     }
@@ -3140,10 +3224,9 @@ mod tests {
         validate_chain_tip_status(StatusCode::OK).expect("successful status is accepted");
         let tip = decode_chain_tip_body(&body).expect("bounded chain tip succeeds");
 
-        assert_eq!(tip.height, 5_255);
         assert_eq!(tip.timestamp, Timestamp::from_secs(1_750_000_123));
         assert_eq!(tip.parameters, INITIAL_PARAMETERS);
-        let request = chain_tip_request("http://127.0.0.1:8088/api/v1/graphql")
+        let request = chain_tip_request("http://127.0.0.1:8088/api/v1/graphql", CHAIN_TIP_QUERY)
             .expect("chain tip request builds");
         assert_eq!(request.method(), reqwest::Method::POST);
         assert_eq!(request.url().path(), "/api/v1/graphql");
@@ -3164,7 +3247,7 @@ mod tests {
                     == Some(Value::String(CHAIN_TIP_QUERY.to_owned())))
         );
         assert_eq!(
-            chain_tip_request("://invalid").err(),
+            chain_tip_request("://invalid", CHAIN_TIP_QUERY).err(),
             Some(WalletTransactionPortError::Unavailable)
         );
         assert_eq!(
@@ -3174,22 +3257,33 @@ mod tests {
     }
 
     #[test]
-    fn preprod_identified_tip_requires_a_full_hash_and_ledger9_parameters() {
-        let mut parameters = Vec::new();
-        midnight_serialize::tagged_serialize(&INITIAL_PARAMETERS, &mut parameters).unwrap();
+    fn indexed_tip_identification_survives_an_unsupported_ledger_parameter_encoding() {
         let mut tip = json!({
             "data": { "block": {
                 "height": 42,
-                "timestamp": 1_750_000_000_000_u64,
                 "hash": "42".repeat(32),
-                "protocolVersion": 2_001_100_u32,
-                "ledgerParameters": hex::encode(parameters),
+                "protocolVersion": 2_001_300_u32,
             }}
         });
-        assert_eq!(
-            decode_identified_chain_tip(&serde_json::to_vec(&tip).unwrap()).unwrap(),
-            (42, [0x42; 32], 2_001_100),
-        );
+        let expected = (42, [0x42; 32], 2_001_300);
+        let body = serde_json::to_vec(&tip).unwrap();
+        assert_eq!(decode_identified_chain_tip(&body).unwrap(), expected);
+        tip["data"]["block"]["timestamp"] = json!(1_750_000_000_000_u64);
+        tip["data"]["block"]["ledgerParameters"] = json!("00");
+        let body = serde_json::to_vec(&tip).unwrap();
+        assert_eq!(decode_identified_chain_tip(&body).unwrap(), expected);
+        assert!(decode_chain_tip_body(&body).is_err());
+        let request =
+            chain_tip_request("https://indexer.example", CHAIN_IDENTITY_TIP_QUERY).unwrap();
+        let body: Value =
+            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+        let query = body["query"].as_str().unwrap();
+        assert!(!query.contains("ledgerParameters"));
+        assert!(!query.contains("timestamp"));
+
+        tip["errors"] = json!([{ "message": "query failed" }]);
+        assert!(decode_identified_chain_tip(&serde_json::to_vec(&tip).unwrap()).is_err());
+        tip.as_object_mut().unwrap().remove("errors");
         tip["data"]["block"]["hash"] = json!("1234");
         assert!(decode_identified_chain_tip(&serde_json::to_vec(&tip).unwrap()).is_err());
     }
@@ -4032,15 +4126,11 @@ mod tests {
                 let mut body = vec![0; length];
                 request.read_exact(&mut body).await.unwrap();
                 let request_body: Value = serde_json::from_slice(&body).unwrap();
-                assert_eq!(request_body["query"], CHAIN_TIP_QUERY);
-                let mut parameters = Vec::new();
-                midnight_serialize::tagged_serialize(&INITIAL_PARAMETERS, &mut parameters).unwrap();
+                assert_eq!(request_body["query"], CHAIN_IDENTITY_TIP_QUERY);
                 let response = json!({"data": {"block": {
                     "height": 50,
-                    "timestamp": 1_750_000_000_000_i64,
                     "hash": hex::encode([3; 32]),
-                    "protocolVersion": 2_001_100,
-                    "ledgerParameters": hex::encode(parameters)
+                    "protocolVersion": 2_001_100
                 }}})
                 .to_string();
                 let response = format!(
@@ -4056,7 +4146,13 @@ mod tests {
 
             let result = timeout(
                 Duration::from_secs(5),
-                verify_public_chain(&node_url, &indexer_url, "ws://127.0.0.1:1", &[1; 32], None),
+                verify_public_chain(
+                    &node_url,
+                    &indexer_url,
+                    "ws://127.0.0.1:1",
+                    &[1; 32],
+                    PublicChainPreflight::Preview,
+                ),
             )
             .await
             .expect("loopback preflight must settle");

@@ -103,6 +103,7 @@ test("settings and developer surfaces expose stable privacy-safe contracts", asy
     "activity_page.rs",
     "profile_quick_switcher.rs",
     "diagnostics.rs",
+    "settings_pages.rs",
     "developer_tools.rs",
     "proof_benchmark.rs",
   ];

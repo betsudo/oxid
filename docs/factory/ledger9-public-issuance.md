@@ -75,15 +75,20 @@ OXID_MOBILE_CUSTODY=native OXID_MOBILE_PORTAL_PROFILE=preview \
 The build verifies the signed profile with the independent trust root and
 requires its Portal digest to match. The artifact receipt binds all three
 digests. Startup rechecks signature and time validity and admits the exact
-HTTPS Portal configuration and issuer key. It checks node genesis, compares
-the HTTPS indexer's latest block hash with the node at the same height,
-requires both runtimes to match the pinned Ledger 9 release, and waits for
-GraphQL WebSocket acknowledgement. It then checks the private HTTPS proof
-server's `/version` for the release paired with the app. The version check
-sends no witnesses or provider credentials. If a required service cannot be reached, the app stays
-on **Preview access**. Use
-**Retry connection** after restoring connectivity. The wallet remains gated
-until the signed deployment passes startup checks.
+HTTPS Portal configuration and issuer key. The wallet opens the saved realm
+after this local validation. A worker then checks the live node genesis and
+correlates the indexer's finalized block with the node at the same height.
+
+A node or indexer failure leaves saved data available. Oxid resumes eligible
+refreshes when the corresponding interfaces become ready. Sending, DUST
+registration, and new DID transactions require the supported Ledger codec,
+current transaction metadata, and the paired prover. The node can still
+reconcile a pending submission during a prover outage.
+
+Open **Settings → Network compatibility** to check again and view the
+compiled component versions, observed API versions, and indexer progress.
+**Copy diagnostics** includes typed statuses, versions, timestamps, and block
+heights. It excludes routes, credentials, wallet identifiers, and payloads.
 
 The Preview feature selects platform custody, native DID deployment, strict
 Portal issuance, and the normal camera and link adapters. Wallet profiles,
@@ -107,9 +112,21 @@ target/debug/examples/preprod_preflight "$REVIEWED_PREPROD_GENESIS_HEX"   < "$OX
 
 The probe confirms the signed genesis over node WSS and checks the exact hash
 of the HTTP indexer tip at the same node height. The node runtime and indexer
-protocol at that block must both match the pinned Ledger 9 runtime. Its
-receipt contains a public height or a bounded failure category. The mobile PreProd startup and Portal
-issuance require their own qualification.
+protocol at that block must agree on an explicitly supported PreProd Ledger 9
+spec. PreProd moved from `2001100` to `2001300` at block 3,762,640 on
+2026-12-08. Both specs use transaction version `4`, which the preflight
+also checks. Preview retains its separate runtime policy.
+
+Run the authenticated preflight and unsigned call encoding against the live
+node with the PreProd project ID already loaded in the local environment:
+
+```bash
+cargo test --locked -p oxid-adapter-midnight --features mixed-era-replay \
+  --lib live_preprod_runtime_preflight_and_unsigned_call -- --ignored
+```
+
+This check exercises current node metadata without submitting a transaction.
+The mobile startup and Portal issuance require their own qualification.
 
 ## Build and provision the isolated PreProd iOS profile
 
@@ -122,9 +139,10 @@ settings. Pin the Portal deployment manifest the same way as Preview.
 OXID_MOBILE_CUSTODY=native OXID_MOBILE_PORTAL_PROFILE=preprod   ./bootstrap.sh -- bash scripts/run-ios-simulator.sh build
 ```
 
-On first launch, choose **Enter project ID** and save the PreProd credential
-in the native secure field. Tap **Retry connection** after saving. The
-credential is stored in a device-only Keychain item and stays outside the
+Open **Settings → Network compatibility**. Use **Enter project ID**
+to supply PreProd access or **Update project ID** to replace a stored ID in
+the native secure field. Use **Check again** after saving. The credential
+is stored in a device-only Keychain item and stays outside the
 app build, the wallet profile, and the UI's state. Startup checks signed
 inputs before accessing the credential. The background startup worker
 requires the node genesis, the indexed block hash, and the GraphQL
@@ -133,6 +151,29 @@ WebSocket acknowledgement to agree with the configured routes.
 The build links a simulator-only Keychain identity into the simulator
 executable. Physical iOS builds use their provisioned application identifier
 and Keychain access group. [Apple Keychain entitlement guidance](https://developer.apple.com/documentation/security/errsecmissingentitlement)
+
+## Build the PreProd Android APK
+
+Use the same independently reviewed PreProd trust root, signed profile and
+Portal manifest variables as the iOS build.
+
+```bash
+OXID_MOBILE_PORTAL_PROFILE=preprod ./bootstrap.sh -- just android-release-build
+```
+
+The launcher writes an ARM64 APK and a private receipt under
+`target/android-release-candidate/preprod/`. Verify the receipt's source and
+APK digest and the five digests in `.preprod` before installing. Confirm
+that the APK signer matches the installed Oxid app and that the version
+supports an in-place upgrade. Install on the authorized phone with
+`adb -s "$AUTHORIZED_DEVICE" install -r`.
+
+Open **Settings → Network compatibility** and use **Enter project
+ID** or **Update project ID**. Save the ID in the Android password prompt and
+tap **Check again**. Oxid encrypts the credential with a dedicated Android Keystore key and stores it
+in the app's no-backup directory. The signed PreProd build uses a new
+genesis-scoped wallet area. Create or restore a PreProd wallet and fund it
+with test NIGHT only after the app authenticates the network and prover.
 
 ## Replay wallet history across the Ledger 9 upgrade
 

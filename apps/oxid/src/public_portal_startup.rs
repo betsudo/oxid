@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use dioxus::{mobile::tao::event::Event, prelude::*};
 use oxid_composition::{
     ApplicationServices, ProductionDeploymentCompositionError as StartupError,
-    PublicPortalStartupLinks,
+    PublicPortalConnection, PublicPortalStartupLinks,
 };
+use oxid_ui_dioxus::{NetworkCompatibility, NetworkCompatibilityPage, NetworkCompatibilityUi};
 
 #[cfg(feature = "preview-portal")]
 const NETWORK: &str = "Preview";
@@ -21,7 +22,7 @@ fn forward_link(application: &Arc<ApplicationServices>, link: String) {
 }
 
 #[derive(Clone)]
-struct ReadyWallet(Arc<ApplicationServices>);
+struct ReadyWallet(Arc<ApplicationServices>, Arc<PublicPortalConnection>);
 
 impl PartialEq for ReadyWallet {
     fn eq(&self, other: &Self) -> bool {
@@ -74,6 +75,7 @@ pub(super) fn launch() {
     dioxus::LaunchBuilder::new()
         .with_context(startup)
         .with_context(super::generated_brand::BRAND_PROFILE)
+        .with_context(super::COMPONENT_VERSIONS)
         .with_cfg(config)
         .launch(PublicPortalStartup);
 }
@@ -83,42 +85,55 @@ async fn connect(startup: Startup) -> StartupState {
     let worker = std::thread::Builder::new()
         .name("oxid-public-portal-startup".to_owned())
         .spawn(move || {
-            let application = compose_from_embedded_profile().and_then(|application| {
-                let ready = Arc::new(application);
-                startup
-                    .0
-                    .lock()
-                    .map_err(|_| StartupError::PublicPortalRuntimeUnavailable)?
-                    .publish(Arc::clone(&ready), forward_link);
-                Ok(ready)
-            });
+            let application =
+                compose_from_embedded_profile().and_then(|(application, connection)| {
+                    let ready = Arc::new(application);
+                    startup
+                        .0
+                        .lock()
+                        .map_err(|_| StartupError::PublicPortalRuntimeUnavailable)?
+                        .publish(Arc::clone(&ready), forward_link);
+                    Ok(ReadyWallet(ready, Arc::new(connection)))
+                });
             let _ = done.send(application);
         });
     if worker.is_err() {
         return StartupState::ConnectionFailed(StartupError::PublicPortalRuntimeUnavailable);
     }
     match result.await {
-        Ok(Ok(application)) => StartupState::Ready(ReadyWallet(application)),
+        Ok(Ok(wallet)) => StartupState::Ready(wallet),
         Ok(Err(error)) => StartupState::ConnectionFailed(error),
         Err(_) => StartupState::ConnectionFailed(StartupError::PublicPortalRuntimeUnavailable),
     }
 }
 
 #[cfg(feature = "preview-portal")]
-fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> {
-    oxid_composition::compose_embedded_preview_portal(
+fn compose_from_embedded_profile()
+-> Result<(ApplicationServices, PublicPortalConnection), StartupError> {
+    oxid_composition::compose_embedded_public_portal(
         include_bytes!(concat!(env!("OUT_DIR"), "/preview-trust-root.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/preview-signed-profile.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/portal-deployment.json")),
+        "preview",
+        None,
     )
 }
 
 #[cfg(feature = "preprod-portal")]
-fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> {
-    oxid_composition::compose_embedded_preprod_portal(
+fn bundled_preprod_project_id() -> Option<&'static str> {
+    let value = include_str!(concat!(env!("OUT_DIR"), "/private-preprod-access"));
+    (!value.is_empty()).then_some(value)
+}
+
+#[cfg(feature = "preprod-portal")]
+fn compose_from_embedded_profile()
+-> Result<(ApplicationServices, PublicPortalConnection), StartupError> {
+    oxid_composition::compose_embedded_public_portal(
         include_bytes!(concat!(env!("OUT_DIR"), "/preprod-trust-root.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/preprod-signed-profile.json")),
         include_bytes!(concat!(env!("OUT_DIR"), "/portal-deployment.json")),
+        "preprod",
+        bundled_preprod_project_id(),
     )
 }
 
@@ -126,6 +141,7 @@ fn compose_from_embedded_profile() -> Result<ApplicationServices, StartupError> 
 fn PublicPortalStartup() -> Element {
     let startup = consume_context::<Startup>();
     let mut state = use_signal(|| StartupState::Connecting);
+    let mut details = use_signal(|| false);
     let initial = startup.clone();
     use_future(move || {
         let initial = initial.clone();
@@ -135,13 +151,19 @@ fn PublicPortalStartup() -> Element {
     match &*state.read() {
         StartupState::Ready(wallet) => rsx! { ActiveWallet { wallet: wallet.clone() } },
         StartupState::Connecting => rsx! {
-            main { style: "padding: 24px", role: "status", "Connecting to Midnight {NETWORK}…" }
+            main { style: "padding: 24px", role: "status", "Opening your wallet…" }
         },
         StartupState::ConnectionFailed(error) => rsx! {
             main { style: "padding: 24px",
                 h1 { "{NETWORK} access" }
                 p { role: "status", "{error}" }
-                {access_setup(*error)}
+                button { r#type: "button", onclick: move |_| {
+                    let is_open = *details.peek();
+                    details.set(!is_open);
+                }, "Network compatibility" }
+                if details() {
+                    NetworkCompatibilityPage {}
+                }
                 button {
                     onclick: move |_| {
                         if matches!(*state.peek(), StartupState::Connecting) {
@@ -158,46 +180,96 @@ fn PublicPortalStartup() -> Element {
     }
 }
 
-#[cfg(feature = "preview-portal")]
-fn access_setup(_error: StartupError) -> Element {
-    rsx! {}
-}
-
-#[cfg(feature = "preprod-portal")]
-fn access_setup(error: StartupError) -> Element {
-    if matches!(
-        error,
-        StartupError::PreprodCredentialRequired
-            | StartupError::PreprodCredentialUnavailable
-            | StartupError::ChainIdentityUnavailable
-            | StartupError::PreprodIndexerUnavailable
-            | StartupError::PreprodIndexerWebsocketUnavailable
-    ) {
-        rsx! { PreprodAccessSetup {} }
-    } else {
-        rsx! {}
-    }
-}
-
-#[cfg(feature = "preprod-portal")]
-#[component]
-fn PreprodAccessSetup() -> Element {
-    let mut setup_error = use_signal(|| false);
-    rsx! {
-        button {
-            onclick: move |_| {
-                setup_error.set(oxid_composition::begin_preprod_project_id_setup().is_err());
-            },
-            "Enter project ID"
-        }
-        if setup_error() {
-            p { role: "alert", "The secure input could not be opened. Try again." }
-        }
-    }
-}
-
 #[component]
 fn ActiveWallet(wallet: ReadyWallet) -> Element {
     use_context_provider(|| super::wallet_ui(&wallet.0));
-    rsx! { oxid_ui_dioxus::App {} }
+    let mut report = use_signal(NetworkCompatibility::default);
+    let mut checking = use_signal(|| false);
+    let mut foreground = use_signal(|| true);
+    let epoch = use_signal(|| 0u64);
+    let connection = Arc::clone(&wallet.1);
+    let refresh = use_callback(move |()| {
+        if *checking.peek() || !*foreground.peek() {
+            return;
+        }
+        checking.set(true);
+        let connection = Arc::clone(&connection);
+        let check_epoch = *epoch.peek();
+        spawn(async move {
+            let (done, result) = futures::channel::oneshot::channel();
+            if std::thread::Builder::new()
+                .name("oxid-network-check".to_owned())
+                .spawn(move || {
+                    let _ = done.send(connection.check());
+                })
+                .is_ok()
+                && let Ok(observed) = result.await
+                && check_epoch == *epoch.peek()
+            {
+                report.set(observed);
+            }
+            checking.set(false);
+            if *foreground.peek() && check_epoch != *epoch.peek() {
+                refresh_after_lifecycle(epoch);
+            }
+        });
+    });
+    let _ = dioxus::mobile::use_wry_event_handler(move |event, _| match event {
+        Event::Suspended => {
+            foreground.set(false);
+            refresh_after_lifecycle(epoch);
+        }
+
+        Event::Resumed => {
+            foreground.set(true);
+            refresh_after_lifecycle(epoch);
+        }
+        _ => {}
+    });
+    use_effect(move || {
+        let _ = epoch();
+        if *foreground.peek() {
+            refresh.call(());
+        }
+    });
+    use_future(move || async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            if *foreground.peek() {
+                refresh.call(());
+            }
+        }
+    });
+    let mut setup_error = use_signal(|| false);
+    let set_access = use_callback(move |()| {
+        #[cfg(feature = "preprod-portal")]
+        setup_error.set(oxid_composition::begin_preprod_project_id_setup().is_err());
+        #[cfg(not(feature = "preprod-portal"))]
+        setup_error.set(false);
+    });
+    #[cfg(feature = "preprod-portal")]
+    let on_set_access = bundled_preprod_project_id().is_none().then_some(set_access);
+    #[cfg(not(feature = "preprod-portal"))]
+    let on_set_access = {
+        let _ = set_access;
+        None
+    };
+    use_context_provider(|| NetworkCompatibilityUi {
+        network: NETWORK,
+        report,
+        checking,
+        on_refresh: refresh,
+        on_set_access,
+    });
+    rsx! {
+        if setup_error() {
+            p { role: "alert", "The secure input could not be opened. Try again." }
+        }
+        oxid_ui_dioxus::App {}
+    }
+}
+
+fn refresh_after_lifecycle(mut epoch: Signal<u64>) {
+    let next = epoch.peek().wrapping_add(1);
+    epoch.set(next);
 }

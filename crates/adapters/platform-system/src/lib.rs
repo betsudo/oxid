@@ -97,6 +97,14 @@ impl RandomPort for OsRandom {
 pub struct NativePublicTextExporter;
 
 impl PublicTextExportPort for NativePublicTextExporter {
+    fn copy_network_diagnostics(
+        &self,
+        report: oxid_platform_ports::NetworkCompatibility,
+        build: oxid_platform_ports::ComponentVersions,
+    ) -> Result<(), PublicTextExportError> {
+        copy_public_text(&report.redacted(build))
+    }
+
     fn copy_did(&self, did: PublicDid) -> Result<(), PublicTextExportError> {
         copy_public_text(did.as_str())
     }
@@ -190,6 +198,8 @@ fn set_screen_privacy(protected: bool) -> Result<(), ScreenPrivacyError> {
     let status = native_set_screen_privacy(protected).map_err(map_screen_privacy_bridge_error)?;
     match (protected, status.as_str()) {
         (true, "protected") | (false, "unprotected") => Ok(()),
+        #[cfg(target_os = "android")]
+        (_, "scheduled") => Ok(()),
         (_, "unavailable") => Err(ScreenPrivacyError::Unavailable),
         _ => Err(ScreenPrivacyError::Failed),
     }

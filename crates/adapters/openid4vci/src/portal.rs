@@ -11,6 +11,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+use std::net::{IpAddr, SocketAddr};
+
 use base64::{Engine as _, engine::general_purpose};
 use futures::StreamExt as _;
 use oxid_adapter_platform_system::http_client_builder_for;
@@ -165,6 +168,7 @@ pub enum PortalDeploymentManifestError {
     InvalidIssuer,
     InvalidJwk,
     ClientUnavailable,
+    DynamicIssuerUnavailable,
 }
 
 impl std::fmt::Display for PortalDeploymentManifestError {
@@ -179,6 +183,9 @@ impl std::fmt::Display for PortalDeploymentManifestError {
             Self::InvalidIssuer => "invalid Portal issuer identity",
             Self::InvalidJwk => "invalid Portal issuer public JWK",
             Self::ClientUnavailable => "Portal HTTP client unavailable",
+            Self::DynamicIssuerUnavailable => {
+                "development dynamic PreProd issuer admission is unavailable"
+            }
         })
     }
 }
@@ -432,6 +439,15 @@ impl PortalDeploymentManifest {
         matches!(self.routes, PortalManifestRoutes::Public { .. })
     }
 
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    fn public_network(&self) -> Option<MidnightNetwork> {
+        match self.routes {
+            PortalManifestRoutes::Public { network, .. } => Some(network),
+            PortalManifestRoutes::Local | PortalManifestRoutes::Tailnet(_) => None,
+        }
+    }
+
     #[must_use]
     pub fn is_ledger9_tailnet(&self) -> bool {
         matches!(self.routes, PortalManifestRoutes::Tailnet(_)) && self.uses_ledger9_jubjub_jwk()
@@ -643,6 +659,8 @@ impl std::fmt::Display for PortalCredentialMaterialError {
 impl std::error::Error for PortalCredentialMaterialError {}
 
 struct PortalPreparedSecret {
+    client: Client,
+    configured: bool,
     profile_id: String,
     issuer: String,
     configuration_id: String,
@@ -650,6 +668,40 @@ struct PortalPreparedSecret {
     nonce_endpoint: String,
     credential_endpoint: String,
     pre_authorized_code: Zeroizing<String>,
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+fn report_test_issuer_response(
+    secret: &PortalPreparedSecret,
+    stage: &str,
+    response: &Result<Response, reqwest::Error>,
+) {
+    if !secret.configured {
+        match response {
+            Ok(response) => eprintln!(
+                "oxid_test_issuance {stage} http_status={}",
+                response.status().as_u16()
+            ),
+            Err(_) => eprintln!("oxid_test_issuance {stage} transport_error"),
+        }
+    }
+}
+
+fn validate_prepared_endpoint(
+    secret: &PortalPreparedSecret,
+    endpoint: &str,
+    configured_path: &str,
+) -> Result<(), IssuanceProtocolError> {
+    if secret.configured {
+        return validate_portal_endpoint(endpoint, &secret.issuer, configured_path).map(|_| ());
+    }
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    {
+        let issuer = validate_dynamic_public_issuer(&secret.issuer)?;
+        validate_dynamic_endpoint(endpoint, &issuer).map(|_| ())
+    }
+    #[cfg(not(feature = "development-dynamic-preprod-issuers"))]
+    Err(IssuanceProtocolError::IssuerNotConfigured)
 }
 
 struct PortalRuntime {
@@ -712,6 +764,8 @@ pub struct PortalOid4vciClientFactory {
     deployment: PortalDeploymentManifest,
     client: Client,
     runtime: Arc<PortalRuntime>,
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    dynamic_preprod_issuers: bool,
 }
 
 impl PortalOid4vciClientFactory {
@@ -725,7 +779,23 @@ impl PortalOid4vciClientFactory {
             deployment,
             client,
             runtime,
+            #[cfg(feature = "development-dynamic-preprod-issuers")]
+            dynamic_preprod_issuers: false,
         })
+    }
+
+    /// Enables the development-only unbound issuer experiment. Construction is
+    /// restricted to an authenticated public PreProd deployment; ordinary,
+    /// Preview, Tailnet, standalone, and release factories remain unchanged.
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    pub fn with_development_dynamic_preprod_issuers(
+        mut self,
+    ) -> Result<Self, PortalDeploymentManifestError> {
+        if self.deployment.public_network() != Some(MidnightNetwork::Preprod) {
+            return Err(PortalDeploymentManifestError::DynamicIssuerUnavailable);
+        }
+        self.dynamic_preprod_issuers = true;
+        Ok(self)
     }
 
     #[must_use]
@@ -748,6 +818,8 @@ impl PortalOid4vciClientFactory {
             get_did,
             decoder,
             sessions: Mutex::new(BTreeMap::new()),
+            #[cfg(feature = "development-dynamic-preprod-issuers")]
+            dynamic_preprod_issuers: self.dynamic_preprod_issuers,
             next_id: std::sync::atomic::AtomicU64::new(1),
         }
     }
@@ -770,6 +842,146 @@ fn build_portal_http_client(
         .map_err(|_| PortalDeploymentManifestError::ClientUnavailable)
 }
 
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+fn hardened_portal_http_builder(
+    endpoint: &Url,
+) -> Result<reqwest::ClientBuilder, PortalDeploymentManifestError> {
+    Ok(http_client_builder_for(endpoint)
+        .map_err(|_| PortalDeploymentManifestError::ClientUnavailable)?
+        .no_proxy()
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        .user_agent("oxid-portal-openid4vci/0.1"))
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+fn validate_dynamic_public_issuer(value: &str) -> Result<Url, IssuanceProtocolError> {
+    let url = validate_endpoint(value, EndpointPolicy::HttpsOnly)?;
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return Err(IssuanceProtocolError::InvalidOffer);
+    };
+    let canonical = if url.path() == "/" {
+        url.origin().ascii_serialization() == value
+    } else {
+        url.as_str() == value
+    };
+    if !canonical
+        || url.query().is_some()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || (url.path() != "/"
+            && (url.path().ends_with('/')
+                || url.path().contains("//")
+                || url
+                    .path()
+                    .split('/')
+                    .any(|segment| matches!(segment, "." | ".."))))
+    {
+        return Err(IssuanceProtocolError::InvalidOffer);
+    }
+    Ok(url)
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+fn well_known_url(issuer: &Url, name: &str) -> Result<Url, IssuanceProtocolError> {
+    let mut discovery = issuer.clone();
+    let tenant = (issuer.path() != "/")
+        .then_some(issuer.path())
+        .unwrap_or("");
+    discovery.set_path(&format!("/.well-known/{name}{tenant}"));
+    discovery.set_query(None);
+    discovery.set_fragment(None);
+    validate_endpoint(discovery.as_str(), EndpointPolicy::HttpsOnly)?;
+    Ok(discovery)
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+fn address_is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => {
+            let [a, b, c, _] = address.octets();
+            !(a == 0
+                || a == 10
+                || a == 127
+                || (a == 100 && (64..=127).contains(&b))
+                || (a == 169 && b == 254)
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 0 && c == 0)
+                || (a == 192 && b == 0 && c == 2)
+                || (a == 192 && b == 88 && c == 99)
+                || (a == 192 && b == 168)
+                || (a == 198 && matches!(b, 18 | 19))
+                || (a == 198 && b == 51 && c == 100)
+                || (a == 203 && b == 0 && c == 113)
+                || a >= 224)
+        }
+        IpAddr::V6(address) => {
+            let segments = address.segments();
+            address.to_ipv4_mapped().is_none()
+                && segments[0] & 0xe000 == 0x2000
+                && !(segments[0] == 0x2001
+                    && (segments[1] == 0
+                        || segments[1] == 2
+                        || segments[1] == 0x0db8
+                        || (0x10..=0x1f).contains(&segments[1])))
+                && segments[0] != 0x2002
+        }
+    }
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+async fn build_dynamic_public_client(issuer: &Url) -> Result<Client, IssuanceProtocolError> {
+    const MAX_RESOLVED_ADDRESSES: usize = 16;
+    let host = issuer
+        .host_str()
+        .ok_or(IssuanceProtocolError::InvalidOffer)?;
+    let port = issuer
+        .port_or_known_default()
+        .ok_or(IssuanceProtocolError::InvalidOffer)?;
+    let mut addresses =
+        tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| IssuanceProtocolError::Unavailable)?
+            .map_err(|_| IssuanceProtocolError::Unavailable)?
+            .collect::<Vec<SocketAddr>>();
+    addresses.sort_unstable();
+    addresses.dedup();
+    if addresses.is_empty()
+        || addresses.len() > MAX_RESOLVED_ADDRESSES
+        || addresses
+            .iter()
+            .any(|address| address.port() != port || !address_is_public(address.ip()))
+    {
+        return Err(IssuanceProtocolError::InvalidMetadata);
+    }
+    hardened_portal_http_builder(issuer)
+        .map_err(|_| IssuanceProtocolError::Unavailable)?
+        // TLS still authenticates `host`; only the already-validated DNS
+        // answers are eligible for this client's connections.
+        .resolve_to_addrs(host, &addresses)
+        .build()
+        .map_err(|_| IssuanceProtocolError::Unavailable)
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+fn validate_dynamic_endpoint(value: &str, issuer: &Url) -> Result<Url, IssuanceProtocolError> {
+    let endpoint = validate_endpoint(value, EndpointPolicy::HttpsOnly)?;
+    let tenant = issuer.path();
+    let tenant_match = tenant == "/"
+        || (endpoint.path().starts_with(tenant)
+            && endpoint.path().as_bytes().get(tenant.len()) == Some(&b'/'));
+    if endpoint.origin() != issuer.origin()
+        || endpoint.query().is_some()
+        || !tenant_match
+        || endpoint.path().contains("//")
+    {
+        return Err(IssuanceProtocolError::InvalidMetadata);
+    }
+    Ok(endpoint)
+}
+
 /// Strict one-profile HTTP implementation of the existing issuance port.
 pub struct PortalOid4vciClient {
     deployment: PortalDeploymentManifest,
@@ -779,6 +991,8 @@ pub struct PortalOid4vciClient {
     get_did: Arc<dyn GetDidRecordUseCase>,
     decoder: Arc<dyn PortalCredentialMaterialDecoder>,
     sessions: Mutex<BTreeMap<String, PortalPreparedSecret>>,
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    dynamic_preprod_issuers: bool,
     next_id: std::sync::atomic::AtomicU64,
 }
 
@@ -819,15 +1033,47 @@ impl PortalOid4vciClient {
         &self,
         request: PrepareIssuanceRequest,
     ) -> Result<PreparedCredentialOffer, IssuanceProtocolError> {
-        let offer = parse_portal_offer(&request.offer, self.deployment.issuer_origin())?;
-        let issuer_url = self.endpoint(ISSUER_METADATA_PATH)?;
-        let issuer_bytes = get_json(&self.client, issuer_url, MAX_METADATA_BYTES).await?;
-        let issuer_metadata =
-            parse_issuer_metadata(&issuer_bytes, EndpointPolicy::StandaloneLoopback)?;
+        let offer = parse_supported_portal_offer(&request.offer)?;
+        let configured = offer.issuer == self.deployment.issuer_origin;
+        #[cfg(not(feature = "development-dynamic-preprod-issuers"))]
+        if !configured {
+            return Err(IssuanceProtocolError::IssuerNotConfigured);
+        }
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        if !configured && !self.dynamic_preprod_issuers {
+            return Err(IssuanceProtocolError::IssuerNotConfigured);
+        }
+
+        let (client, issuer_url, authorization_url, endpoint_policy) = if configured {
+            (
+                self.client.clone(),
+                self.endpoint(ISSUER_METADATA_PATH)?,
+                self.endpoint("/.well-known/oauth-authorization-server")?,
+                EndpointPolicy::StandaloneLoopback,
+            )
+        } else {
+            #[cfg(feature = "development-dynamic-preprod-issuers")]
+            {
+                let issuer = validate_dynamic_public_issuer(&offer.issuer)?;
+                let client = build_dynamic_public_client(&issuer).await?;
+                let issuer_url = well_known_url(&issuer, "openid-credential-issuer")?;
+                let authorization_url = well_known_url(&issuer, "oauth-authorization-server")?;
+                (
+                    client,
+                    issuer_url,
+                    authorization_url,
+                    EndpointPolicy::HttpsOnly,
+                )
+            }
+            #[cfg(not(feature = "development-dynamic-preprod-issuers"))]
+            unreachable!("unconfigured issuers are rejected above")
+        };
+
+        let issuer_bytes = get_json(&client, issuer_url, MAX_METADATA_BYTES).await?;
+        let issuer_metadata = parse_issuer_metadata(&issuer_bytes, endpoint_policy)?;
         validate_portal_issuer_metadata_shape(&issuer_bytes)?;
         if issuer_metadata.issuer != offer.issuer
-            || issuer_metadata.issuer != self.deployment.issuer_origin
-            || issuer_metadata.authorization_servers != [self.deployment.issuer_origin.clone()]
+            || issuer_metadata.authorization_servers != [offer.issuer.clone()]
             || issuer_metadata.configurations.len() != 1
             || !issuer_metadata
                 .configurations
@@ -835,24 +1081,40 @@ impl PortalOid4vciClient {
         {
             return Err(IssuanceProtocolError::InvalidMetadata);
         }
-        validate_portal_endpoint(
-            &issuer_metadata.credential_endpoint,
-            self.deployment.issuer_origin(),
-            "/api/issuer/credentials",
-        )?;
-        validate_portal_endpoint(
-            &issuer_metadata.nonce_endpoint,
-            self.deployment.issuer_origin(),
-            "/api/issuer/nonce",
-        )?;
+        if configured {
+            validate_portal_endpoint(
+                &issuer_metadata.credential_endpoint,
+                self.deployment.issuer_origin(),
+                "/api/issuer/credentials",
+            )?;
+            validate_portal_endpoint(
+                &issuer_metadata.nonce_endpoint,
+                self.deployment.issuer_origin(),
+                "/api/issuer/nonce",
+            )?;
+        } else {
+            #[cfg(feature = "development-dynamic-preprod-issuers")]
+            {
+                let issuer = validate_dynamic_public_issuer(&offer.issuer)?;
+                validate_dynamic_endpoint(&issuer_metadata.credential_endpoint, &issuer)?;
+                validate_dynamic_endpoint(&issuer_metadata.nonce_endpoint, &issuer)?;
+            }
+        }
 
-        let authorization_url = self.endpoint("/.well-known/oauth-authorization-server")?;
-        let authorization_bytes =
-            get_json(&self.client, authorization_url, MAX_METADATA_BYTES).await?;
-        let authorization = parse_portal_authorization_metadata(
-            &authorization_bytes,
-            self.deployment.issuer_origin(),
-        )?;
+        let authorization_bytes = get_json(&client, authorization_url, MAX_METADATA_BYTES).await?;
+        let authorization = if configured {
+            parse_portal_authorization_metadata(
+                &authorization_bytes,
+                self.deployment.issuer_origin(),
+            )?
+        } else {
+            #[cfg(feature = "development-dynamic-preprod-issuers")]
+            {
+                parse_dynamic_authorization_metadata(&authorization_bytes, &offer.issuer)?
+            }
+            #[cfg(not(feature = "development-dynamic-preprod-issuers"))]
+            unreachable!("unconfigured issuers are rejected above")
+        };
         let display_names = offer
             .configuration_ids
             .iter()
@@ -872,6 +1134,8 @@ impl PortalOid4vciClient {
         .map_err(|_| IssuanceProtocolError::InvalidOffer)?;
         let id = self.next_id()?;
         let secret = PortalPreparedSecret {
+            client,
+            configured,
             profile_id: request.profile_id.as_str().to_owned(),
             issuer: offer.issuer,
             configuration_id: PORTAL_CONFIGURATION_ID.to_owned(),
@@ -929,12 +1193,8 @@ impl PortalOid4vciClient {
             return Err(IssuanceProtocolError::InvalidProof);
         }
 
-        validate_portal_endpoint(
-            &secret.token_endpoint,
-            self.deployment.issuer_origin(),
-            "/api/issuer/token",
-        )?;
-        let token_response = self
+        validate_prepared_endpoint(&secret, &secret.token_endpoint, "/api/issuer/token")?;
+        let token_response = secret
             .client
             .post(&secret.token_endpoint)
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -943,22 +1203,18 @@ impl PortalOid4vciClient {
                 ("pre-authorized_code", secret.pre_authorized_code.as_str()),
             ])
             .send()
-            .await
-            .map_err(|_| IssuanceProtocolError::Unavailable)?;
+            .await;
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        report_test_issuer_response(&secret, "token", &token_response);
+        let token_response = token_response.map_err(|_| IssuanceProtocolError::Unavailable)?;
         let token_bytes = read_json_response(token_response, MAX_TOKEN_BYTES).await?;
         let access_token = parse_token_response(&token_bytes)?;
 
-        validate_portal_endpoint(
-            &secret.nonce_endpoint,
-            self.deployment.issuer_origin(),
-            "/api/issuer/nonce",
-        )?;
-        let nonce_response = self
-            .client
-            .post(&secret.nonce_endpoint)
-            .send()
-            .await
-            .map_err(|_| IssuanceProtocolError::Unavailable)?;
+        validate_prepared_endpoint(&secret, &secret.nonce_endpoint, "/api/issuer/nonce")?;
+        let nonce_response = secret.client.post(&secret.nonce_endpoint).send().await;
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        report_test_issuer_response(&secret, "nonce", &nonce_response);
+        let nonce_response = nonce_response.map_err(|_| IssuanceProtocolError::Unavailable)?;
         let nonce_bytes = read_json_response(nonce_response, MAX_NONCE_BYTES).await?;
         let nonce = parse_nonce_response(&nonce_bytes)?;
 
@@ -986,9 +1242,9 @@ impl PortalOid4vciClient {
             },
         })
         .map_err(|_| IssuanceProtocolError::InvalidProof)?;
-        validate_portal_endpoint(
+        validate_prepared_endpoint(
+            &secret,
             &secret.credential_endpoint,
-            self.deployment.issuer_origin(),
             "/api/issuer/credentials",
         )?;
         let request_length = credential_request.len();
@@ -997,7 +1253,7 @@ impl PortalOid4vciClient {
                 credential_request,
             )))
         }));
-        let credential_response = self
+        let credential_response = secret
             .client
             .post(&secret.credential_endpoint)
             .bearer_auth(access_token.as_str())
@@ -1005,8 +1261,11 @@ impl PortalOid4vciClient {
             .header(CONTENT_LENGTH, request_length)
             .body(request_body)
             .send()
-            .await
-            .map_err(|_| IssuanceProtocolError::Unavailable)?;
+            .await;
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        report_test_issuer_response(&secret, "credential", &credential_response);
+        let credential_response =
+            credential_response.map_err(|_| IssuanceProtocolError::Unavailable)?;
         let response_bytes =
             Zeroizing::new(read_json_response(credential_response, MAX_CREDENTIAL_BYTES).await?);
         parse_portal_credential_response(
@@ -1098,10 +1357,7 @@ fn validate_managed_authentication_method(
     Ok(())
 }
 
-fn parse_portal_offer(
-    input: &str,
-    expected_origin: &str,
-) -> Result<ParsedOffer, IssuanceProtocolError> {
+fn parse_supported_portal_offer(input: &str) -> Result<ParsedOffer, IssuanceProtocolError> {
     let offer = parse_offer(input)?;
     let url = Url::parse(input).map_err(|_| IssuanceProtocolError::InvalidOffer)?;
     let pairs = url.query_pairs().collect::<Vec<_>>();
@@ -1147,10 +1403,54 @@ fn parse_portal_offer(
     if offer.configuration_ids != [PORTAL_CONFIGURATION_ID] {
         return Err(IssuanceProtocolError::UnsupportedCredential);
     }
+    Ok(offer)
+}
+
+#[cfg(test)]
+fn parse_portal_offer(
+    input: &str,
+    expected_origin: &str,
+) -> Result<ParsedOffer, IssuanceProtocolError> {
+    let offer = parse_supported_portal_offer(input)?;
     if offer.issuer != expected_origin {
         return Err(IssuanceProtocolError::IssuerNotConfigured);
     }
     Ok(offer)
+}
+
+#[cfg(feature = "development-dynamic-preprod-issuers")]
+fn parse_dynamic_authorization_metadata(
+    bytes: &[u8],
+    expected_issuer: &str,
+) -> Result<String, IssuanceProtocolError> {
+    let value = parse_strict_json(bytes)?;
+    let object = value
+        .as_object()
+        .ok_or(IssuanceProtocolError::InvalidMetadata)?;
+    exact_keys(
+        object,
+        &[
+            "grant_types_supported",
+            "issuer",
+            "pre-authorized_grant_anonymous_access_supported",
+            "token_endpoint",
+        ],
+        IssuanceProtocolError::InvalidMetadata,
+    )?;
+    if required_string(object, "issuer", 2_048)? != expected_issuer
+        || object
+            .get("pre-authorized_grant_anonymous_access_supported")
+            .and_then(Value::as_bool)
+            != Some(true)
+        || required_unique_strings(object, "grant_types_supported", 1, 256)?
+            != [PRE_AUTHORIZED_GRANT]
+    {
+        return Err(IssuanceProtocolError::InvalidMetadata);
+    }
+    let token = required_string(object, "token_endpoint", 2_048)?;
+    let issuer = validate_dynamic_public_issuer(expected_issuer)?;
+    validate_dynamic_endpoint(&token, &issuer)?;
+    Ok(token)
 }
 
 fn validate_portal_issuer_metadata_shape(bytes: &[u8]) -> Result<(), IssuanceProtocolError> {

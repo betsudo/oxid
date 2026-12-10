@@ -25,8 +25,9 @@ use oxid_adapter_custody_software::{
 use oxid_foundation::UnixTimestampMillis;
 use oxid_platform_ports::{ClockPort, RandomPort};
 use oxid_wallet_application::{
-    DeriveProtectedKeyRequest, GenerateProtectedKeyRequest, JUBJUB_COMPACT_BYTES,
-    PortableWalletBackup, WalletDerivedSecretUsePort, WalletHdPath, WalletHdPathComponent,
+    DeriveProtectedKeyRequest, DustRegistrationApprovalPort, DustRegistrationApprovalStep,
+    GenerateProtectedKeyRequest, JUBJUB_COMPACT_BYTES, PortableWalletBackup,
+    TrustedWalletApprovalError, WalletDerivedSecretUsePort, WalletHdPath, WalletHdPathComponent,
     WalletJubjubChallengeDeriver, WalletJubjubChallengeSignature, WalletJubjubChallengeSigningPort,
     WalletKeyDerivationPort, WalletKeyOperationPort, WalletOnboardingAuthorizationError,
     WalletOnboardingAuthorizationPort, WalletPortableBackupPort, WalletPortableBackupPortError,
@@ -34,9 +35,9 @@ use oxid_wallet_application::{
     WalletRootRecoveryPort, WalletRootSeed, WalletRootSeedKind, WalletSecurityPortError,
 };
 use oxid_wallet_domain::{
-    WalletKeyAlgorithm, WalletKeyDescriptor, WalletKeyLabel, WalletKeyPurpose, WalletKeyReference,
-    WalletProfileId, WalletProtectionClass, WalletProtectionState, WalletSecurityStatus,
-    WalletSignature,
+    ChainNetworkId, WalletDustRegistrationPreview, WalletKeyAlgorithm, WalletKeyDescriptor,
+    WalletKeyLabel, WalletKeyPurpose, WalletKeyReference, WalletProfileId, WalletProtectionClass,
+    WalletProtectionState, WalletSecurityStatus, WalletSignature,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize as _, Zeroizing};
@@ -375,6 +376,54 @@ pub struct MobileWalletSecurity<C, N, B = NativeMobileSealedVault> {
     operation_gate: Mutex<()>,
 }
 
+/// Device-present approval for the two public DUST registration transitions.
+pub struct MobileDustRegistrationApproval<C, N, B = NativeMobileSealedVault> {
+    network: ChainNetworkId,
+    security: Arc<MobileWalletSecurity<C, N, B>>,
+}
+
+impl<C, N, B> MobileDustRegistrationApproval<C, N, B> {
+    #[must_use]
+    pub const fn new(
+        network: ChainNetworkId,
+        security: Arc<MobileWalletSecurity<C, N, B>>,
+    ) -> Self {
+        Self { network, security }
+    }
+}
+
+impl<C: ClockPort, N: RandomPort, B: SealedVaultPort> DustRegistrationApprovalPort
+    for MobileDustRegistrationApproval<C, N, B>
+{
+    fn approve(
+        &self,
+        step: DustRegistrationApprovalStep,
+        profile: &WalletProfileId,
+        preview: &WalletDustRegistrationPreview,
+    ) -> Result<(), TrustedWalletApprovalError> {
+        let reason = match step {
+            DustRegistrationApprovalStep::Authorize => "Authorize this DUST registration",
+            DustRegistrationApprovalStep::Submit => "Submit this DUST registration",
+        };
+        if preview.network_id() != &self.network
+            || !matches!(self.network.as_str(), "preview" | "preprod")
+        {
+            return Err(TrustedWalletApprovalError::Denied);
+        }
+        // Unlock creates a fresh OS authentication context for this profile.
+        // The calling service binds and consumes the exact preview after it returns.
+        self.security
+            .unlock_with_reason(profile, reason)
+            .map(|_| ())
+            .map_err(|error| match error {
+                WalletSecurityPortError::AuthorizationDenied | WalletSecurityPortError::Locked => {
+                    TrustedWalletApprovalError::Denied
+                }
+                _ => TrustedWalletApprovalError::Unavailable,
+            })
+    }
+}
+
 impl<C, N> MobileWalletSecurity<C, N, NativeMobileSealedVault> {
     #[must_use]
     pub fn native(clock: Arc<C>, random: Arc<N>) -> Self {
@@ -397,6 +446,29 @@ impl<C, N, B> MobileWalletSecurity<C, N, B> {
         self.operation_gate
             .lock()
             .map_err(|_| WalletSecurityPortError::Unavailable)
+    }
+
+    fn unlock_with_reason(
+        &self,
+        profile_id: &WalletProfileId,
+        reason: &str,
+    ) -> Result<WalletSecurityStatus, WalletSecurityPortError>
+    where
+        B: SealedVaultPort,
+    {
+        let _gate = self.gate()?;
+        let plaintext = self
+            .backend
+            .unlock(profile_id, reason)
+            .map_err(map_vault_error)?;
+        let _vault = decode_vault(profile_id, &plaintext)?;
+        let state = self.backend.inspect(profile_id).map_err(map_vault_error)?;
+        match state {
+            SealedVaultState::Unlocked(protection) => {
+                Ok(mobile_status(WalletProtectionState::Unlocked, protection))
+            }
+            _ => Err(WalletSecurityPortError::Locked),
+        }
     }
 
     fn load_vault(
@@ -559,19 +631,7 @@ where
         &self,
         profile_id: &WalletProfileId,
     ) -> Result<WalletSecurityStatus, WalletSecurityPortError> {
-        let _gate = self.gate()?;
-        let plaintext = self
-            .backend
-            .unlock(profile_id, AUTHORIZATION_REASON)
-            .map_err(map_vault_error)?;
-        let _vault = decode_vault(profile_id, &plaintext)?;
-        let state = self.backend.inspect(profile_id).map_err(map_vault_error)?;
-        match state {
-            SealedVaultState::Unlocked(protection) => {
-                Ok(mobile_status(WalletProtectionState::Unlocked, protection))
-            }
-            _ => Err(WalletSecurityPortError::Locked),
-        }
+        self.unlock_with_reason(profile_id, AUTHORIZATION_REASON)
     }
 
     fn lock(
@@ -1602,6 +1662,107 @@ mod tests {
             WalletHdPathComponent::new(0, false).expect("index"),
         ])
         .expect("path")
+    }
+
+    fn dust_registration_preview(
+        network: &str,
+        state: oxid_wallet_domain::WalletTransactionDraftState,
+    ) -> WalletDustRegistrationPreview {
+        use oxid_wallet_domain::{
+            AssetBalance, AssetSymbol, ChainAccountId, ChainAsset, ChainAssetId,
+            WalletDustRegistrationPreview, WalletTransactionAuthorizationChallenge,
+            WalletTransactionDraftId, WalletTransactionFeeState,
+        };
+
+        let amount = |id, symbol, decimals| {
+            AssetBalance::new(
+                ChainAsset::new(
+                    ChainAssetId::parse(id).expect("asset"),
+                    AssetSymbol::parse(symbol).expect("symbol"),
+                    decimals,
+                ),
+                100,
+            )
+        };
+        WalletDustRegistrationPreview::new(
+            WalletTransactionDraftId::parse("dustreg_test").expect("draft"),
+            WalletTransactionAuthorizationChallenge::parse("dustauth_test").expect("challenge"),
+            ChainNetworkId::parse(network).expect("network"),
+            ChainAccountId::parse("midnight_account_0_0").expect("account"),
+            amount("midnight:night", "NIGHT", 6),
+            1,
+            amount("midnight:dust", "DUST", 15),
+            WalletTransactionFeeState::RequiresBalancing,
+            UnixTimestampMillis::new(1_700_003_600_000),
+            state,
+        )
+        .expect("preview")
+    }
+
+    #[test]
+    fn mobile_dust_approval_reauthenticates_each_transition() {
+        use oxid_wallet_domain::WalletTransactionDraftState::{Authorized, Prepared};
+
+        let backend = Arc::new(TestSealedVault::default());
+        let security = Arc::new(adapter(backend.clone()));
+        let profile = WalletProfileId::parse("profile_dust").expect("profile");
+        security.initialize(&profile).expect("initialized wallet");
+        let approval = MobileDustRegistrationApproval::new(
+            ChainNetworkId::parse("preprod").expect("network"),
+            security,
+        );
+        assert_eq!(
+            approval.approve(
+                DustRegistrationApprovalStep::Authorize,
+                &profile,
+                &dust_registration_preview("preprod", Prepared),
+            ),
+            Ok(())
+        );
+        backend.deny_unlock.store(true, Ordering::Relaxed);
+        assert_eq!(
+            approval.approve(
+                DustRegistrationApprovalStep::Submit,
+                &profile,
+                &dust_registration_preview("preprod", Authorized),
+            ),
+            Err(TrustedWalletApprovalError::Denied),
+        );
+        assert_eq!(
+            *backend.unlock_reasons.lock().expect("native prompts"),
+            [
+                "Authorize this DUST registration",
+                "Submit this DUST registration",
+            ],
+        );
+    }
+
+    #[test]
+    fn mobile_dust_approval_rejects_other_networks_before_prompting() {
+        use oxid_wallet_domain::WalletTransactionDraftState::Prepared;
+
+        let backend = Arc::new(TestSealedVault::default());
+        let security = Arc::new(adapter(backend.clone()));
+        let profile = WalletProfileId::parse("profile_dust").expect("profile");
+        let approval = MobileDustRegistrationApproval::new(
+            ChainNetworkId::parse("preview").expect("network"),
+            security,
+        );
+        assert_eq!(
+            approval.approve(
+                DustRegistrationApprovalStep::Authorize,
+                &profile,
+                &dust_registration_preview("preprod", Prepared),
+            ),
+            Err(TrustedWalletApprovalError::Denied),
+        );
+        assert!(
+            backend
+                .unlock_reasons
+                .lock()
+                .expect("native prompts")
+                .is_empty()
+        );
     }
 
     #[test]

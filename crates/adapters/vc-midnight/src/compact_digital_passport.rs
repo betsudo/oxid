@@ -52,7 +52,24 @@ pub struct MidnightCompactCredentialVerifier {
 struct CompactCredentialPolicy {
     resolver: Arc<dyn DidResolutionPort>,
     clock: Arc<dyn ClockPort>,
-    trust_anchor: DigitalPassportIssuerTrustAnchor,
+    trust: CompactIssuerTrust,
+}
+
+#[derive(Clone)]
+enum CompactIssuerTrust {
+    Anchored(DigitalPassportIssuerTrustAnchor),
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    DynamicPreprod,
+}
+
+impl CompactIssuerTrust {
+    fn network(&self) -> MidnightNetwork {
+        match self {
+            Self::Anchored(anchor) => anchor.network(),
+            #[cfg(feature = "development-dynamic-preprod-issuers")]
+            Self::DynamicPreprod => MidnightNetwork::Preprod,
+        }
+    }
 }
 
 impl MidnightCompactCredentialVerifier {
@@ -66,7 +83,26 @@ impl MidnightCompactCredentialVerifier {
             policy: Some(Arc::new(CompactCredentialPolicy {
                 resolver,
                 clock,
-                trust_anchor,
+                trust: CompactIssuerTrust::Anchored(trust_anchor),
+            })),
+        }
+    }
+
+    /// Development-only verification for an issuer learned from the signed
+    /// Compact credential. Trust still requires a fresh live PreProd DID
+    /// resolution, exact assertion membership, and equality between the
+    /// resolved Jubjub key and the already-validated detached proof key.
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    #[must_use]
+    pub fn with_dynamic_preprod_policy(
+        resolver: Arc<dyn DidResolutionPort>,
+        clock: Arc<dyn ClockPort>,
+    ) -> Self {
+        Self {
+            policy: Some(Arc::new(CompactCredentialPolicy {
+                resolver,
+                clock,
+                trust: CompactIssuerTrust::DynamicPreprod,
             })),
         }
     }
@@ -109,7 +145,7 @@ impl CredentialVerificationPort for MidnightCompactCredentialVerifier {
                 return inspect(signed_bytes, detached_proof);
             };
             let inspection =
-                inspect_in_network(signed_bytes, detached_proof, policy.trust_anchor.network())?;
+                inspect_in_network(signed_bytes, detached_proof, policy.trust.network())?;
             if inspection.verification.outcome() != VerificationOutcome::Valid {
                 return Ok(inspection);
             }
@@ -332,7 +368,7 @@ async fn inspect_policy(
     let credential = parse_credential(credential_bytes)?;
     let proof = parse_proof(detached_proof.ok_or(CredentialVerificationError::InvalidCredential)?)?;
     let issuer_did_value = did_from_contract_address(
-        policy.trust_anchor.network(),
+        policy.trust.network(),
         credential.issuer.did_contract_address,
     );
     let issuer_did = MidnightDid::parse(issuer_did_value.clone())
@@ -359,6 +395,25 @@ async fn inspect_policy(
             );
         }
     };
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    if matches!(policy.trust, CompactIssuerTrust::DynamicPreprod) {
+        if resolution.source() != oxid_identity_domain::DidResolutionSource::Live {
+            return policy_failure(
+                inspection,
+                VerificationOutcome::Invalid,
+                VerificationStageName::Issuer,
+                "issuer_resolution_not_live",
+            );
+        }
+        if resolution.document_metadata().deactivated == Some(true) {
+            return policy_failure(
+                inspection,
+                VerificationOutcome::Invalid,
+                VerificationStageName::Issuer,
+                "issuer_deactivated",
+            );
+        }
+    }
     if resolution.document().id() != &issuer_did {
         return policy_failure(
             inspection,
@@ -409,7 +464,7 @@ async fn inspect_policy(
     }
     let proof_key =
         point_bytes(proof.public_key).ok_or(CredentialVerificationError::InvalidCredential)?;
-    if !jwk_matches_proof(method.public_key_jwk(), &proof_key, &policy.trust_anchor) {
+    if !jwk_matches_proof(method.public_key_jwk(), &proof_key, &policy.trust) {
         return policy_failure(
             inspection,
             VerificationOutcome::Invalid,
@@ -450,10 +505,14 @@ async fn inspect_policy(
         );
     }
 
-    if !policy
-        .trust_anchor
-        .matches(&issuer_did_value, &credential.issuer.method_id, &proof_key)
-    {
+    let trusted = match &policy.trust {
+        CompactIssuerTrust::Anchored(anchor) => {
+            anchor.matches(&issuer_did_value, &credential.issuer.method_id, &proof_key)
+        }
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        CompactIssuerTrust::DynamicPreprod => true,
+    };
+    if !trusted {
         return policy_failure(
             inspection,
             VerificationOutcome::Invalid,
@@ -582,7 +641,7 @@ fn point_bytes(point: EmbeddedGroupAffine) -> Option<[u8; 64]> {
 fn jwk_matches_proof(
     jwk: &oxid_identity_domain::PublicJwk,
     proof_key: &[u8; 64],
-    trust_anchor: &DigitalPassportIssuerTrustAnchor,
+    trust: &CompactIssuerTrust,
 ) -> bool {
     if jwk.key_type() != JwkKeyType::Ec || jwk.curve() != JwkCurve::Jubjub {
         return false;
@@ -590,7 +649,13 @@ fn jwk_matches_proof(
     let Some(y) = jwk.y() else {
         return false;
     };
-    let decode = |value| trust_anchor.decode_jwk_coordinate(value);
+    let decode = |value| match trust {
+        CompactIssuerTrust::Anchored(anchor) => anchor.decode_jwk_coordinate(value),
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        CompactIssuerTrust::DynamicPreprod => {
+            midnight_did_domain::decode_jubjub_jwk_coordinate_to_little_endian(value, "Jubjub").ok()
+        }
+    };
     matches!((decode(jwk.x()), decode(y)), (Some(x), Some(y)) if x == proof_key[..32] && y == proof_key[32..])
 }
 
@@ -1073,12 +1138,11 @@ mod tests {
         .unwrap();
         assert!(anchor.matches(&did, &proof.signer.method_id, &proof_key));
         let resolved = PublicJwk::new(JwkKeyType::Ec, JwkCurve::Jubjub, x, Some(y)).unwrap();
-        assert!(jwk_matches_proof(&resolved, &proof_key, &anchor));
-        assert!(!jwk_matches_proof(
-            &resolved,
-            &proof_key,
-            &crate::standalone_digital_passport_issuer_trust_anchor()
-        ));
+        let ledger9_trust = CompactIssuerTrust::Anchored(anchor.clone());
+        assert!(jwk_matches_proof(&resolved, &proof_key, &ledger9_trust));
+        let standalone_trust =
+            CompactIssuerTrust::Anchored(crate::standalone_digital_passport_issuer_trust_anchor());
+        assert!(!jwk_matches_proof(&resolved, &proof_key, &standalone_trust));
         let legacy = PublicJwk::new(
             JwkKeyType::Ec,
             JwkCurve::Jubjub,
@@ -1086,7 +1150,7 @@ mod tests {
             Some(general_purpose::URL_SAFE_NO_PAD.encode(&proof_key[32..])),
         )
         .unwrap();
-        assert!(!jwk_matches_proof(&legacy, &proof_key, &anchor));
+        assert!(!jwk_matches_proof(&legacy, &proof_key, &ledger9_trust));
     }
 
     fn bound_request() -> BoundCredentialRequest {
@@ -1121,6 +1185,14 @@ mod tests {
         WrongKey,
         WrongNetworkDocument,
         Unavailable,
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        LiveValid,
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        LiveWrongKey,
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        LiveNotAssertionAuthorized,
+        #[cfg(feature = "development-dynamic-preprod-issuers")]
+        LiveDeactivated,
     }
 
     struct PolicyResolver(ResolverMode);
@@ -1144,30 +1216,57 @@ mod tests {
                     let proof = parse_proof(&super::super::standalone_compact_proof())
                         .expect("standalone proof");
                     let coordinates = point_bytes(proof.public_key).expect("issuer key");
-                    let x = if matches!(mode, ResolverMode::WrongKey) {
+                    let wrong_key = matches!(mode, ResolverMode::WrongKey) || {
+                        #[cfg(feature = "development-dynamic-preprod-issuers")]
+                        {
+                            matches!(mode, ResolverMode::LiveWrongKey)
+                        }
+                        #[cfg(not(feature = "development-dynamic-preprod-issuers"))]
+                        false
+                    };
+                    let x = if wrong_key {
                         [7_u8; 32]
                     } else {
                         coordinates[..32].try_into().expect("x")
                     };
-                    let y = if matches!(mode, ResolverMode::WrongKey) {
+                    let y = if wrong_key {
                         [9_u8; 32]
                     } else {
                         coordinates[32..].try_into().expect("y")
+                    };
+                    let (x, y) = if did.network() == MidnightNetwork::Preprod {
+                        (
+                            midnight_did_domain::encode_jubjub_jwk_coordinate_from_little_endian(
+                                &x, "x",
+                            )
+                            .expect("Ledger 9 x"),
+                            midnight_did_domain::encode_jubjub_jwk_coordinate_from_little_endian(
+                                &y, "y",
+                            )
+                            .expect("Ledger 9 y"),
+                        )
+                    } else {
+                        (
+                            general_purpose::URL_SAFE_NO_PAD.encode(x),
+                            general_purpose::URL_SAFE_NO_PAD.encode(y),
+                        )
                     };
                     let method = VerificationMethod::new(
                         &did,
                         "#issuer-key-1",
                         did.clone(),
-                        PublicJwk::new(
-                            JwkKeyType::Ec,
-                            JwkCurve::Jubjub,
-                            general_purpose::URL_SAFE_NO_PAD.encode(x),
-                            Some(general_purpose::URL_SAFE_NO_PAD.encode(y)),
-                        )
-                        .expect("JWK"),
+                        PublicJwk::new(JwkKeyType::Ec, JwkCurve::Jubjub, x, Some(y)).expect("JWK"),
                     )
                     .expect("method");
-                    let relationship = if matches!(mode, ResolverMode::NotAssertionAuthorized) {
+                    let unauthorized = matches!(mode, ResolverMode::NotAssertionAuthorized) || {
+                        #[cfg(feature = "development-dynamic-preprod-issuers")]
+                        {
+                            matches!(mode, ResolverMode::LiveNotAssertionAuthorized)
+                        }
+                        #[cfg(not(feature = "development-dynamic-preprod-issuers"))]
+                        false
+                    };
+                    let relationship = if unauthorized {
                         VerificationRelationship::Authentication
                     } else {
                         VerificationRelationship::AssertionMethod
@@ -1192,9 +1291,36 @@ mod tests {
                 .expect("document");
                 Ok(DidResolution::new(
                     document,
-                    DidDocumentMetadata::default(),
+                    DidDocumentMetadata {
+                        deactivated: {
+                            #[cfg(feature = "development-dynamic-preprod-issuers")]
+                            {
+                                matches!(mode, ResolverMode::LiveDeactivated).then_some(true)
+                            }
+                            #[cfg(not(feature = "development-dynamic-preprod-issuers"))]
+                            None
+                        },
+                        ..DidDocumentMetadata::default()
+                    },
                     DidResolutionMetadata::default(),
-                    DidResolutionSource::Standalone,
+                    {
+                        #[cfg(feature = "development-dynamic-preprod-issuers")]
+                        {
+                            if matches!(
+                                mode,
+                                ResolverMode::LiveValid
+                                    | ResolverMode::LiveWrongKey
+                                    | ResolverMode::LiveNotAssertionAuthorized
+                                    | ResolverMode::LiveDeactivated
+                            ) {
+                                DidResolutionSource::Live
+                            } else {
+                                DidResolutionSource::Standalone
+                            }
+                        }
+                        #[cfg(not(feature = "development-dynamic-preprod-issuers"))]
+                        DidResolutionSource::Standalone
+                    },
                 ))
             })
         }
@@ -1426,6 +1552,59 @@ mod tests {
                     .unwrap()
                     .starts_with("did:midnight:preview:")
             );
+        }
+    }
+
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    #[test]
+    fn dynamic_preprod_policy_requires_live_assertion_key_equality() {
+        let issued_at = 1_700_000_000;
+        let issued = issue_bound_standalone_credential(&bound_request(), issued_at).expect("issue");
+        let proof = issued.detached_proof.as_deref().expect("proof");
+
+        for (mode, outcome, reason) in [
+            (ResolverMode::LiveValid, VerificationOutcome::Valid, None),
+            (
+                ResolverMode::LiveWrongKey,
+                VerificationOutcome::Invalid,
+                Some("issuer_key_mismatch"),
+            ),
+            (
+                ResolverMode::LiveNotAssertionAuthorized,
+                VerificationOutcome::Invalid,
+                Some("method_not_assertion_authorized"),
+            ),
+            (
+                ResolverMode::Valid,
+                VerificationOutcome::Invalid,
+                Some("issuer_resolution_not_live"),
+            ),
+            (
+                ResolverMode::LiveDeactivated,
+                VerificationOutcome::Invalid,
+                Some("issuer_deactivated"),
+            ),
+        ] {
+            let verifier = MidnightCompactCredentialVerifier::with_dynamic_preprod_policy(
+                Arc::new(PolicyResolver(mode)),
+                Arc::new(FixedClock(issued_at + 1)),
+            );
+            let inspection = poll(verifier.inspect(&issued.signed_bytes, Some(proof)))
+                .expect("bounded verification");
+            assert_eq!(inspection.verification.outcome(), outcome);
+            assert_eq!(
+                inspection.metadata.issuer_did().split(':').nth(2),
+                Some("preprod")
+            );
+            if let Some(reason) = reason {
+                assert!(
+                    inspection
+                        .verification
+                        .stages()
+                        .iter()
+                        .any(|stage| { stage.reason_code() == Some(reason) })
+                );
+            }
         }
     }
 

@@ -120,9 +120,10 @@ one asset change, and outcome. Source, observed time and transaction identifiers
 remain accessible in the details.
 
 Settings opens as a single list of tasks, with Security, Backup and Recovery
-first. About and Diagnostics are independent destinations. About shows the
-app version and license. Diagnostics places refresh and clear beside the local
-event log and groups app capabilities in one expandable panel.
+first. Diagnostics places refresh and clear beside the local event log and
+groups app capabilities in one expandable panel. Network compatibility shows
+build and API versions, connection status, and a redacted diagnostic report.
+About is the last task and shows the app version and license.
 
 ## Screen map (delta from today)
 

@@ -52,6 +52,11 @@ public-portal = [
   "oxid-adapter-openid4vci/portal-http-mobile",
 ]
 preprod-portal = ["public-portal", "dep:oxid-adapter-mobile-native"]
+development-dynamic-preprod-issuers = [
+  "preprod-portal",
+  "oxid-adapter-openid4vci/development-dynamic-preprod-issuers",
+  "oxid-adapter-vc-midnight/development-dynamic-preprod-issuers",
+]
 mobile-portal-tailnet = [
   "mobile-portal",
   "oxid-adapter-did-midnight/tailnet-test-did-publication",

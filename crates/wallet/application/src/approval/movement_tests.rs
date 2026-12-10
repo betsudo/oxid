@@ -150,6 +150,85 @@ fn dust(field: usize) -> WalletDustRegistrationPreview {
     )
     .unwrap()
 }
+#[test]
+fn dust_registration_port_cannot_mint_other_approvals() {
+    struct DustOnly(Arc<Mutex<Vec<DustRegistrationApprovalStep>>>);
+    impl DustRegistrationApprovalPort for DustOnly {
+        fn approve(
+            &self,
+            step: DustRegistrationApprovalStep,
+            profile_id: &WalletProfileId,
+            preview: &WalletDustRegistrationPreview,
+        ) -> Result<(), TrustedWalletApprovalError> {
+            assert_eq!(profile_id, &profile());
+            assert_eq!(
+                preview,
+                &dust(if step == DustRegistrationApprovalStep::Authorize {
+                    0
+                } else {
+                    10
+                })
+            );
+            self.0.lock().unwrap().push(step);
+            Ok(())
+        }
+    }
+
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let approvals = WalletApprovalService::with_dust_registration_approval(
+        Arc::new(Clock::default()),
+        Arc::new(DustOnly(steps.clone())),
+    );
+    let authorize = WalletApprovalRequest::authorize_dust_registration(profile(), dust(0));
+    let submit = WalletApprovalRequest::submit_dust_registration(profile(), dust(10));
+    let authorized = approvals.request(&authorize).unwrap();
+    let submitted = approvals.request(&submit).unwrap();
+    assert_eq!(
+        approvals
+            .request(&WalletApprovalRequest::authorize_transfer(
+                profile(),
+                transfer(0)
+            ))
+            .unwrap_err(),
+        WalletApprovalError::Unavailable,
+    );
+    assert_eq!(
+        approvals
+            .request(&WalletApprovalRequest::submit_transfer(
+                profile(),
+                transfer(15)
+            ))
+            .unwrap_err(),
+        WalletApprovalError::Unavailable,
+    );
+    let digest = CanonicalApprovalDigest::from_sha256([1; 32]);
+    assert_eq!(
+        approvals
+            .request(&WalletApprovalRequest::sign_data(profile(), digest.clone()))
+            .unwrap_err(),
+        WalletApprovalError::Unavailable,
+    );
+    assert_eq!(
+        approvals
+            .request(&WalletApprovalRequest::delete_key(profile(), digest))
+            .unwrap_err(),
+        WalletApprovalError::Unavailable,
+    );
+    assert_eq!(
+        *steps.lock().unwrap(),
+        [
+            DustRegistrationApprovalStep::Authorize,
+            DustRegistrationApprovalStep::Submit
+        ],
+    );
+    assert_eq!(approvals.consume(&authorized, &authorize), Ok(()));
+    approvals.invalidate().unwrap();
+    assert_eq!(
+        approvals.consume(&submitted, &submit),
+        Err(WalletApprovalError::GenerationMismatch)
+    );
+}
+
 fn intents() -> Vec<WalletApprovalIntent> {
     vec![
         WalletApprovalRequest::authorize_transfer(profile(), transfer(0)).intent,

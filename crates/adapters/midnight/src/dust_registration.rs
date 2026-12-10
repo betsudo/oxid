@@ -328,6 +328,9 @@ where
         request: AuthorizeWalletDustRegistrationRequest,
     ) -> WalletDustRegistrationPreviewPortFuture<'a> {
         Box::pin(async move {
+            self.completer
+                .ensure_compatible()
+                .map_err(map_transaction_error)?;
             let key = (profile_id.clone(), request.draft_id.clone());
             let mut drafts = self
                 .dust_registration_drafts

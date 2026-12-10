@@ -16,15 +16,46 @@ use subxt::{
 };
 use tokio::time::timeout;
 
-use super::{indexer::verify_graphql_transport, submission::fetch_identified_chain_tip};
+use super::{
+    indexer::verify_graphql_transport,
+    public_network::{PublicNetworkAccess, PublicService},
+    submission::fetch_identified_chain_tip,
+};
 
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const NODE_ROUTE: &str = "wss://rpc.midnight-preprod.blockfrost.io";
 pub(crate) const INDEXER_ROUTE: &str = "https://midnight-preprod.blockfrost.io/api/v0";
 pub(crate) const INDEXER_SOCKET_ROUTE: &str = "wss://midnight-preprod.blockfrost.io/api/v0/ws";
 const PROJECT_PREFIX: &str = "nightpreprod";
-// Midnight 2.1.101 Ledger 9 runtime, paired with the pinned app cohort.
-const LEDGER9_RUNTIME_SPEC: u32 = 2_001_100;
+const INITIAL_LEDGER9_RUNTIME_SPEC: u32 = 2_001_100;
+// PreProd upgraded in place on 2026-12-08. The transaction version and
+// Midnight ledger codec version were unchanged across the upgrade.
+const PREPROD_LEDGER9_RUNTIME_SPEC: u32 = 2_001_300;
+const LEDGER9_TRANSACTION_VERSION: u32 = 4;
+
+pub(crate) enum PublicChainPreflight<'a> {
+    Preview,
+    Preprod(&'a MidnightPreprodCredential),
+}
+
+impl PublicChainPreflight<'_> {
+    const fn credential(&self) -> Option<&MidnightPreprodCredential> {
+        match self {
+            Self::Preview => None,
+            Self::Preprod(credential) => Some(credential),
+        }
+    }
+
+    fn accepts_runtime(&self, node_spec: u32, transaction_version: u32, indexer_spec: u32) -> bool {
+        node_spec == indexer_spec
+            && transaction_version == LEDGER9_TRANSACTION_VERSION
+            && matches!(
+                (self, node_spec),
+                (_, INITIAL_LEDGER9_RUNTIME_SPEC)
+                    | (Self::Preprod(_), PREPROD_LEDGER9_RUNTIME_SPEC)
+            )
+    }
+}
 
 /// A provider credential supplied to native transport at runtime.
 #[derive(PartialEq, Eq)]
@@ -68,6 +99,7 @@ pub(crate) struct MidnightTransportRoute<'a> {
     endpoint: &'a str,
     credential: Option<&'a MidnightPreprodCredential>,
     mixed_eras: bool,
+    access: Option<(&'a PublicNetworkAccess, PublicService)>,
 }
 
 impl<'a> MidnightTransportRoute<'a> {
@@ -79,7 +111,17 @@ impl<'a> MidnightTransportRoute<'a> {
             endpoint,
             credential,
             mixed_eras: false,
+            access: None,
         }
+    }
+
+    pub(crate) fn with_public_access(
+        mut self,
+        access: Option<&'a PublicNetworkAccess>,
+        service: PublicService,
+    ) -> Self {
+        self.access = access.map(|access| (access, service));
+        self
     }
 
     pub(crate) fn with_mixed_eras(mut self, mixed_eras: bool) -> Self {
@@ -99,7 +141,16 @@ impl<'a> MidnightTransportRoute<'a> {
         let preprod = self.endpoint == INDEXER_ROUTE
             || self.endpoint == INDEXER_SOCKET_ROUTE
             || is_preprod_node_route(self.endpoint);
-        match (preprod, self.credential) {
+        let admitted = self
+            .access
+            .map(|(access, service)| access.credential_for(service))
+            .transpose()
+            .map_err(|()| MidnightPreprodPreflightError::NodeUnavailable)?;
+        let credential = match admitted {
+            Some(ref credential) => credential.as_deref(),
+            None => self.credential,
+        };
+        match (preprod, credential) {
             (true, Some(credential)) => credential.headers(),
             (true, None) => Err(MidnightPreprodPreflightError::InvalidCredential),
             (false, Some(_)) => Err(MidnightPreprodPreflightError::InvalidRoute),
@@ -177,7 +228,7 @@ pub async fn preflight_blockfrost_preprod(
         indexer_url,
         indexer_websocket_url,
         genesis_hash,
-        Some(credential),
+        PublicChainPreflight::Preprod(credential),
     )
     .await
 }
@@ -187,10 +238,11 @@ pub(crate) async fn verify_public_chain(
     indexer_url: &str,
     indexer_websocket_url: &str,
     genesis_hash: &[u8; 32],
-    credential: Option<&MidnightPreprodCredential>,
+    network: PublicChainPreflight<'_>,
 ) -> Result<u64, MidnightPublicChainPreflightError> {
     use MidnightPublicChainPreflightError as Error;
 
+    let credential = network.credential();
     let node_headers = MidnightTransportRoute::new(node_url, credential).headers()?;
     let client = timeout(
         PREFLIGHT_TIMEOUT,
@@ -231,8 +283,11 @@ pub(crate) async fn verify_public_chain(
     .await
     .map_err(|_| Error::NodeUnavailable)?
     .map_err(|_| Error::NodeUnavailable)?;
-    if node_runtime.spec_version != LEDGER9_RUNTIME_SPEC || indexed_runtime != LEDGER9_RUNTIME_SPEC
-    {
+    if !network.accepts_runtime(
+        node_runtime.spec_version,
+        node_runtime.transaction_version,
+        indexed_runtime,
+    ) {
         return Err(Error::IncompatibleRuntime);
     }
     verify_graphql_transport(MidnightTransportRoute::new(
@@ -250,6 +305,64 @@ mod tests {
 
     fn credential() -> MidnightPreprodCredential {
         MidnightPreprodCredential::new(format!("{PROJECT_PREFIX}{}", "A".repeat(32))).unwrap()
+    }
+
+    #[test]
+    fn public_chain_runtime_requires_exact_network_attestation() {
+        let credential = credential();
+        let preprod = PublicChainPreflight::Preprod(&credential);
+        let preview = PublicChainPreflight::Preview;
+
+        assert!(preprod.accepts_runtime(2_001_100, 4, 2_001_100));
+        assert!(preprod.accepts_runtime(2_001_300, 4, 2_001_300));
+        assert!(preview.accepts_runtime(2_001_100, 4, 2_001_100));
+        assert!(!preview.accepts_runtime(2_001_300, 4, 2_001_300));
+        assert!(!preprod.accepts_runtime(2_001_300, 4, 2_001_100));
+        assert!(!preprod.accepts_runtime(2_001_100, 4, 2_001_300));
+        assert!(!preprod.accepts_runtime(2_001_300, 5, 2_001_300));
+        assert!(!preprod.accepts_runtime(2_001_301, 4, 2_001_301));
+        assert!(!preprod.accepts_runtime(1_000_300, 4, 1_000_300));
+    }
+
+    #[tokio::test]
+    #[ignore = "read-only live check; requires a PreProd Blockfrost project ID"]
+    async fn live_preprod_runtime_preflight_and_unsigned_call() {
+        let credential = MidnightPreprodCredential::new(
+            std::env::var("MIDNIGHT_BLOCKFROST_PREPROD_PROJECT_ID").expect("PreProd project ID"),
+        )
+        .expect("valid PreProd project ID");
+        let genesis =
+            hex::decode("df831b09a8baa92badf47762ce5ac439b7e47e3ed3d39600cfdd44fad552361b")
+                .expect("PreProd genesis");
+        let height = preflight_blockfrost_preprod(
+            NODE_ROUTE,
+            INDEXER_ROUTE,
+            INDEXER_SOCKET_ROUTE,
+            &genesis.try_into().expect("32-byte genesis"),
+            &credential,
+        )
+        .await
+        .expect("authenticated PreProd runtime and indexer transports");
+        assert!(height > 0);
+
+        let node = connect_json_rpc_websocket_with_headers(
+            NODE_ROUTE,
+            credential.headers().expect("PreProd headers"),
+        )
+        .await
+        .expect("authenticated PreProd node");
+        let client = subxt::OnlineClient::<SubstrateConfig>::from_rpc_client(RpcClient::new(node))
+            .await
+            .expect("current PreProd runtime metadata");
+        let call = subxt::dynamic::tx(
+            "Midnight",
+            "send_mn_transaction",
+            vec![subxt::dynamic::Value::from_bytes([0])],
+        );
+        let _draft = client
+            .tx()
+            .create_unsigned(&call)
+            .expect("encode unsigned call");
     }
 
     #[test]
