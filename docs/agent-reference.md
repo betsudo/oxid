@@ -361,22 +361,16 @@ not authorization or binary removal; a licensed removal needs a separately
 reviewed thin-app Cargo feature. Runtime or environment-selected brands remain
 forbidden. Every real pack directory is auto-enumerated by Nix and the
 repository UI gate.
-ADR-0093 keeps secret mode inside Dioxus as process-local render state. It
-defaults masked, permits one generation-bound 30-second global reveal, and
-re-arms after background/resume or successful initialization/unlock. Mark only
-reviewed already-public strings with `privacy-value`/`privacy-qr`; never alter
-application DTOs, persisted state, diagnostics, or headless responses. Exact
-transfer, Vault, issuance, presentation, and SIOPv2 authorization objects must
-remain unmasked and state `Details shown for authorization.` New private UI
-surfaces must extend the reviewed matrix rather than use broad page-level
-masking that could hide consent inputs.
-ADR-0094 owns the separate OS snapshot boundary. `ScreenPrivacyPort` carries
-only one boolean and closed payload-free failures. Android sets/clears
-`FLAG_SECURE`; iOS adds an opaque overlay only while the scene is backgrounded
-and must never claim foreground screenshot blocking. Settings and credential
-routes force protection for backup-secret and local-reveal surfaces. Native
-failure cannot unmask Dioxus or affect wallet authority. Physical-device and
-multi-scene evidence remains issue #32.
+ADR-0093 keeps privacy mode inside Dioxus as process-local render state. It
+starts off on a fresh process. Only the Settings → Preferences switch changes
+it. Mark reviewed public strings with `privacy-value` or `privacy-qr`. Keep
+exact transfer, Vault, issuance, presentation, and SIOPv2 authorization
+objects visible. New private display surfaces extend the reviewed matrix.
+ADR-0094 owns native screen protection. `ScreenPrivacyPort` carries the same
+switch value and closed payload-free failures. Android sets or clears
+`FLAG_SECURE`. iOS covers app-switcher previews while enabled. Navigation and
+lifecycle events preserve the session choice. Native failure leaves the render
+mask and wallet authority intact.
 ADR-0095 makes the capability manifest a UI-neutral, closed public projection.
 `capabilities/application` is the only source for both headless
 `system.capabilities` and the opt-in Dioxus developer viewer. Select the viewer

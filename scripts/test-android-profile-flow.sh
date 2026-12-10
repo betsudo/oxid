@@ -211,7 +211,7 @@ background_to_android_home() {
     fi
     sleep 0.2
   done
-  echo "Android did not background Oxid before the secret-mode lifecycle assertion." >&2
+  echo "Android did not background Oxid before the privacy-mode lifecycle assertion." >&2
   return 1
 }
 
@@ -270,27 +270,37 @@ assert_screen_privacy_flag() {
   fi
   if [ "$expected" = "protected" ]; then
     if [ "$flag_secure_set" -ne 1 ]; then
-      echo "Android secret mode did not set FLAG_SECURE." >&2
+      echo "Android Privacy mode did not set FLAG_SECURE." >&2
       exit 1
     fi
   elif [ "$flag_secure_set" -eq 1 ]; then
-    echo "Android explicit reveal did not clear FLAG_SECURE." >&2
+    echo "Android Privacy mode is off but FLAG_SECURE is still set." >&2
     exit 1
   fi
 }
 
+wait_for_main_activity
+assert_screen_privacy_flag unprotected
 oxid_android_test_credential_authorize "$adb_command" "$device" &
 onboarding_authorizer=$!
-run_webview_wallet_flow privacy-reveal
+run_webview_wallet_flow privacy-enable
 wait "$onboarding_authorizer"
 onboarding_authorizer=""
+assert_screen_privacy_flag protected
+background_to_android_home
+"$adb_command" -s "$device" shell am start -W \
+  -n io.medianox.oxid/dev.dioxus.main.MainActivity >/dev/null
+wait_for_main_activity
+run_webview_wallet_flow privacy-enabled
+assert_screen_privacy_flag protected
+run_webview_wallet_flow privacy-disable
 assert_screen_privacy_flag unprotected
 background_to_android_home
 "$adb_command" -s "$device" shell am start -W \
   -n io.medianox.oxid/dev.dioxus.main.MainActivity >/dev/null
 wait_for_main_activity
-run_webview_wallet_flow privacy-rearmed
-assert_screen_privacy_flag protected
+run_webview_wallet_flow privacy-disabled
+assert_screen_privacy_flag unprotected
 run_webview_wallet_flow flow
 
 chooser_state="$($adb_command -s "$device" shell dumpsys activity activities 2>/dev/null || true)"
@@ -358,6 +368,7 @@ active_profile_id="$(jq -r '.activeProfileId' <<<"$profile_document")"
   -n io.medianox.oxid/dev.dioxus.main.MainActivity >/dev/null
 sleep 2
 run_webview_wallet_flow restored
+assert_screen_privacy_flag unprotected
 
 restored_document="$($adb_command -s "$device" shell run-as io.medianox.oxid \
   cat files/oxid/wallet-profiles.json)"

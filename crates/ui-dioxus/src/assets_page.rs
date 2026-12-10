@@ -520,12 +520,6 @@ pub(super) fn AssetsPage(
                                     .await
                                     {
                                         Ok(updated_security) => {
-                                            if matches!(
-                                                security.state_name(),
-                                                "Uninitialized" | "Locked"
-                                            ) {
-                                                secret_mode.rearm();
-                                            }
                                             let service = services.sync_selected_wallet_realm();
                                             activate_state.set(AccountPageState::Ready {
                                                 networks: networks.clone(),

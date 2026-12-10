@@ -24,7 +24,6 @@ class MainActivity : WryActivity() {
     override val handleBackNavigation: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        oxidMobilePlugin.protectScreenBeforePause()
         captureIdentityLink(intent)
         super.onCreate(savedInstanceState)
         applicationBackCallback = object : OnBackPressedCallback(true) {
@@ -54,13 +53,11 @@ class MainActivity : WryActivity() {
     }
 
     override fun onResume() {
-        oxidMobilePlugin.resumeScreenPrivacy()
         super.onResume()
         Log.i("OxidLifecycle", "android_resumed")
     }
 
     override fun onPause() {
-        oxidMobilePlugin.protectScreenBeforePause()
         OxidMobilePlugin.captureScanHostSuspended()
         super.onPause()
         Log.i("OxidLifecycle", "android_paused")

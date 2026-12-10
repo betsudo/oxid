@@ -35,6 +35,7 @@ mod profile_quick_switcher;
 #[cfg(feature = "proof-benchmark")]
 mod proof_benchmark;
 mod receive;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod screen_privacy;
 mod secret_mode;
 mod selected_realm_sync;
@@ -209,10 +210,7 @@ use header_menu::{GlobalApplicationMenu, GlobalMenuAction, GlobalMenuTrigger, He
 use labels as ui;
 use passport_vault::PassportVaultPage;
 use profile_quick_switcher::{ProfilePage, ProfileSwitcherMenu, profile_switch_is_allowed};
-#[cfg(target_os = "ios")]
-use screen_privacy::protect_suspended_snapshot;
-use screen_privacy::route_forces_screen_privacy;
-use secret_mode::{SecretModeController, SecretModeState, SessionPrivacyCard};
+use secret_mode::{SecretModeController, SessionPrivacyCard};
 #[cfg(test)]
 use selected_realm_sync::{
     dust_progress_percent, dust_sync_note, non_native_shielded_balances, selected_realm_chain_tip,
@@ -3465,7 +3463,7 @@ fn WalletApp() -> Element {
     let demo_drawer_open = use_signal(|| false);
     #[cfg(feature = "ui-profile-demo")]
     let demo_bootstrap_state = use_signal(DemoBootstrapState::default);
-    let secret_mode = SecretModeController::new(use_signal(SecretModeState::default));
+    let secret_mode = SecretModeController::new(use_signal(|| false));
     let mut pending_identity_request = use_signal(|| None::<PendingIdentityRequest>);
     let pending_payment_request = use_signal(|| None::<PendingPaymentRequest>);
     let manual_credential_review_lock = use_signal(|| false);
@@ -3499,68 +3497,42 @@ fn WalletApp() -> Element {
         });
     });
 
-    let screen_privacy = services.screen_privacy();
     #[cfg(any(target_os = "ios", target_os = "android"))]
-    let screen_privacy_for_lifecycle = Arc::clone(&screen_privacy);
-    #[cfg(target_os = "android")]
     {
-        let screen_privacy = Arc::clone(&screen_privacy);
-        // Complete the native foreground handshake on a cold mount, including
-        // mounts that missed the host's initial Resumed event.
+        let screen_privacy = services.screen_privacy();
+        let diagnostic_events = Arc::clone(&services.diagnostic_events);
         use_effect(move || {
-            let _ = screen_privacy.set_protected(true);
+            screen_privacy::apply_screen_privacy(
+                screen_privacy.as_ref(),
+                diagnostic_events.as_ref(),
+                secret_mode.is_masked(),
+            );
         });
-    }
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    let diagnostic_events_for_lifecycle = Arc::clone(&services.diagnostic_events);
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    let realm_lifecycle_for_app_events = services.reconcile_wallet_realm_lifecycle();
-    use_effect(move || {
-        let screen_privacy_enabled =
-            secret_mode.is_masked() || route_forces_screen_privacy(navigation.read().current());
-        // Snapshot protection is best-effort on unsupported desktop/web
-        // targets. The render-only mask remains effective independently.
-        let _ = screen_privacy.set_protected(screen_privacy_enabled);
-    });
 
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    {
-        dioxus::mobile::use_wry_event_handler(move |event, _target| {
-            match event {
-                dioxus::mobile::tao::event::Event::Opened { .. } => {
-                    identity_link_wake.set(identity_link_wake().wrapping_add(1));
-                }
-                dioxus::mobile::tao::event::Event::Suspended => {
-                    diagnostic_events_for_lifecycle.record(
-                        DiagnosticCode::WalletLifecycleSuspended,
-                        DiagnosticSeverity::Info,
-                    );
-                    // Android protects its snapshot in MainActivity.onPause.
-                    // iOS still needs the scene overlay armed before suspension.
-                    #[cfg(target_os = "ios")]
-                    protect_suspended_snapshot(
-                        screen_privacy_for_lifecycle.as_ref(),
-                        diagnostic_events_for_lifecycle.as_ref(),
-                    );
-                    wallet_realm_lifecycle::background(&realm_lifecycle_for_app_events);
-                }
-                dioxus::mobile::tao::event::Event::Resumed => {
-                    diagnostic_events_for_lifecycle.record(
-                        DiagnosticCode::WalletLifecycleResumed,
-                        DiagnosticSeverity::Info,
-                    );
-                    identity_link_wake.set(identity_link_wake().wrapping_add(1));
-                    realm_lifecycle_wake.set(realm_lifecycle_wake().resumed());
-                    #[cfg(all(target_os = "android", debug_assertions))]
-                    eprintln!("oxid_wallet_lifecycle android_foreground_dispatched");
-                    // Android only accepts an unprotect request after a protected
-                    // policy update in the current foreground generation.
-                    #[cfg(target_os = "android")]
-                    let _ = screen_privacy_for_lifecycle.set_protected(true);
-                    secret_mode.rearm();
-                }
-                _ => {}
+        let diagnostic_events_for_lifecycle = Arc::clone(&services.diagnostic_events);
+        let realm_lifecycle_for_app_events = services.reconcile_wallet_realm_lifecycle();
+        dioxus::mobile::use_wry_event_handler(move |event, _target| match event {
+            dioxus::mobile::tao::event::Event::Opened { .. } => {
+                identity_link_wake.set(identity_link_wake().wrapping_add(1));
             }
+            dioxus::mobile::tao::event::Event::Suspended => {
+                diagnostic_events_for_lifecycle.record(
+                    DiagnosticCode::WalletLifecycleSuspended,
+                    DiagnosticSeverity::Info,
+                );
+                wallet_realm_lifecycle::background(&realm_lifecycle_for_app_events);
+            }
+            dioxus::mobile::tao::event::Event::Resumed => {
+                diagnostic_events_for_lifecycle.record(
+                    DiagnosticCode::WalletLifecycleResumed,
+                    DiagnosticSeverity::Info,
+                );
+                identity_link_wake.set(identity_link_wake().wrapping_add(1));
+                realm_lifecycle_wake.set(realm_lifecycle_wake().resumed());
+                #[cfg(all(target_os = "android", debug_assertions))]
+                eprintln!("oxid_wallet_lifecycle android_foreground_dispatched");
+            }
+            _ => {}
         });
     }
 
@@ -3831,7 +3803,6 @@ fn WalletApp() -> Element {
                     profile_monogram,
                     switching_allowed: profile_switch_is_allowed(active_route),
                     on_selected: move |profile| {
-                        secret_mode.rearm();
                         profile_session.set(ProfileSessionState::Active(profile));
                         realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
                         navigation.write().select_primary(PrimaryDestination::Home);
@@ -3843,14 +3814,9 @@ fn WalletApp() -> Element {
 
             if header_menu() == HeaderMenu::Global {
                 GlobalApplicationMenu {
-                    secret_mode,
                     on_action: move |action: GlobalMenuAction| {
                         header_menu.set(HeaderMenu::Closed);
-                        if action == GlobalMenuAction::SessionPrivacy {
-                            secret_mode.toggle();
-                        } else if let Some(route) = action.route() {
-                            navigation.write().push(route);
-                        }
+                        navigation.write().push(action.route());
                     },
                 }
             }
@@ -4051,7 +4017,6 @@ fn WalletApp() -> Element {
                         ProfilePage {
                             active_profile: active_profile.clone(),
                             on_selected: move |profile| {
-                                secret_mode.rearm();
                                 profile_session.set(ProfileSessionState::Active(profile));
                                 realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
                                 navigation.write().select_primary(PrimaryDestination::Home);
@@ -9081,8 +9046,6 @@ fn SettingsPage(
                                 security_state.set(SecurityCapabilityState::Loading);
                                 spawn(async move {
                                     let state = status.state_name();
-                                    let rearm_after_success =
-                                        matches!(state, "Uninitialized" | "Locked");
                                     let result = run_ui_blocking(move || {
                                         match state {
                                             "Uninitialized" => Some(
@@ -9100,11 +9063,6 @@ fn SettingsPage(
                                         }
                                     })
                                     .await;
-                                    if rearm_after_success
-                                        && matches!(&result, Ok(Some(Ok(_))))
-                                    {
-                                        secret_mode.rearm();
-                                    }
                                     security_state.set(match result {
                                         Ok(Some(result)) => result.map_or_else(
                                             |error| {
@@ -9494,10 +9452,7 @@ fn SettingsPage(
                 WalletRootRecoveryForm {
                     profile,
                     lifecycle_wake,
-                    on_recovered: move |profile| {
-                        secret_mode.rearm();
-                        on_root_recovered.call(profile);
-                    },
+                    on_recovered: on_root_recovered,
                 }
             }
         }
@@ -9765,11 +9720,11 @@ mod tests {
             Route::DeveloperDiagnostics,
         ];
         assert_eq!(Route::Developer.title(), "Developer tools");
-        assert!(developer_routes.into_iter().all(|route| {
-            route.primary().is_none()
-                && is_developer_route(route)
-                && !route_forces_screen_privacy(route)
-        }));
+        assert!(
+            developer_routes
+                .into_iter()
+                .all(|route| { route.primary().is_none() && is_developer_route(route) })
+        );
 
         let mut navigation = RouteStack::default();
         navigation.push(Route::Developer);

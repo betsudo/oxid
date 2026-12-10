@@ -140,11 +140,6 @@ pub(crate) fn WalletOnboarding(
     let mut authorization_in_flight = use_signal(|| false);
     let mut authorized_resume = use_signal(|| None::<u64>);
 
-    let screen_privacy = services.screen_privacy();
-    use_effect(move || {
-        let _ = screen_privacy.set_protected(true);
-    });
-
     let suspend = onboarding.cancel.clone();
     use_effect(move || {
         let generation = lifecycle_wake();

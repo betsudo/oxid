@@ -42,19 +42,19 @@ impl GlobalMenuAction {
         match self {
             Self::Settings => "Settings",
             Self::BackupRecovery => "Backup & recovery",
-            Self::SessionPrivacy => "Session privacy",
+            Self::SessionPrivacy => "Privacy mode",
             #[cfg(feature = "ui-profile-dev")]
             Self::DeveloperTools => "Developer tools",
         }
     }
 
-    pub(super) const fn route(self) -> Option<Route> {
+    pub(super) const fn route(self) -> Route {
         match self {
-            Self::Settings => Some(Route::Settings),
-            Self::BackupRecovery => Some(Route::BackupRecovery),
-            Self::SessionPrivacy => None,
+            Self::Settings => Route::Settings,
+            Self::BackupRecovery => Route::BackupRecovery,
+            Self::SessionPrivacy => Route::Preferences,
             #[cfg(feature = "ui-profile-dev")]
-            Self::DeveloperTools => Some(Route::Developer),
+            Self::DeveloperTools => Route::Developer,
         }
     }
 }
@@ -92,15 +92,7 @@ pub(super) fn GlobalMenuTrigger(open: bool, on_toggle: EventHandler<MouseEvent>)
 }
 
 #[component]
-pub(super) fn GlobalApplicationMenu(
-    secret_mode: SecretModeController,
-    on_action: EventHandler<GlobalMenuAction>,
-) -> Element {
-    let privacy_status = if secret_mode.is_masked() {
-        "Private values hidden"
-    } else {
-        "Private values revealed"
-    };
+pub(super) fn GlobalApplicationMenu(on_action: EventHandler<GlobalMenuAction>) -> Element {
     rsx! {
         nav {
             id: "global-application-menu",
@@ -109,28 +101,14 @@ pub(super) fn GlobalApplicationMenu(
             aria_label: "Global application menu",
             p { class: "global-menu__heading", "Application" }
             for action in GLOBAL_MENU_ACTIONS {
-                if action == GlobalMenuAction::SessionPrivacy {
-                    button {
-                        class: "global-menu__item",
-                        r#type: "button",
-                        role: "menuitemcheckbox",
-                        "data-global-action": "{action.label()}",
-                        aria_label: "{action.label()}, {privacy_status}",
-                        aria_checked: if secret_mode.is_masked() { "true" } else { "false" },
-                        onclick: move |_| on_action.call(action),
-                        span { "{action.label()}" }
-                        small { "{privacy_status}" }
-                    }
-                } else {
-                    button {
-                        class: "global-menu__item",
-                        r#type: "button",
-                        role: "menuitem",
-                        "data-global-action": "{action.label()}",
-                        autofocus: action == GlobalMenuAction::Settings,
-                        onclick: move |_| on_action.call(action),
-                        "{action.label()}"
-                    }
+                button {
+                    class: "global-menu__item",
+                    r#type: "button",
+                    role: "menuitem",
+                    "data-global-action": "{action.label()}",
+                    autofocus: action == GlobalMenuAction::Settings,
+                    onclick: move |_| on_action.call(action),
+                    "{action.label()}"
                 }
             }
         }
@@ -169,18 +147,18 @@ mod tests {
 
         assert_eq!(
             &labels[..3],
-            ["Settings", "Backup & recovery", "Session privacy"]
+            ["Settings", "Backup & recovery", "Privacy mode"]
         );
-        assert_eq!(GlobalMenuAction::Settings.route(), Some(Route::Settings));
+        assert_eq!(GlobalMenuAction::Settings.route(), Route::Settings);
         assert_eq!(
             GlobalMenuAction::BackupRecovery.route(),
-            Some(Route::BackupRecovery)
+            Route::BackupRecovery
         );
-        assert_eq!(GlobalMenuAction::SessionPrivacy.route(), None);
+        assert_eq!(GlobalMenuAction::SessionPrivacy.route(), Route::Preferences);
         assert!(
             GLOBAL_MENU_ACTIONS
                 .into_iter()
-                .all(|action| !matches!(action.route(), Some(Route::Profile | Route::Home)))
+                .all(|action| !matches!(action.route(), Route::Profile | Route::Home))
         );
     }
 
@@ -189,7 +167,7 @@ mod tests {
     fn developer_profile_adds_only_the_guarded_tools_shortcut() {
         assert_eq!(GLOBAL_MENU_ACTIONS.len(), 4);
         assert_eq!(GLOBAL_MENU_ACTIONS[3].label(), "Developer tools");
-        assert_eq!(GLOBAL_MENU_ACTIONS[3].route(), Some(Route::Developer));
+        assert_eq!(GLOBAL_MENU_ACTIONS[3].route(), Route::Developer);
     }
 
     #[cfg(feature = "ui-profile-demo")]
