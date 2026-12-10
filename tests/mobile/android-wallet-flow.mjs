@@ -6,8 +6,8 @@ const endpoint = process.argv[2];
 const mode = process.argv[3] ?? "flow";
 const backupRecoverySecret = "oxidandroidbackup2026";
 
-if (!endpoint || !["flow", "close-receive", "live-account", "prepare-live-account-touch", "live-account-after-touch", "live-account-restarted", "restored", "app-link", "privacy-reveal", "privacy-rearmed", "backup-export", "backup-recover", "developer", "demo", "native-authorize", "native-custody", "native-restored"].includes(mode)) {
-  throw new Error("usage: node android-wallet-flow.mjs <cdp-websocket-url> <flow|close-receive|live-account|prepare-live-account-touch|live-account-after-touch|live-account-restarted|restored|app-link|privacy-reveal|privacy-rearmed|backup-export|backup-recover|developer|demo|native-authorize|native-custody|native-restored>");
+if (!endpoint || !["flow", "close-receive", "live-account", "prepare-live-account-touch", "live-account-after-touch", "live-account-restarted", "restored", "app-link", "privacy-enable", "privacy-enabled", "privacy-disable", "privacy-disabled", "backup-export", "backup-recover", "developer", "demo", "native-authorize", "native-custody", "native-restored"].includes(mode)) {
+  throw new Error("usage: node android-wallet-flow.mjs <cdp-websocket-url> <flow|close-receive|live-account|prepare-live-account-touch|live-account-after-touch|live-account-restarted|restored|app-link|privacy-enable|privacy-enabled|privacy-disable|privacy-disabled|backup-export|backup-recover|developer|demo|native-authorize|native-custody|native-restored>");
 }
 
 const socket = new WebSocket(endpoint);
@@ -189,6 +189,20 @@ async function openWallet() {
   await clickButton("Wallet");
 }
 
+async function assertWalletPrivacy(enabled) {
+  await waitFor(
+    `(() => {
+      const value = document.querySelector('.wallet-balance');
+      const mode = document.querySelector('.app-shell')?.getAttribute('data-secret-mode');
+      return mode === ${JSON.stringify(enabled ? "masked" : "revealed")}
+        && value?.getAttribute('aria-hidden') === ${JSON.stringify(String(enabled))}
+        && (getComputedStyle(value).color === 'rgba(0, 0, 0, 0)') === ${enabled}
+        && (!${enabled} || getComputedStyle(value, '::after').content.includes('••••'));
+    })()`,
+    enabled ? "masked wallet balance" : "visible wallet balance",
+  );
+}
+
 async function waitForWalletAddresses() {
   await waitFor(
     `Boolean(document.querySelector('button[aria-label="Copy Unshielded receive address"]'))`,
@@ -313,20 +327,20 @@ async function clickConfirmation(label) {
   }
 }
 
-async function clickCheckboxById(identifier) {
+async function clickCheckboxById(identifier, expected = true) {
   const selector = `#${identifier}`;
   await waitFor(
     `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
     `checkbox ${identifier}`,
   );
-  const checked = await evaluate(`(() => {
+  const matched = await evaluate(`(() => {
     const element = document.querySelector(${JSON.stringify(selector)});
-    if (!element) return false;
-    if (!element.checked) element.click();
-    return element.checked;
+    if (!element || element.disabled) return false;
+    if (element.checked !== ${expected}) element.click();
+    return element.checked === ${expected};
   })()`);
-  if (!checked) {
-    throw new Error(`checkbox ${identifier} could not be selected`);
+  if (!matched) {
+    throw new Error(`checkbox ${identifier} did not reach checked=${expected}`);
   }
 }
 
@@ -415,46 +429,26 @@ try {
       "demo full-chain and per-action completion",
     );
     process.stdout.write(`${JSON.stringify({ mode, ...modal, ...review, safeSetup: true })}\n`);
-  } else if (mode === "privacy-reveal") {
-    await createFreshProfile();
+  } else if (mode === "privacy-enable" || mode === "privacy-disable") {
+    const enabled = mode === "privacy-enable";
+    if (enabled) {
+      await createFreshProfile();
+      await openWallet();
+      await assertWalletPrivacy(false);
+    }
+    await clickButtonByLabel("Open global application menu");
+    await clickGlobalAction("Privacy mode");
+    await waitFor(
+      `document.querySelector('#privacy-mode')?.checked === ${!enabled}`,
+      "privacy switch reflects the previous setting",
+    );
+    await clickCheckboxById("privacy-mode", enabled);
+    await clickButtonByLabel("Go back");
     await openWallet();
-    await waitFor(
-      `(() => {
-        const value = document.querySelector('.wallet-balance');
-        return document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'revealed'
-          && value && value.getAttribute('aria-hidden') === 'false'
-          && getComputedStyle(value).color !== 'rgba(0, 0, 0, 0)';
-      })()`,
-      "balance visible by default",
-    );
-    await clickButtonByLabel("Open global application menu");
-    await clickGlobalAction("Session privacy");
-    await waitFor(
-      `document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'masked'`,
-      "explicitly enabled privacy mode",
-    );
-    await waitFor(
-      `(() => {
-        const value = document.querySelector('.privacy-value');
-        if (!value) return false;
-        return getComputedStyle(value).color === 'rgba(0, 0, 0, 0)'
-          && getComputedStyle(value, '::after').content.includes('••••');
-      })()`,
-      "visually masked private value",
-    );
-    await clickButtonByLabel("Open global application menu");
-    await clickGlobalAction("Session privacy");
-    await waitFor(
-      `document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'revealed'
-        && !Boolean(document.querySelector('#global-application-menu'))`,
-      "explicit timed secret-mode reveal",
-    );
-    process.stdout.write(`${JSON.stringify({ mode, revealed: true })}\n`);
-  } else if (mode === "privacy-rearmed") {
-    await waitFor(
-      `document.querySelector('.app-shell')?.getAttribute('data-secret-mode') === 'masked'`,
-      "background-rearmed secret mode",
-    );
+    await assertWalletPrivacy(enabled);
+    process.stdout.write(`${JSON.stringify({ mode, enabled })}\n`);
+  } else if (mode === "privacy-enabled" || mode === "privacy-disabled") {
+    const enabled = mode === "privacy-enabled";
     for (const destination of ["Home", "Wallet"]) {
       await clickButton(destination);
       await waitFor(
@@ -464,7 +458,8 @@ try {
         5_000,
       );
     }
-    process.stdout.write(`${JSON.stringify({ mode, rearmed: true, navigationResponsive: true })}\n`);
+    await assertWalletPrivacy(enabled);
+    process.stdout.write(`${JSON.stringify({ mode, enabled, navigationResponsive: true })}\n`);
   } else if (mode === "backup-export") {
     await createFreshProfile();
     await openWallet();

@@ -33,10 +33,7 @@ final class LifecycleRecoveryTests: XCTestCase {
     }
 
     @MainActor
-    private func revealAndAssertConsistentProjection(_ application: XCUIApplication) {
-        if !application.staticTexts["5.00"].exists {
-            togglePrivacy(in: application)
-        }
+    private func assertConsistentProjection(_ application: XCUIApplication) {
         XCTAssertTrue(application.staticTexts["5.00"].waitForExistence(timeout: 10))
         XCTAssertTrue(application.staticTexts["NIGHT"].exists)
         XCTAssertTrue(application.staticTexts["Shielded NIGHT"].exists)
@@ -57,23 +54,6 @@ final class LifecycleRecoveryTests: XCTestCase {
             synchronizationDetails.tap()
         }
         XCTAssertTrue(protectedNotes.waitForExistence(timeout: 10))
-    }
-
-    @MainActor
-    private func togglePrivacy(in application: XCUIApplication) {
-        // WebKit may expose ARIA menu controls as buttons, menu buttons, or
-        // checkboxes on different iOS runtimes. Select by the stable
-        // accessible name instead of coupling the diagnostic to that mapping.
-        let menu = application.descendants(matching: .any)[
-            "Open global application menu"
-        ]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        menu.tap()
-        let privacy = application.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH[c] %@", "Session privacy")
-        ).firstMatch
-        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
-        privacy.tap()
     }
 
     @MainActor
@@ -129,8 +109,7 @@ final class LifecycleRecoveryTests: XCTestCase {
         }
         let initialGeneration = assertAutomaticReconciliation(application)
         XCTAssertGreaterThanOrEqual(initialGeneration, 0)
-        togglePrivacy(in: application)
-        revealAndAssertConsistentProjection(application)
+        assertConsistentProjection(application)
 
         XCUIDevice.shared.press(.home)
         RunLoop.current.run(until: Date().addingTimeInterval(2))
@@ -138,10 +117,9 @@ final class LifecycleRecoveryTests: XCTestCase {
         XCTAssertTrue(application.descendants(matching: .any)[
             "Open global application menu"
         ].waitForExistence(timeout: 15))
-        XCTAssertFalse(application.staticTexts["5.00"].exists)
         let foregroundGeneration = assertAutomaticReconciliation(application)
         XCTAssertGreaterThan(foregroundGeneration, initialGeneration)
-        revealAndAssertConsistentProjection(application)
+        assertConsistentProjection(application)
 
         application.terminate()
         application.launch()
@@ -151,7 +129,7 @@ final class LifecycleRecoveryTests: XCTestCase {
         // the newly launched process proves that its own startup boundary ran;
         // only boundaries within the same process must be monotonic.
         XCTAssertGreaterThan(relaunchedGeneration, 0)
-        revealAndAssertConsistentProjection(application)
+        assertConsistentProjection(application)
 
         try writeClosedDiagnostic()
     }

@@ -125,19 +125,23 @@ test("shared Android profile callers own the native authorization ceremony", asy
   );
 });
 
-test("Android privacy automation uses the current global application menu", async () => {
-  const flow = await readFile(
-    path.join(root, "tests", "mobile", "android-wallet-flow.mjs"),
-    "utf8",
-  );
-  const start = flow.indexOf('mode === "privacy-reveal"');
+test("Android privacy automation verifies both switch values through background and resume", async () => {
+  const [flow, smoke] = await Promise.all([
+    readFile(path.join(root, "tests", "mobile", "android-wallet-flow.mjs"), "utf8"),
+    readFile(path.join(root, "scripts", "test-android-profile-flow.sh"), "utf8"),
+  ]);
+  const start = flow.indexOf('mode === "privacy-enable" || mode === "privacy-disable"');
   const end = flow.indexOf('mode === "backup-export"', start);
   const privacy = flow.slice(start, end);
 
-  assert.match(privacy, /await openWallet\(\)/);
-  assert.match(privacy, /Open global application menu/);
-  assert.match(privacy, /clickGlobalAction\("Session privacy"\)/);
-  assert.doesNotMatch(privacy, /Show private values for 30 seconds|Hide private values/);
+  assert.match(privacy, /assertWalletPrivacy\(false\)/);
+  assert.match(privacy, /clickGlobalAction\("Privacy mode"\)/);
+  assert.match(privacy, /clickCheckboxById\("privacy-mode", enabled\)/);
+  assert.match(privacy, /assertWalletPrivacy\(enabled\)/);
+  assert.match(smoke, /privacy-enable\n[\s\S]*assert_screen_privacy_flag protected\nbackground_to_android_home/);
+  assert.match(smoke, /privacy-enabled\nassert_screen_privacy_flag protected/);
+  assert.match(smoke, /privacy-disable\nassert_screen_privacy_flag unprotected\nbackground_to_android_home/);
+  assert.match(smoke, /privacy-disabled\nassert_screen_privacy_flag unprotected/);
 });
 
 test("Android header controls retain stable accessibility names", async () => {
@@ -154,10 +158,8 @@ test("Android header controls retain stable accessibility names", async () => {
   assert.match(header, /class: "visually-hidden"/);
   assert.match(maestro, /tapOn: "Switch wallet profile"/);
   assert.match(maestro, /tapOn: "Open global application menu"/);
-  assert.match(maestro, /tapOn: "Session privacy\.\*"/);
+  assert.match(maestro, /tapOn: "Privacy mode"/);
   assert.match(maestro, /takeScreenshot: lunar-aegis-android-03-home-public-revealed/);
-  assert.match(maestro, /Private values revealed/);
-  assert.match(maestro, /Private values hidden/);
   assert.match(maestro, /tapOn: "Settings"/);
   assert.match(maestro, /assertVisible: "Settings"/);
 });

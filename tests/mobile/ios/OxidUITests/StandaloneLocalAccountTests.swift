@@ -63,16 +63,6 @@ final class StandaloneLocalAccountTests: XCTestCase {
         application.buttons["Close Receive"].firstMatch.tap()
         application.buttons["Wallet"].tap()
 
-        let menu = application.descendants(matching: .any)[
-            "Open global application menu"
-        ]
-        XCTAssertTrue(menu.waitForExistence(timeout: 10))
-        menu.tap()
-        let privacy = application.descendants(matching: .any).matching(
-            NSPredicate(format: "label BEGINSWITH[c] %@", "Session privacy")
-        ).firstMatch
-        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
-        privacy.tap()
         XCTAssertTrue(application.staticTexts["50000"].waitForExistence(timeout: 30))
 
         XCTAssertFalse(
