@@ -446,3 +446,7 @@ mod tests {
         assert!(access.write_runtime().is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "public_network_tests.rs"]
+mod transport_tests;

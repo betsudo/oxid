@@ -150,7 +150,7 @@ ndk-context = { version = "=0.1.1" }
 p256 = { version = "=0.14.0", default-features = false, features = ["ecdsa"] }
 proptest = { version = "=1.11.0", default-features = false, features = ["std"] }
 qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_arrays = { version = "=0.2.0" }
 serde_bytes = { version = "=0.11.19" }
 serde_json = { version = "=1.0.157" }

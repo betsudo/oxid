@@ -2,7 +2,7 @@
 
 - Projects: [Serde](https://github.com/serde-rs/serde) and
   [serde_json](https://github.com/serde-rs/json)
-- Selected versions: Serde 1.0.229 and serde_json 1.0.157, exactly pinned in the
+- Selected versions: Serde 1.0.230 and serde_json 1.0.157, exactly pinned in the
   workspace and `Cargo.lock`
 - License: MIT OR Apache-2.0
 - Maintenance/activity: established 1.x projects; version changes remain
