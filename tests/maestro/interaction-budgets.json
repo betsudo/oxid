@@ -52,7 +52,7 @@
       "useCaseId": "receive-and-fund-night",
       "scenarioId": "home-receive-send-blocked",
       "state": "ready",
-      "flowSha256": "af54774c4a93cd2d1fd94957d0d27c2e62524e16e439f785c255cf06d4bd06bb",
+      "flowSha256": "57a4038f207036aadba7847a46f006a5c2d928e61ba26a8a8f9c90d4dc11aab7",
       "observed": {"entryTaps": 1, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
       "countedActions": [
         {"kind": "entry-tap", "label": "Receive"}
@@ -63,7 +63,7 @@
       "useCaseId": "send-night",
       "scenarioId": "home-receive-send-blocked",
       "state": "blocked",
-      "flowSha256": "af54774c4a93cd2d1fd94957d0d27c2e62524e16e439f785c255cf06d4bd06bb",
+      "flowSha256": "57a4038f207036aadba7847a46f006a5c2d928e61ba26a8a8f9c90d4dc11aab7",
       "observed": {"entryTaps": 1, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
       "countedActions": [
         {"kind": "entry-tap", "label": "Send"}

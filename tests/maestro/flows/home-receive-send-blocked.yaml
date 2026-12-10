@@ -7,7 +7,7 @@ name: home receive send entry
 - assertVisible: "Receive assets"
 - tapOn: "Close Receive"
 - tapOn: "Send"
-- assertVisible: "SEND NIGHT"
+- assertVisible: "Recipient address"
 - runFlow:
     when:
       platform: Android

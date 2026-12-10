@@ -42,7 +42,7 @@ name: Lunar Aegis iOS simulated holder journey
 - takeScreenshot: lunar-aegis-ios-04-receive
 - tapOn: "Close Receive"
 - tapOn: "Send"
-- assertVisible: "SEND NIGHT"
+- assertVisible: "Recipient address"
 - takeScreenshot: lunar-aegis-ios-05-send-entry
 - tapOn: "Go back"
 - assertVisible: "Open Wallet for .*"

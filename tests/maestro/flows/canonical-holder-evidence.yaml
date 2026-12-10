@@ -21,7 +21,7 @@ name: canonical iOS public holder evidence
 - takeScreenshot: lunar-aegis-ios-04-receive
 - tapOn: "Close Receive"
 - tapOn: "Send"
-- assertVisible: "SEND NIGHT"
+- assertVisible: "Recipient address"
 - takeScreenshot: lunar-aegis-ios-05-send-entry
 - tapOn: "Go back"
 - tapOn: "Documents"

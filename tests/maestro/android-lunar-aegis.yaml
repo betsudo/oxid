@@ -62,7 +62,7 @@ androidWebViewHierarchy: devtools
 - tapOn: "Close Receive"
 - assertVisible: "Open Wallet for .*"
 - tapOn: "Send"
-- assertVisible: "SEND NIGHT"
+- assertVisible: "Recipient address"
 - tapOn: "Go back"
 - assertVisible: "Open Wallet for .*"
 - tapOn: "Documents"
