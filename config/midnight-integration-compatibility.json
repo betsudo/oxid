@@ -46,7 +46,7 @@
     },
     "nativeIdentity": {
       "repository": "https://github.com/betsudo/midnight-identity",
-      "revision": "cf4013b6385aff62a47d986202e7ee8541f60444",
+      "revision": "70272468ad28c4d0040e03f918c9a4661f650af2",
       "packageVersion": "0.5.0",
       "mergeRequiredBeforeRelease": true
     }

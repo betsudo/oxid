@@ -4987,7 +4987,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-domain"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
+source = "git+https://github.com/betsudo/midnight-identity?rev=70272468ad28c4d0040e03f918c9a4661f650af2#70272468ad28c4d0040e03f918c9a4661f650af2"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -5001,7 +5001,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-jubjub-schnorr"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
+source = "git+https://github.com/betsudo/midnight-identity?rev=70272468ad28c4d0040e03f918c9a4661f650af2#70272468ad28c4d0040e03f918c9a4661f650af2"
 dependencies = [
  "hex",
  "midnight-transient-crypto 3.1.0",
@@ -5013,7 +5013,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-method"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
+source = "git+https://github.com/betsudo/midnight-identity?rev=70272468ad28c4d0040e03f918c9a4661f650af2#70272468ad28c4d0040e03f918c9a4661f650af2"
 dependencies = [
  "blake2",
  "hex",
@@ -5027,7 +5027,7 @@ dependencies = [
 [[package]]
 name = "midnight-did-runtime"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
+source = "git+https://github.com/betsudo/midnight-identity?rev=70272468ad28c4d0040e03f918c9a4661f650af2#70272468ad28c4d0040e03f918c9a4661f650af2"
 dependencies = [
  "async-trait",
  "blake2",
@@ -5595,7 +5595,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-families"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
+source = "git+https://github.com/betsudo/midnight-identity?rev=70272468ad28c4d0040e03f918c9a4661f650af2#70272468ad28c4d0040e03f918c9a4661f650af2"
 dependencies = [
  "midnight-base-crypto 1.1.1",
  "midnight-compact-runtime",
@@ -5606,7 +5606,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-proof"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
+source = "git+https://github.com/betsudo/midnight-identity?rev=70272468ad28c4d0040e03f918c9a4661f650af2#70272468ad28c4d0040e03f918c9a4661f650af2"
 dependencies = [
  "midnight-did-jubjub-schnorr",
  "midnight-transient-crypto 3.1.0",
@@ -5619,7 +5619,7 @@ dependencies = [
 [[package]]
 name = "midnight-vc-runtime"
 version = "0.5.0"
-source = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444#cf4013b6385aff62a47d986202e7ee8541f60444"
+source = "git+https://github.com/betsudo/midnight-identity?rev=70272468ad28c4d0040e03f918c9a4661f650af2#70272468ad28c4d0040e03f918c9a4661f650af2"
 dependencies = [
  "midnight-base-crypto 1.1.1",
  "midnight-compact-runtime",

@@ -12,7 +12,7 @@
     };
     # Immutable Ledger 9 DID/VC source. Release requires it on develop.
     midnight-identity-ledger9 = {
-      url = "git+https://github.com/betsudo/midnight-identity?rev=cf4013b6385aff62a47d986202e7ee8541f60444&ref=develop&submodules=1";
+      url = "git+https://github.com/betsudo/midnight-identity?rev=70272468ad28c4d0040e03f918c9a4661f650af2&ref=develop&submodules=1";
       flake = false;
     };
     midnight-zkir-ledger9.url = "github:betsudo/midnight-zkir/13b5770a5182eb06520ded803065190e5ede3d47";
