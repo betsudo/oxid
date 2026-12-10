@@ -59,13 +59,12 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         home.tap()
         XCTAssertTrue(
-            application.staticTexts["Continue your work"].waitForExistence(timeout: 15)
+            application.buttons["Open Wallet for Local (undeployed)"].waitForExistence(timeout: 15)
         )
         for action in ["Receive", "Send", "Present"] {
             XCTAssertTrue(application.buttons[action].exists)
         }
-        XCTAssertTrue(application.buttons["Open Wallet for Local (undeployed)"].exists)
-        XCTAssertTrue(application.buttons["Open newest document"].exists)
+        XCTAssertTrue(application.buttons["Open Documents"].exists)
         XCTAssertFalse(application.buttons["Open Passport Vault"].exists)
         XCTAssertTrue(application.buttons["Open wallet security settings"].exists)
         XCTAssertTrue(application.buttons["See all activity"].exists)
@@ -80,7 +79,8 @@ final class ProfileFlowTests: XCTestCase {
         if activate.waitForExistence(timeout: 3) {
             activate.tap()
         }
-        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 30))
+        XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 30))
+        WalletOnboardingFixture.openWalletNetworkDetails(in: application)
         XCTAssertTrue(application.staticTexts["Up to date"].waitForExistence(timeout: 30))
         XCTAssertTrue(application.staticTexts["DUST"].waitForExistence(timeout: 10))
         XCTAssertTrue(application.staticTexts["NIGHT"].waitForExistence(timeout: 10))
@@ -110,22 +110,26 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(preferences.waitForExistence(timeout: 10))
         preferences.tap()
 
-        // WebKit may expose aria-pressed buttons as switches on iOS while
-        // preserving the accessible label and activation behavior.
+        let privacy = application.descendants(matching: .any)["Privacy mode"]
+        let hide = application.descendants(matching: .any)["Hide private values now"]
+        XCTAssertTrue(privacy.waitForExistence(timeout: 10))
         let reveal = application.descendants(matching: .any)[
             "Reveal private values for 10 minutes"
         ]
+        XCTAssertFalse(reveal.exists)
+        XCTAssertFalse(hide.exists)
+        privacy.tap()
         XCTAssertTrue(reveal.waitForExistence(timeout: 10))
         reveal.tap()
-        XCTAssertTrue(
-            application.descendants(matching: .any)["Hide private values now"]
-                .waitForExistence(timeout: 5)
-        )
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
 
         XCUIDevice.shared.press(.home)
         application.activate()
         XCTAssertTrue(reveal.waitForExistence(timeout: 10))
-        XCTAssertFalse(application.descendants(matching: .any)["Hide private values now"].exists)
+        XCTAssertFalse(hide.exists)
+        privacy.tap()
+        XCTAssertFalse(reveal.exists)
+        XCTAssertFalse(hide.exists)
     }
 
     @MainActor
@@ -194,6 +198,7 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(application.buttons["Receive"].waitForExistence(timeout: 5))
 
         application.buttons["Wallet"].tap()
+        application.buttons["Send"].tap()
         XCTAssertTrue(useReceiveAddress.waitForExistence(timeout: 10))
         scrollTo(useReceiveAddress, in: application)
         useReceiveAddress.tap()
@@ -479,7 +484,7 @@ final class ProfileFlowTests: XCTestCase {
         if activateAccount.waitForExistence(timeout: 2) {
             activateAccount.tap()
             XCTAssertTrue(
-                application.buttons["Use my receive address"].waitForExistence(timeout: 15)
+                WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 15)
             )
         }
         application.buttons["Documents"].tap()
@@ -716,8 +721,7 @@ final class ProfileFlowTests: XCTestCase {
         }
 
         XCTAssertTrue(
-            application.buttons["Copy Unshielded receive address"]
-                .waitForExistence(timeout: 15)
+            WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 15)
         )
         application.buttons["Home"].tap()
         application.buttons["Receive"].tap()

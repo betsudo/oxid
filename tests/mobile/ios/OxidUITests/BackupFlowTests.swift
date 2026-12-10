@@ -154,7 +154,7 @@ final class BackupFlowTests: XCTestCase {
         let activate = application.buttons["Activate protected Midnight account"]
         XCTAssertTrue(activate.waitForExistence(timeout: 30))
         activate.tap()
-        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 90))
+        XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 90))
 
         application.buttons["Documents"].tap()
         application.buttons["Manage identities"].tap()
@@ -305,8 +305,7 @@ final class BackupFlowTests: XCTestCase {
         )
         application.buttons["Wallet"].tap()
         XCTAssertTrue(
-            application.buttons["Copy Unshielded receive address"]
-                .waitForExistence(timeout: 30)
+            WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 30)
         )
         XCTAssertTrue(
             application.buttons["Copy Shielded receive address"]

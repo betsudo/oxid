@@ -804,11 +804,60 @@ pub enum DidPublicationState {
     Unknown,
 }
 
+/// Wallet-local text for a DID inventory entry. This is separate from the public document.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DidLocalDetails {
+    name: String,
+    description: Option<String>,
+}
+
+impl DidLocalDetails {
+    pub const MAX_NAME_CHARS: usize = 80;
+    pub const MAX_DESCRIPTION_CHARS: usize = 240;
+
+    pub fn new(name: &str, description: &str) -> Result<Self, &'static str> {
+        let name = name.trim();
+        let description = description.trim();
+        if name.is_empty()
+            || name.chars().count() > Self::MAX_NAME_CHARS
+            || name.chars().any(char::is_control)
+        {
+            return Err("Enter a name between 1 and 80 characters.");
+        }
+        if description.chars().count() > Self::MAX_DESCRIPTION_CHARS
+            || description
+                .chars()
+                .any(|character| character.is_control() && character != '\n')
+        {
+            return Err("Enter a description of up to 240 characters.");
+        }
+        Ok(Self {
+            name: name.to_owned(),
+            description: (!description.is_empty()).then(|| description.to_owned()),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+}
+
+impl std::fmt::Debug for DidLocalDetails {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("DidLocalDetails(<redacted>)")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DidRecord {
     profile_id: IdentityProfileId,
     resolution: DidResolution,
     publication_state: DidPublicationState,
+    local_details: Option<DidLocalDetails>,
 }
 
 impl DidRecord {
@@ -818,6 +867,7 @@ impl DidRecord {
             profile_id,
             resolution,
             publication_state: DidPublicationState::Unknown,
+            local_details: None,
         }
     }
     #[must_use]
@@ -825,6 +875,17 @@ impl DidRecord {
         self.publication_state = publication_state;
         self
     }
+    #[must_use]
+    pub fn with_local_details(mut self, details: Option<DidLocalDetails>) -> Self {
+        self.local_details = details;
+        self
+    }
+
+    #[must_use]
+    pub const fn local_details(&self) -> Option<&DidLocalDetails> {
+        self.local_details.as_ref()
+    }
+
     #[must_use]
     pub const fn profile_id(&self) -> &IdentityProfileId {
         &self.profile_id

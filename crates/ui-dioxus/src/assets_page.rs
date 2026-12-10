@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::selected_realm_sync::AccountSyncCard;
+use super::selected_realm_sync::{AccountSyncCard, WalletSyncOverview};
 use super::*;
 
 pub(super) fn load_account_page(services: &WalletUiServices, profile_id: &str) -> AccountPageState {
@@ -106,6 +106,9 @@ pub(super) fn AssetsPage(
     send_entry: bool,
     pending_payment_request: Signal<Option<PendingPaymentRequest>>,
     on_realm_changed: EventHandler<()>,
+    on_receive: EventHandler<MouseEvent>,
+    on_send: EventHandler<MouseEvent>,
+    on_select_primary: EventHandler<PrimaryDestination>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
     let WalletRealmProjectionWake(mut projection_wake) =
@@ -115,7 +118,8 @@ pub(super) fn AssetsPage(
     #[cfg(not(feature = "preprod-observation"))]
     let observation_only = false;
     let mut state = use_signal(|| AccountPageState::Loading);
-    let mut realm_with_current_dust = use_signal(|| None::<String>);
+    let mut sync_overview = use_signal(|| None::<WalletSyncOverview>);
+    let mut network_details_open = use_signal(|| false);
     let profile_id = active_profile.id.clone();
     let services_for_load = services.clone();
     use_effect(move || {
@@ -171,6 +175,7 @@ pub(super) fn AssetsPage(
             else {
                 return;
             };
+            sync_overview.set(None);
             let services = services.clone();
             let profile_id = profile_id.clone();
             spawn(async move {
@@ -187,6 +192,7 @@ pub(super) fn AssetsPage(
                 let error = match result {
                     Ok(Ok(page)) => {
                         state.set(page);
+                        network_details_open.set(false);
                         on_realm_changed.call(());
                         return;
                     }
@@ -203,6 +209,10 @@ pub(super) fn AssetsPage(
 
     match state.read().clone() {
         AccountPageState::Loading => rsx! {
+            div { class: "page-context",
+                span { "{active_profile.display_name}" }
+                span { role: "status", "Loading network…" }
+            }
             section { class: "wallet-hero", "data-ui-primitive": "Card Skeleton",
                 p { class: "eyebrow", "Assets" }
                 div { class: "wallet-hero__number-row", aria_busy: "true",
@@ -213,20 +223,22 @@ pub(super) fn AssetsPage(
             }
         },
         AccountPageState::Failed { error, networks } => rsx! {
-            section { class: "wallet-hero", "data-ui-primitive": "Card ErrorState",
-                p { class: "eyebrow", "Assets" }
-                div { class: "wallet-hero__number-row",
-                    strong { class: "wallet-balance", "—" }
-                    span { "NIGHT" }
-                }
-                p { class: "wallet-hero__hint", "Account state could not be loaded safely." }
+            WalletNetworkContext {
+                profile: active_profile.display_name.clone(),
+                network: networks.as_ref().and_then(selected_wallet_network_name).unwrap_or("Midnight").to_owned(),
+                status: "Unavailable",
+                tone: "critical",
+                open: network_details_open(),
+                on_toggle: move |_| network_details_open.toggle(),
             }
-            if let Some(networks) = networks {
-                WalletNetworkPicker {
-                    networks,
-                    disabled: false,
-                    observation_only,
-                    on_network_selected,
+            if !send_entry {
+                WalletActions { on_receive, on_send, send_note: Some("Wallet unavailable") }
+            }
+            section { id: "wallet-network-details", class: "wallet-network-details", hidden: !network_details_open(),
+                if let Some(networks) = networks {
+                    WalletNetworkPicker {
+                        networks, disabled: false, observation_only, on_network_selected,
+                    }
                 }
             }
             article { class: "empty-state surface-card", role: "alert", "data-ui-primitive": "ErrorState",
@@ -266,15 +278,35 @@ pub(super) fn AssetsPage(
             busy,
         } => {
             let night = balance_for(&account, "NIGHT")
-                .map(|balance| ui::format_atomic_units(&balance.atomic_units, balance.decimals))
+                .map(|balance| ui::format_wallet_balance(&balance.atomic_units, balance.decimals))
                 .unwrap_or_else(|| "—".to_owned());
             let unavailable = account.source == WalletAccountSource::Unavailable;
             let is_busy = busy.is_some();
             let account_hint = account_hint(&account, busy);
             let source_label = ui::account_source(account.source);
+            let balances = sync_overview().filter(|view| view.network_id == account.network_id);
+            let status = if account.source == WalletAccountSource::Unavailable
+                && !has_protected_account(&account)
+            {
+                ("Not checked", "neutral")
+            } else {
+                wallet_network_status(account.source, account.sync.state)
+            };
             let protected_account = has_protected_account(&account);
             let protection_available = security.is_available();
             let protection_unlocked = security.state_name() == "Unlocked";
+            let (unshielded, shielded) = (
+                account
+                    .addresses
+                    .iter()
+                    .find(|address| address.kind == "unshielded"),
+                account
+                    .addresses
+                    .iter()
+                    .find(|address| address.kind == "shielded"),
+            );
+            let send_note = wallet_send_blocker(&account, observation_only, protection_unlocked);
+
             #[cfg(feature = "ui-profile-dev")]
             let lifecycle_label = services
                 .reconcile_wallet_realm_lifecycle()
@@ -308,7 +340,7 @@ pub(super) fn AssetsPage(
             ) && (send_entry
                 || !public_wallet
                 || security.state_name() != "Locked"
-                || realm_with_current_dust.read().as_deref() != Some(account.network_id.as_str()));
+                || !balances.as_ref().is_some_and(|view| view.has_current_dust));
             let activation_label = if public_wallet {
                 if security.state_name() == "Locked" {
                     format!("Unlock {} wallet", account.network_name)
@@ -329,47 +361,73 @@ pub(super) fn AssetsPage(
             };
 
             rsx! {
-                section { class: "wallet-hero", "data-ui-primitive": "Card StatusPill",
-                    div { class: "wallet-hero__heading-row",
-                        p { class: "eyebrow", "Assets" }
-                        span { class: if account.source == WalletAccountSource::Simulated { "status-pill warning" } else { "status-pill" },
-                            "{source_label}"
-                        }
-                    }
-                    div { class: "wallet-hero__number-row",
-                        strong {
-                            class: "wallet-balance privacy-value",
-                            aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
-                            "{night}"
-                        }
-                        span { "NIGHT" }
-                    }
-                    p { class: "wallet-hero__hint", "{account_hint}" }
+                WalletNetworkContext {
+                    profile: active_profile.display_name.clone(),
+                    network: account.network_name.clone(),
+                    status: status.0,
+                    tone: status.1,
+                    open: network_details_open(),
+                    on_toggle: move |_| network_details_open.toggle(),
                 }
 
-                section { class: "trust-line", role: "status",
-                    span { class: "trust-line__icon", aria_hidden: "true", if unavailable { "○" } else { "◇" } }
-                    div {
-                        strong { "{active_profile.display_name} · {account.network_name}" }
-                        p {
-                            if let Some(height) = account.sync.chain_tip_height {
-                                "{ui::account_sync_state(account.sync.state)} · block {height} · {source_label} source"
-                            } else {
-                                "{ui::account_sync_state(account.sync.state)} · {source_label} source"
+                if !send_entry {
+                    section { class: "wallet-hero surface-card", aria_label: "Wallet balances", "data-ui-primitive": "Card",
+                        "data-live-account-synced": account.source == WalletAccountSource::Live && account.sync.state == WalletSyncState::Synced,
+                        div { class: "wallet-balances",
+                            div { class: "wallet-balance-row",
+                                span { class: "wallet-balance-label", "NIGHT" }
+                                strong {
+                                    class: "wallet-balance privacy-value",
+                                    aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
+                                    "{night}"
+                                }
+                                if account.source == WalletAccountSource::Cached {
+                                    span { class: "wallet-balance-note", "Saved balance" }
+                                }
+                            }
+                            div { class: "wallet-balance-row",
+                                span { class: "wallet-balance-label", "Shielded NIGHT" }
+                                strong {
+                                    class: "wallet-balance privacy-value",
+                                    "data-testid": "wallet-shielded-night-amount",
+                                    aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
+                                    {balances.as_ref().and_then(|view| view.shielded_night_amount.as_deref()).unwrap_or("—")}
+                                }
+                                if balances.as_ref().is_some_and(|view| view.shielded_night_amount.is_some() && !view.has_current_shielded_night) {
+                                    span { class: "wallet-balance-note", "Saved balance" }
+                                }
+                            }
+                            div { class: "wallet-balance-row wallet-balance-row--dust",
+                                span { class: "wallet-balance-label", "DUST" }
+                                strong {
+                                    class: "wallet-balance privacy-value",
+                                    "data-testid": "wallet-dust-amount",
+                                    aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
+                                    {balances.as_ref().and_then(|view| view.dust_amount.as_deref()).unwrap_or("—")}
+                                }
+                                if let Some(view) = balances.as_ref() {
+                                    if view.dust_amount.is_some() && !view.has_current_dust {
+                                        span { class: "wallet-balance-note", "Saved balance" }
+                                    }
+                                    span {
+                                        class: "wallet-balance-note",
+                                        role: "status",
+                                        aria_label: "DUST {view.dust_label}",
+                                        "{view.dust_label}"
+                                    }
+                                }
                             }
                         }
-                        if let Some(lifecycle_label) = lifecycle_label.as_deref() {
-                            small { class: "dev-lifecycle-marker", "{lifecycle_label}" }
+                        if secret_mode.is_masked() {
+                            span { class: "visually-hidden", "Balances hidden" }
                         }
+                        WalletActions { on_receive, on_send, send_note }
                     }
                 }
 
                 if send_entry {
-                    if wallet_write_actions_available(observation_only) && protected_account && protection_unlocked && account.sync.state == WalletSyncState::Synced {
-                        if let (Some(unshielded), Some(shielded)) = (
-                            account.addresses.iter().find(|address| address.kind == "unshielded"),
-                            account.addresses.iter().find(|address| address.kind == "shielded"),
-                        ) {
+                    match (send_note, unshielded, shielded) {
+                        (None, Some(unshielded), Some(shielded)) => rsx! {
                             SendTransferPanel {
                                 profile_id: active_profile.id.clone(),
                                 active_network_id: account.network_id.clone(),
@@ -378,21 +436,15 @@ pub(super) fn AssetsPage(
                                 night_balance: balance_for(&account, "NIGHT").cloned(),
                                 pending_payment_request,
                             }
-                        }
-                    } else {
-                        article { class: "empty-state surface-card", role: "status",
-                            p { class: "card-eyebrow", "Send NIGHT" }
-                            h2 { "Send is not ready yet" }
-                            p { "This wallet needs an unlocked, synchronized protected account before a recipient can be entered. No transfer draft has been created." }
-                        }
+                        },
+                        (note, _, _) => rsx! {
+                            article { class: "empty-state surface-card", role: "status",
+                                p { class: "card-eyebrow", "Send NIGHT" }
+                                h2 { "Send is not ready yet" }
+                                p { {note.unwrap_or("Waiting for wallet addresses")} }
+                            }
+                        },
                     }
-                }
-
-                WalletNetworkPicker {
-                    networks: networks.clone(),
-                    disabled: is_busy,
-                    observation_only,
-                    on_network_selected,
                 }
 
                 if observation_only && protection_available && security.state_name() == "Uninitialized" {
@@ -521,16 +573,32 @@ pub(super) fn AssetsPage(
                     }
                 }
 
-                {rsx! {
+                section { id: "wallet-network-details", class: "wallet-network-details", hidden: !network_details_open(),
+                    WalletNetworkPicker {
+                        networks: networks.clone(), disabled: is_busy, observation_only, on_network_selected,
+                    }
+                    p { class: "wallet-hero__hint",
+                        if let Some(height) = account.sync.chain_tip_height {
+                            "{source_label} source · Block {height}"
+                        } else {
+                            "{source_label} source"
+                        }
+                    }
+                    if is_busy || account.source != WalletAccountSource::Live {
+                        p { class: "wallet-hero__hint", "{account_hint}" }
+                    }
+                    if let Some(lifecycle_label) = lifecycle_label.as_deref() {
+                        small { class: "dev-lifecycle-marker", "{lifecycle_label}" }
+                    }
                     AccountSyncCard {
                         key: "{realm_card_key}",
                         profile_id: active_profile.id.clone(),
                         secret_mode,
                         can_sync: protection_unlocked,
                         account_unavailable: unavailable,
-                        on_current_dust_changed: move |realm: Option<String>| {
-                            if *realm_with_current_dust.peek() != realm {
-                                realm_with_current_dust.set(realm);
+                        on_balances_updated: move |balances: Option<WalletSyncOverview>| {
+                            if *sync_overview.peek() != balances {
+                                sync_overview.set(balances);
                             }
                         },
                         on_account_updated: move |updated_account: WalletAccountView| {
@@ -543,7 +611,7 @@ pub(super) fn AssetsPage(
                             }
                         },
                     }
-                }}
+                }
 
                 if custody_recovery_required {
                     article { class: "surface-card account-sync-card", role: "alert",
@@ -560,9 +628,10 @@ pub(super) fn AssetsPage(
                     }
                 }
 
-                div { class: "dashboard-grid",
-                    article { class: "surface-card",
-                        p { class: "card-eyebrow", "Receive" }
+                if !send_entry {
+                    RecentWalletActivity { account: (*account).clone(), on_select_primary }
+                    details { class: "surface-card wallet-address-details",
+                        summary { "Receive addresses" }
                         if !protected_account || account.addresses.is_empty() {
                             h2 { "Address unavailable" }
                             p { "Activate and derive this profile's protected Midnight account before sharing a holder-controlled address." }
@@ -574,31 +643,118 @@ pub(super) fn AssetsPage(
                                     value: address.value.clone(),
                                 }
                             }
-                            p { "Each QR, clipboard copy, and share sheet contains exactly the public receive address shown." }
                         }
                     }
-                    AccountActivityCard { account: (*account).clone(), unavailable }
                 }
 
                 if wallet_write_actions_available(observation_only) {
                     SubmissionRecoveryPane { profile_id: active_profile.id.clone() }
                 }
+            }
+        }
+    }
+}
 
-                if !send_entry && wallet_write_actions_available(observation_only) && protected_account && protection_unlocked && account.sync.state == WalletSyncState::Synced {
-                    if let (Some(unshielded), Some(shielded)) = (
-                        account.addresses.iter().find(|address| address.kind == "unshielded"),
-                        account.addresses.iter().find(|address| address.kind == "shielded"),
-                    ) {
-                        SendTransferPanel {
-                            profile_id: active_profile.id.clone(),
-                            active_network_id: account.network_id.clone(),
-                            unshielded_receive_address: unshielded.value.clone(),
-                            shielded_receive_address: shielded.value.clone(),
-                            night_balance: balance_for(&account, "NIGHT").cloned(),
-                            pending_payment_request,
-                        }
-                    }
-                }
+fn selected_wallet_network_name(networks: &WalletNetworkListView) -> Option<&str> {
+    networks
+        .networks
+        .iter()
+        .find(|network| network.network_id == networks.selected_network_id)
+        .map(|network| network.display_name.as_str())
+}
+
+fn wallet_send_blocker(
+    account: &WalletAccountView,
+    observation_only: bool,
+    protection_unlocked: bool,
+) -> Option<&'static str> {
+    if !wallet_write_actions_available(observation_only) {
+        Some("Balances and receiving only")
+    } else if !protection_unlocked {
+        Some("Unlock wallet to send")
+    } else if !has_protected_account(account) {
+        Some("Finish wallet setup to send")
+    } else if !matches!(
+        account.source,
+        WalletAccountSource::Live | WalletAccountSource::Simulated
+    ) || account.sync.state != WalletSyncState::Synced
+    {
+        Some("Waiting for a wallet update")
+    } else {
+        None
+    }
+}
+
+fn wallet_network_status(
+    source: WalletAccountSource,
+    sync: WalletSyncState,
+) -> (&'static str, &'static str) {
+    use WalletAccountSource as Source;
+    use WalletSyncState as Sync;
+    match (source, sync) {
+        (Source::Simulated, _) => ("Simulated", "neutral"),
+        (Source::Cached, _) => ("Saved data", "warning"),
+        (Source::Unavailable, _) | (_, Sync::Unavailable) => ("Unavailable", "critical"),
+        (_, Sync::Stalled) => ("Needs attention", "warning"),
+        (_, Sync::NeverSynced | Sync::Syncing) => ("Updating", "warning"),
+        (Source::Live, Sync::Synced) => ("Up to date", "positive"),
+    }
+}
+
+#[component]
+fn WalletNetworkContext(
+    profile: String,
+    network: String,
+    status: &'static str,
+    tone: &'static str,
+    open: bool,
+    on_toggle: EventHandler<MouseEvent>,
+) -> Element {
+    rsx! {
+        div { class: "page-context wallet-context",
+            span { class: "wallet-context__profile", "{profile}" }
+            button {
+                class: "wallet-context__network",
+                r#type: "button",
+                "data-network-tone": "{tone}",
+                aria_label: "Network details",
+                aria_describedby: "wallet-network-summary",
+                aria_controls: "wallet-network-details",
+                aria_expanded: if open { "true" } else { "false" },
+                onclick: on_toggle,
+                span { class: "status-dot", aria_hidden: "true" }
+                span { id: "wallet-network-summary", "{network} · {status}" }
+                span { aria_hidden: "true", if open { "⌃" } else { "⌄" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn WalletActions(
+    on_receive: EventHandler<MouseEvent>,
+    on_send: EventHandler<MouseEvent>,
+    send_note: Option<&'static str>,
+) -> Element {
+    rsx! {
+        div { class: "wallet-actions",
+            button {
+                class: if send_note.is_some() { "primary-action" } else { "secondary-action" },
+                r#type: "button",
+                onclick: on_receive,
+                span { class: "wallet-action__icon", aria_hidden: "true", dangerous_inner_html: LUCIDE_RECEIVE }
+                "Receive"
+            }
+            button {
+                class: if send_note.is_some() { "secondary-action" } else { "primary-action" },
+                r#type: "button",
+                aria_describedby: send_note.map(|_| "wallet-send-note"),
+                onclick: on_send,
+                span { class: "wallet-action__icon", aria_hidden: "true", dangerous_inner_html: LUCIDE_SEND }
+                "Send"
+            }
+            if let Some(note) = send_note {
+                span { id: "wallet-send-note", class: "wallet-send-note", "{note}" }
             }
         }
     }
@@ -779,5 +935,66 @@ mod tests {
         );
         assert_eq!(page, AccountPageState::Loading);
         assert!(begin_wallet_network_selection(&mut page, "preprod").is_none());
+    }
+
+    #[test]
+    fn network_badge_distinguishes_live_updating_saved_and_simulated_sources() {
+        use oxid_wallet_application::{WalletAccountSource as Source, WalletSyncState as Sync};
+
+        assert_eq!(
+            wallet_network_status(Source::Live, Sync::Synced),
+            ("Up to date", "positive")
+        );
+        assert_eq!(
+            wallet_network_status(Source::Live, Sync::Syncing),
+            ("Updating", "warning")
+        );
+        assert_eq!(
+            wallet_network_status(Source::Cached, Sync::Synced),
+            ("Saved data", "warning")
+        );
+        assert_eq!(
+            wallet_network_status(Source::Unavailable, Sync::Unavailable),
+            ("Unavailable", "critical")
+        );
+        assert_eq!(
+            wallet_network_status(Source::Simulated, Sync::Synced),
+            ("Simulated", "neutral")
+        );
+    }
+
+    #[test]
+    fn saved_balances_cannot_make_send_look_ready() {
+        let networks = WalletNetworkListView {
+            selected_network_id: "preprod".to_owned(),
+            networks: vec![oxid_wallet_application::WalletNetworkView {
+                chain: "midnight".to_owned(),
+                network_id: "preprod".to_owned(),
+                display_name: "PreProd".to_owned(),
+                environment: "test".to_owned(),
+                selected: true,
+            }],
+        };
+        let mut account = protected_account_placeholder(&networks).unwrap();
+        account.account_id = Some("midnight_account_test".to_owned());
+        account.addresses = ["unshielded", "shielded"]
+            .map(|kind| oxid_wallet_application::WalletAddressView {
+                kind: kind.to_owned(),
+                value: "placeholder".to_owned(),
+            })
+            .into();
+        account.source = WalletAccountSource::Cached;
+        account.sync.state = WalletSyncState::Synced;
+
+        assert_eq!(
+            wallet_send_blocker(&account, false, true),
+            Some("Waiting for a wallet update")
+        );
+        account.source = WalletAccountSource::Live;
+        assert_eq!(wallet_send_blocker(&account, false, true), None);
+        assert_eq!(
+            wallet_send_blocker(&account, false, false),
+            Some("Unlock wallet to send")
+        );
     }
 }

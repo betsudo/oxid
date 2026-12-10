@@ -31,7 +31,7 @@
       "useCaseId": "profile-and-realm-switching",
       "scenarioId": "profile-realm-switching",
       "state": "ready",
-      "flowSha256": "4caf1133500a85ef4ff78a05222bbeebcf7aea28c11bd9eb2756c7c59be882e6",
+      "flowSha256": "cf14302300ae5bb967365da9393d65b63bf6aaad51f4a26fe5a2346c88c4f90a",
       "observed": {"entryTaps": 1, "decisionScreens": 1, "authorizationPrompts": 0, "routineManualSyncActions": 0},
       "countedActions": [
         {"kind": "entry-tap", "label": "Switch wallet profile"},
@@ -43,7 +43,7 @@
       "useCaseId": "automatic-account-reconciliation",
       "scenarioId": "wallet-sync-status",
       "state": "ready",
-      "flowSha256": "5163350e3e0e0b9aa58c21dcaaca49ee3c045584e1b5b3ffe2359d9528a2a4bd",
+      "flowSha256": "efe87784220b84191ea0ec77d3bb3561027c3150eec6ad97c62a6287c7953d1f",
       "observed": {"entryTaps": 0, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
       "countedActions": []
     },
@@ -52,7 +52,7 @@
       "useCaseId": "receive-and-fund-night",
       "scenarioId": "home-receive-send-blocked",
       "state": "ready",
-      "flowSha256": "23f74a7369d69ea210be54aef879d19cca38b274c2b80a4f1c99532d6200a09b",
+      "flowSha256": "57a4038f207036aadba7847a46f006a5c2d928e61ba26a8a8f9c90d4dc11aab7",
       "observed": {"entryTaps": 1, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
       "countedActions": [
         {"kind": "entry-tap", "label": "Receive"}
@@ -63,7 +63,7 @@
       "useCaseId": "send-night",
       "scenarioId": "home-receive-send-blocked",
       "state": "blocked",
-      "flowSha256": "23f74a7369d69ea210be54aef879d19cca38b274c2b80a4f1c99532d6200a09b",
+      "flowSha256": "57a4038f207036aadba7847a46f006a5c2d928e61ba26a8a8f9c90d4dc11aab7",
       "observed": {"entryTaps": 1, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
       "countedActions": [
         {"kind": "entry-tap", "label": "Send"}
@@ -74,12 +74,12 @@
       "useCaseId": "did-inventory-and-creation",
       "scenarioId": "did-inventory-copy",
       "state": "ready",
-      "flowSha256": "0f4c7651d388c687ed2c64f5098ab056037151ddc53346456ef08f0eaf9b7e5a",
+      "flowSha256": "6ec27ba4ba82ab0e2057cb013d0ecfd33995b05bff25871dbc7d0e40a75f71c3",
       "observed": {"entryTaps": 1, "decisionScreens": 2, "authorizationPrompts": 1, "routineManualSyncActions": 0},
       "countedActions": [
         {"kind": "entry-tap", "label": "Manage identities"},
         {"kind": "decision-screen", "label": "Choose Create a DID"},
-        {"kind": "decision-screen", "label": "Confirm Create off-chain demo identity"},
+        {"kind": "decision-screen", "label": "Choose Off-chain and create DID"},
         {"kind": "authorization-prompt", "label": "Create DID invokes protected custody"}
       ]
     },

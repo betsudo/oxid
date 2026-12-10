@@ -30,6 +30,7 @@ mod profile_quick_switcher;
 mod proof_benchmark;
 mod receive;
 mod screen_privacy;
+mod secret_mode;
 mod selected_realm_sync;
 mod send_recipient;
 mod wallet_onboarding;
@@ -39,10 +40,7 @@ pub use wallet_realm_sync_services::{WalletAccountUiServices, WalletRealmSyncUiS
 #[cfg(feature = "preprod-observation")]
 mod wallet_root_recovery;
 
-use activity_page::{
-    CredentialIssuanceActivitySection, CredentialPresentationActivitySection,
-    PassportVaultActivitySection,
-};
+use activity_page::{ActivityPage, PassportVaultActivitySection, RecentWalletActivity};
 #[cfg(target_os = "android")]
 pub use android_platform::{AndroidPlatformInitialization, App};
 use assets_page::{AssetsPage, load_account_page};
@@ -111,8 +109,8 @@ use oxid_identity_application::{
     DidRecordQuery, DidRecordView, DidRefreshAvailability, DidUpdate, ForgetDidUseCase,
     IdentityProfileId, ListDidRecordsQuery, ListDidRecordsUseCase, MidnightNetwork,
     PUBLISH_DID_TO_TEST_ISSUER_INTENT, PublishDidCommand, PublishDidUseCase, ResolveDidCommand,
-    ResolveDidUseCase, SignDidPayloadCommand, SignDidPayloadUseCase, UpdateDidCommand,
-    UpdateDidUseCase,
+    ResolveDidUseCase, SaveDidDetailsUseCase, SignDidPayloadCommand, SignDidPayloadUseCase,
+    UpdateDidCommand, UpdateDidUseCase,
 };
 use oxid_identity_domain::VerificationRelationship;
 use oxid_passport_vault_application::{
@@ -206,6 +204,7 @@ use profile_quick_switcher::{ProfilePage, ProfileSwitcherMenu, profile_switch_is
 #[cfg(any(target_os = "ios", target_os = "android"))]
 use screen_privacy::protect_suspended_snapshot;
 use screen_privacy::route_forces_screen_privacy;
+use secret_mode::{SecretModeController, SecretModeState, SessionPrivacyCard};
 #[cfg(test)]
 use selected_realm_sync::{
     dust_progress_percent, dust_sync_note, non_native_shielded_balances, selected_realm_chain_tip,
@@ -371,6 +370,7 @@ pub struct WalletUiServices {
     deploy_did: Arc<dyn DeployDidUseCase>,
     resolve_did: Arc<dyn ResolveDidUseCase>,
     list_did_records: Arc<dyn ListDidRecordsUseCase>,
+    save_did_details: Arc<dyn SaveDidDetailsUseCase>,
     publish_did: Option<Arc<dyn PublishDidUseCase>>,
     update_did: Arc<dyn UpdateDidUseCase>,
     deactivate_did: Arc<dyn DeactivateDidUseCase>,
@@ -451,6 +451,7 @@ pub struct DidUiServices {
     deploy_did: Arc<dyn DeployDidUseCase>,
     resolve_did: Arc<dyn ResolveDidUseCase>,
     list_did_records: Arc<dyn ListDidRecordsUseCase>,
+    save_did_details: Arc<dyn SaveDidDetailsUseCase>,
     publish_did: Option<Arc<dyn PublishDidUseCase>>,
     update_did: Arc<dyn UpdateDidUseCase>,
     deactivate_did: Arc<dyn DeactivateDidUseCase>,
@@ -711,6 +712,7 @@ impl DidUiServices {
         deploy_did: Arc<dyn DeployDidUseCase>,
         resolve_did: Arc<dyn ResolveDidUseCase>,
         list_did_records: Arc<dyn ListDidRecordsUseCase>,
+        save_did_details: Arc<dyn SaveDidDetailsUseCase>,
         update_did: Arc<dyn UpdateDidUseCase>,
         deactivate_did: Arc<dyn DeactivateDidUseCase>,
         sign_did_payload: Arc<dyn SignDidPayloadUseCase>,
@@ -721,6 +723,7 @@ impl DidUiServices {
             deploy_did,
             resolve_did,
             list_did_records,
+            save_did_details,
             publish_did: None,
             update_did,
             deactivate_did,
@@ -1088,6 +1091,7 @@ impl WalletUiServices {
             deploy_did: dids.deploy_did,
             resolve_did: dids.resolve_did,
             list_did_records: dids.list_did_records,
+            save_did_details: dids.save_did_details,
             publish_did: dids.publish_did,
             update_did: dids.update_did,
             deactivate_did: dids.deactivate_did,
@@ -1587,7 +1591,6 @@ enum HomeQuickAction {
     Receive,
     Send,
     Present,
-    Scan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1595,7 +1598,6 @@ enum HomeQuickActionTarget {
     ReceiveSheet,
     Send,
     Present,
-    Scan,
 }
 
 impl HomeQuickAction {
@@ -1604,7 +1606,6 @@ impl HomeQuickAction {
             Self::Receive => "Receive",
             Self::Send => "Send",
             Self::Present => "Present",
-            Self::Scan => "Scan",
         }
     }
 
@@ -1613,7 +1614,6 @@ impl HomeQuickAction {
             Self::Receive => LUCIDE_RECEIVE,
             Self::Send => LUCIDE_SEND,
             Self::Present => LUCIDE_BADGE_CHECK,
-            Self::Scan => LUCIDE_SCAN_LINE,
         }
     }
 
@@ -1622,16 +1622,14 @@ impl HomeQuickAction {
             Self::Receive => HomeQuickActionTarget::ReceiveSheet,
             Self::Send => HomeQuickActionTarget::Send,
             Self::Present => HomeQuickActionTarget::Present,
-            Self::Scan => HomeQuickActionTarget::Scan,
         }
     }
 }
 
-const HOME_QUICK_ACTIONS: [HomeQuickAction; 4] = [
+const HOME_QUICK_ACTIONS: [HomeQuickAction; 3] = [
     HomeQuickAction::Receive,
     HomeQuickAction::Send,
     HomeQuickAction::Present,
-    HomeQuickAction::Scan,
 ];
 
 impl PrimaryDestination {
@@ -2547,76 +2545,6 @@ enum TransferRecovery {
     ReconcileUnknown,
 }
 
-const SECRET_MODE_REVEAL_MINUTES: u64 = 10;
-const SECRET_MODE_REVEAL_DURATION_LABEL: &str = "10 minutes";
-const SECRET_MODE_REVEAL_TIMEOUT: Duration = Duration::from_secs(SECRET_MODE_REVEAL_MINUTES * 60);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SecretModeState {
-    masked: bool,
-    reveal_generation: u64,
-}
-
-impl Default for SecretModeState {
-    fn default() -> Self {
-        Self {
-            masked: true,
-            reveal_generation: 0,
-        }
-    }
-}
-
-impl SecretModeState {
-    fn toggle(&mut self) -> Option<u64> {
-        self.reveal_generation = self.reveal_generation.wrapping_add(1);
-        self.masked = !self.masked;
-        (!self.masked).then_some(self.reveal_generation)
-    }
-
-    fn rearm(&mut self) {
-        self.reveal_generation = self.reveal_generation.wrapping_add(1);
-        self.masked = true;
-    }
-
-    fn timeout(&mut self, generation: u64) {
-        if self.reveal_generation == generation {
-            self.rearm();
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct SecretModeController {
-    state: Signal<SecretModeState>,
-}
-
-impl SecretModeController {
-    fn is_masked(self) -> bool {
-        (self.state)().masked
-    }
-
-    fn rearm(mut self) {
-        let mut state = (self.state)();
-        state.rearm();
-        self.state.set(state);
-    }
-
-    fn toggle(mut self) {
-        let mut state = (self.state)();
-        let timeout_generation = state.toggle();
-        self.state.set(state);
-        if let Some(generation) = timeout_generation {
-            let mut signal = self.state;
-            spawn(async move {
-                tokio::time::sleep(SECRET_MODE_REVEAL_TIMEOUT).await;
-                let mut state = signal();
-                state.timeout(generation);
-                signal.set(state);
-            });
-        }
-    }
-}
-
 #[cfg(feature = "ui-profile-demo")]
 const DEMO_PROFILE_MARKER: &str = "OXID_UI_PROFILE_DEMO";
 #[cfg(feature = "ui-profile-demo")]
@@ -3526,10 +3454,7 @@ fn WalletApp() -> Element {
     let demo_drawer_open = use_signal(|| false);
     #[cfg(feature = "ui-profile-demo")]
     let demo_bootstrap_state = use_signal(DemoBootstrapState::default);
-    let secret_mode_state = use_signal(SecretModeState::default);
-    let secret_mode = SecretModeController {
-        state: secret_mode_state,
-    };
+    let secret_mode = SecretModeController::new(use_signal(SecretModeState::default));
     let mut pending_identity_request = use_signal(|| None::<PendingIdentityRequest>);
     let pending_payment_request = use_signal(|| None::<PendingPaymentRequest>);
     let manual_credential_review_lock = use_signal(|| false);
@@ -3570,7 +3495,7 @@ fn WalletApp() -> Element {
     let realm_lifecycle_for_app_events = services.reconcile_wallet_realm_lifecycle();
     use_effect(move || {
         let screen_privacy_enabled =
-            secret_mode_state().masked || route_forces_screen_privacy(navigation.read().current());
+            secret_mode.is_masked() || route_forces_screen_privacy(navigation.read().current());
         // Snapshot protection is best-effort on unsupported desktop/web
         // targets. The render-only mask remains effective independently.
         let _ = screen_privacy.set_protected(screen_privacy_enabled);
@@ -3594,7 +3519,6 @@ fn WalletApp() -> Element {
                         screen_privacy_for_lifecycle.as_ref(),
                         diagnostic_events_for_lifecycle.as_ref(),
                     );
-                    secret_mode.rearm();
                     wallet_realm_lifecycle::background(&realm_lifecycle_for_app_events);
                 }
                 dioxus::mobile::tao::event::Event::Resumed => {
@@ -3761,10 +3685,18 @@ fn WalletApp() -> Element {
         identity_ingress_notice_snapshot.is_some(),
         pending_identity_request_has_raw_uri,
     );
-    let home_scanner = services.qr_scanner();
-    let home_router = services.route_identity_request();
-    let home_scan_services = services.clone();
-    let home_scan_profile_id = active_profile.id.clone();
+    let on_select_primary = move |destination| {
+        navigation.write().select_primary(destination);
+        header_menu.set(HeaderMenu::Closed);
+    };
+    let on_receive = move |_| {
+        navigation.write().push(Route::Receive);
+        header_menu.set(HeaderMenu::Closed);
+    };
+    let on_send = move |_| {
+        navigation.write().push(Route::Send);
+        header_menu.set(HeaderMenu::Closed);
+    };
     let navigation_scanner = services.qr_scanner();
     let navigation_router = services.route_identity_request();
     let navigation_scan_services = services.clone();
@@ -3802,8 +3734,8 @@ fn WalletApp() -> Element {
         style { {BASE_STYLES} }
         {demo_shell_drawer}
         div {
-            class: if secret_mode_state().masked { "app-shell privacy-masked" } else { "app-shell" },
-            "data-secret-mode": if secret_mode_state().masked { "masked" } else { "revealed" },
+            class: if secret_mode.is_masked() { "app-shell privacy-masked" } else { "app-shell" },
+            "data-secret-mode": if secret_mode.is_masked() { "masked" } else { "revealed" },
             aria_hidden: if demo_shell_hidden { "true" } else { "false" },
             inert: html_boolean_attribute(demo_shell_inert),
             DeveloperProfileBanner { state: developer_notice_state }
@@ -3855,10 +3787,12 @@ fn WalletApp() -> Element {
                 }
             }
 
-            div { class: "page-context",
-                span { class: "connection-state",
-                    span { class: "status-dot" }
-                    "{active_profile.display_name}"
+            if !matches!(content_route, Route::Wallet | Route::Send) {
+                div { class: "page-context",
+                    span { class: "connection-state",
+                        span { class: "status-dot" }
+                        "{active_profile.display_name}"
+                    }
                 }
             }
 
@@ -3918,11 +3852,7 @@ fn WalletApp() -> Element {
                         HomePage {
                             key: "{active_profile.id}",
                             active_profile: active_profile.clone(),
-                            scan_busy: identity_scan_busy(),
-                            on_select_primary: move |destination| {
-                                navigation.write().select_primary(destination);
-                                header_menu.set(HeaderMenu::Closed);
-                            },
+                            on_select_primary,
                             on_open_vault: move |_| {
                                 navigation.write().push(Route::PassportVault);
                                 header_menu.set(HeaderMenu::Closed);
@@ -3931,35 +3861,11 @@ fn WalletApp() -> Element {
                                 navigation.write().push(Route::Settings);
                                 header_menu.set(HeaderMenu::Closed);
                             },
-                            on_receive: move |_| {
-                                navigation.write().push(Route::Receive);
-                                header_menu.set(HeaderMenu::Closed);
-                            },
-                            on_send: move |_| {
-                                navigation.write().push(Route::Send);
-                                header_menu.set(HeaderMenu::Closed);
-                            },
+                            on_receive,
+                            on_send,
                             on_present: move |_| {
                                 navigation.write().push(Route::Present);
                                 header_menu.set(HeaderMenu::Closed);
-                            },
-                            on_scan: move |_| {
-                                start_identity_scan(
-                                    IdentityScanDependencies {
-                                        services: home_scan_services.clone(),
-                                        profile_id: home_scan_profile_id.clone(),
-                                        scanner: Arc::clone(&home_scanner),
-                                        router: Arc::clone(&home_router),
-                                    },
-                                    IdentityScanSignals {
-                                        busy: identity_scan_busy,
-                                        notice: identity_ingress_notice,
-                                        pending_request: pending_identity_request,
-                                        pending_payment: pending_payment_request,
-                                        navigation,
-                                        header_menu,
-                                    },
-                                );
                             },
                         }
                     },
@@ -3970,6 +3876,9 @@ fn WalletApp() -> Element {
                         secret_mode,
                         send_entry: content_route == Route::Send,
                         pending_payment_request,
+                        on_receive,
+                        on_send,
+                        on_select_primary,
                         on_realm_changed: move |_| {
                             realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
                         },
@@ -3997,8 +3906,15 @@ fn WalletApp() -> Element {
                             },
                         }
                     },
-                    Route::Activity => rsx! { ActivityPage { active_profile: active_profile.clone() } },
-                    Route::PassportVault => rsx! { PassportVaultPage { active_profile: active_profile.clone() } },
+                    Route::Activity => rsx! { ActivityPage { key: "{active_profile.id}", profile_id: active_profile.id.clone() } },
+                    Route::PassportVault => rsx! {
+                        PassportVaultPage { active_profile: active_profile.clone() }
+                        if brand.show_vault_card() {
+                            section { class: "page-stack", aria_label: "Passport Vault history",
+                                PassportVaultActivitySection { profile_id: active_profile.id.clone() }
+                            }
+                        }
+                    },
                     Route::ManageIdentities | Route::DidAuthenticationRequest => rsx! {
                         DidsPage {
                             active_profile: active_profile.clone(),
@@ -4185,7 +4101,7 @@ fn WalletApp() -> Element {
         if receive_sheet_open {
             ReceiveSheet {
                 active_profile: active_profile.clone(),
-                masked: secret_mode_state().masked,
+                masked: secret_mode.is_masked(),
                 on_close: move |_| {
                     navigation.write().pop();
                     header_menu.set(HeaderMenu::Closed);
@@ -4947,14 +4863,12 @@ fn ProfileManager(
 #[component]
 fn HomePage(
     active_profile: WalletProfileView,
-    scan_busy: bool,
     on_select_primary: EventHandler<PrimaryDestination>,
     on_open_vault: EventHandler<MouseEvent>,
     on_open_settings: EventHandler<MouseEvent>,
     on_receive: EventHandler<MouseEvent>,
     on_send: EventHandler<MouseEvent>,
     on_present: EventHandler<MouseEvent>,
-    on_scan: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
     let brand = consume_context::<BrandProfile>();
@@ -4974,48 +4888,14 @@ fn HomePage(
         });
     });
 
-    match state.read().clone() {
+    let overview = match state.read().clone() {
         HomePageState::Loading => rsx! {
-            section { class: "home-hero home-hero--loading", role: "status", aria_busy: "true",
-                p { class: "eyebrow", "Current realm" }
-                h2 { class: "home-hero__realm-title", "Loading network…" }
-                p { class: "home-hero__hint", "Preparing {active_profile.display_name} without carrying values across profiles." }
-            }
-            HomeQuickActions { scan_busy, on_receive, on_send, on_present, on_scan }
-            section { class: "home-card-stack", aria_label: "Loading wallet products", aria_busy: "true",
-                for label in if show_vault {
-                    vec!["Wallet", "Newest document", "Passport Vault"]
-                } else {
-                    vec!["Wallet", "Newest document"]
-                } {
-                    article { class: "home-card home-card--loading", key: "{label}",
-                        p { class: "card-eyebrow", "{label}" }
-                        span { class: "loading-mark", aria_hidden: "true" }
-                    }
-                }
-            }
-            article { class: "home-security-strip surface-card", aria_busy: "true",
-                span { class: "loading-mark", aria_hidden: "true" }
-                span { "Checking wallet security…" }
-            }
-            article { class: "home-activity-preview surface-card", aria_busy: "true",
-                h2 { "Recent activity" }
-                p { "Loading your latest wallet events…" }
-            }
+            p { class: "home-loading", role: "status", aria_busy: "true", "Loading wallet overview…" }
         },
         HomePageState::Failed => rsx! {
-            section { class: "home-hero home-hero--unavailable",
-                div { class: "home-hero__heading-row",
-                    p { class: "eyebrow", "Current realm" }
-                    span { class: "status-pill warning", "Unavailable" }
-                }
-                h2 { class: "home-hero__realm-title", "{active_profile.display_name}" }
-                p { class: "home-hero__hint", "The selected network context could not be loaded safely." }
-            }
-            HomeQuickActions { scan_busy, on_receive, on_send, on_present, on_scan }
             article { class: "empty-state surface-card", role: "alert",
-                h2 { "Home is unavailable" }
-                p { "Your complete wallet and documents are still available from their tabs." }
+                h2 { "Wallet overview unavailable" }
+                p { "Open Wallet or Documents to check their latest state." }
                 button {
                     class: "secondary-action",
                     r#type: "button",
@@ -5043,60 +4923,55 @@ fn HomePage(
                 credentials,
                 vault,
             } = *projection;
+            let (network, status) = home_wallet_summary(&account);
             rsx! {
-                HomeHero { active_profile: active_profile.clone(), account: (*account).clone() }
-                HomeQuickActions { scan_busy, on_receive, on_send, on_present, on_scan }
-                HomeProductStack {
-                    account: (*account).clone(),
+                HomeNetworkSummary { network, status, on_select_primary }
+                HomeResources {
                     credentials,
                     vault,
                     on_select_primary,
                     on_open_vault,
                 }
                 HomeSecurityStrip { security, backup_receipt, on_open_settings }
-                HomeActivityPreview { account: *account, on_select_primary }
+                RecentWalletActivity { account: *account, on_select_primary }
             }
         }
+    };
+
+    rsx! {
+        HomeQuickActions { on_receive, on_send, on_present }
+        {overview}
     }
 }
 
 #[component]
-fn HomeHero(active_profile: WalletProfileView, account: WalletAccountView) -> Element {
-    let source = ui::account_source(account.source);
-    let freshness = ui::account_sync_state(account.sync.state);
-    let status_class = if matches!(
-        account.source.as_str(),
-        "simulated" | "cached" | "unavailable"
-    ) {
-        "status-pill warning"
-    } else {
-        "status-pill"
-    };
-
+fn HomeNetworkSummary(
+    network: String,
+    status: String,
+    on_select_primary: EventHandler<PrimaryDestination>,
+) -> Element {
     rsx! {
-        section { class: "home-hero",
-            div { class: "home-hero__heading-row",
-                p { class: "eyebrow", "Current realm" }
-                span {
-                    class: "{status_class}",
-                    aria_label: "Account source {source}; freshness {freshness}",
-                    "{source} · {freshness}"
-                }
+        button {
+            class: "home-card home-card--assets",
+            r#type: "button",
+            aria_label: "Open Wallet for {network}",
+            aria_describedby: "home-network-status",
+            onclick: move |_| on_select_primary.call(PrimaryDestination::Wallet),
+            span { class: "home-card__body",
+                span { class: "home-card__detail", "Network" }
+                strong { class: "home-card__value", "{network}" }
+                span { id: "home-network-status", class: "home-card__detail", "{status}" }
             }
-            h2 { class: "home-hero__realm-title", "{account.network_name}" }
-            p { class: "home-hero__profile", "{active_profile.display_name} · {account.chain}" }
-            p { class: "home-hero__hint", "{ui::account_source_note(account.source)}" }
+            span { class: "home-card__link", aria_hidden: "true", "›" }
         }
     }
 }
 
 #[component]
 fn HomeQuickActions(
-    scan_busy: bool,
     on_receive: EventHandler<MouseEvent>,
     on_send: EventHandler<MouseEvent>,
     on_present: EventHandler<MouseEvent>,
-    on_scan: EventHandler<MouseEvent>,
 ) -> Element {
     rsx! {
         section { class: "home-quick-actions", aria_label: "Wallet quick actions",
@@ -5106,13 +4981,11 @@ fn HomeQuickActions(
                     key: "{action.label()}",
                     r#type: "button",
                     aria_label: "{action.label()}",
-                    disabled: home_quick_action_disabled(action, scan_busy),
                     onclick: move |event| {
                         match action.target() {
                             HomeQuickActionTarget::ReceiveSheet => on_receive.call(event),
                             HomeQuickActionTarget::Send => on_send.call(event),
                             HomeQuickActionTarget::Present => on_present.call(event),
-                            HomeQuickActionTarget::Scan => on_scan.call(event),
                         }
                     },
                     span {
@@ -5125,10 +4998,6 @@ fn HomeQuickActions(
             }
         }
     }
-}
-
-const fn home_quick_action_disabled(action: HomeQuickAction, scan_busy: bool) -> bool {
-    matches!(action, HomeQuickAction::Scan) && scan_busy
 }
 
 #[component]
@@ -5208,7 +5077,6 @@ fn ReceiveSheet(
             div { class: "receive-sheet__state", role: "status", aria_busy: "true",
                 span { class: "loading-mark", aria_hidden: "true" }
                 strong { "Loading receive addresses…" }
-                p { "Reading the selected protected Midnight account." }
             }
         },
         ReceiveSheetState::Failed => rsx! {
@@ -5265,9 +5133,7 @@ fn ReceiveSheet(
                         div { class: "receive-sheet__handle", aria_hidden: "true" }
                         div { class: "receive-sheet__heading",
                             div {
-                                p { class: "card-eyebrow", "Midnight account" }
                                 h2 { id: "receive-sheet-title", "Receive assets" }
-                                p { "Choose exactly which receive destination to share." }
                             }
                             button {
                                 class: "receive-sheet__close",
@@ -5376,7 +5242,6 @@ fn ReceiveSheet(
                 }
                 div { class: "receive-sheet__address",
                         div {
-                            p { class: "card-eyebrow", "Selected destination" }
                             strong { "{ui::address_kind(&selected.kind)} on {ui::midnight_network(&account.network_id)}" }
                             p { "{ui::address_purpose(&selected.kind)}" }
                         }
@@ -5409,9 +5274,6 @@ fn ReceiveSheet(
                                 aria_label: "Full validated raw {ui::address_kind(&selected.kind)} receive address {selected.value}",
                                 "{preview}"
                             }
-                        }
-                        if receive_request.is_some() {
-                            p { "The QR carries a versioned public NIGHT request; copy and share export the raw address shown." }
                         }
                     }
                     div { class: "receive-sheet__actions",
@@ -5446,13 +5308,7 @@ fn ReceiveSheet(
                 if let Some(action) = funding_action {
                     {action}
                 }
-                p { class: "receive-sheet__guarantee",
-                    if receive_request.is_some() {
-                        "QR: versioned public NIGHT request. Copy/share: validated raw address."
-                    } else {
-                        "QR, copy, and share contain the protected address shown. Automatic arrival confirmation is shown only for Public NIGHT."
-                    }
-                }
+
             }
         }
     };
@@ -5472,9 +5328,7 @@ fn ReceiveSheet(
             div { class: "receive-sheet__handle", aria_hidden: "true" }
             div { class: "receive-sheet__heading",
                 div {
-                    p { class: "card-eyebrow", "Midnight account" }
                     h2 { id: "receive-sheet-title", "Receive assets" }
-                    p { "Choose exactly which receive destination to share." }
                 }
                 button {
                     class: "receive-sheet__close",
@@ -5528,86 +5382,53 @@ fn record_receive_availability_diagnostic(services: &WalletUiServices, state: &R
 }
 
 #[component]
-fn HomeProductStack(
-    account: WalletAccountView,
+fn HomeResources(
     credentials: HomeResource<Vec<CredentialView>>,
     vault: HomeResource<Box<PassportVaultView>>,
     on_select_primary: EventHandler<PrimaryDestination>,
     on_open_vault: EventHandler<MouseEvent>,
 ) -> Element {
     let brand = consume_context::<BrandProfile>();
-    let (wallet_title, wallet_detail) = home_wallet_summary(&account);
 
     rsx! {
-        section { class: "home-section", aria_label: "Profile spaces",
-            div { class: "home-section__heading",
-                div {
-                    p { class: "card-eyebrow", "Profile spaces" }
-                    h2 { "Continue your work" }
-                }
-                small { "Swipe" }
-            }
-            div { class: "home-card-stack",
-                button {
-                    class: "home-card home-card--assets",
-                    r#type: "button",
-                    aria_label: "Open Wallet for {wallet_title}",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Wallet),
-                    p { class: "card-eyebrow", "Wallet" }
-                    strong { class: "home-card__value", "{wallet_title}" }
-                    span { class: "home-card__detail", "{wallet_detail}" }
-                    span { class: "home-card__link", "Open Wallet →" }
-                }
-                button {
-                    class: "home-card home-card--identity",
-                    r#type: "button",
-                    aria_label: "Open newest document",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Documents),
-                    p { class: "card-eyebrow", "Newest document" }
-                    match credentials {
-                        HomeResource::Ready(credentials) => {
-                            if let Some(credential) = newest_credential(&credentials) {
-                                rsx! {
-                                    strong { class: "home-card__value", "{credential.display_name}" }
-                                    span { class: "home-card__detail", "{account.network_name} · {ui::credential_format(&credential.format)} · {ui::verification_outcome(&credential.verification_outcome)}" }
-                                }
-                            } else {
-                                rsx! {
-                                    strong { class: "home-card__value", "No documents yet" }
-                                    span { class: "home-card__detail", "Add a verified document from Documents." }
-                                }
-                            }
-                        },
-                        HomeResource::Unavailable => rsx! {
-                            strong { class: "home-card__value", "Documents unavailable" }
-                            span { class: "home-card__detail", "Open Documents to retry the protected inventory." }
-                        },
-                    }
-                    span { class: "home-card__link", "Open Documents →" }
-                }
-                if brand.show_vault_card() {
-                    button {
-                        class: "home-card home-card--vault",
-                        r#type: "button",
-                        aria_label: "Open Passport Vault",
-                        onclick: move |event| on_open_vault.call(event),
-                        p { class: "card-eyebrow", "Passport Vault" }
-                        match vault {
-                            HomeResource::Ready(vault) => {
-                                let lock_count = vault.locks.len();
-                                let lock_label = if lock_count == 1 { "active lock" } else { "active locks" };
-                                rsx! {
-                                    strong { class: "home-card__value", "{lock_count} {lock_label}" }
-                                    span { class: "home-card__detail", "{ui::vault_contract_source(&vault.source)} · value details stay in Vault" }
-                                }
-                            },
-                            HomeResource::Unavailable => rsx! {
-                                strong { class: "home-card__value", "Vault unavailable" }
-                                span { class: "home-card__detail", "Open Passport Vault to retry its public state." }
-                            },
+        section { class: "home-card-stack", aria_label: "Wallet resources",
+            button {
+                class: "home-card home-card--identity",
+                r#type: "button",
+                aria_label: "Open Documents",
+                onclick: move |_| on_select_primary.call(PrimaryDestination::Documents),
+                span { class: "home-card__body",
+                    span { class: "home-card__detail", "Documents" }
+                    strong { class: "home-card__value",
+                        match &credentials {
+                            HomeResource::Ready(credentials) => newest_credential(credentials)
+                                .map_or("No documents yet", |credential| credential.display_name.as_str()),
+                            HomeResource::Unavailable => "Documents unavailable",
                         }
-                        span { class: "home-card__link", "Open Vault →" }
                     }
+                }
+                span { class: "home-card__link", aria_hidden: "true", "›" }
+            }
+            if brand.show_vault_card() {
+                button {
+                    class: "home-card home-card--vault",
+                    r#type: "button",
+                    aria_label: "Open Passport Vault",
+                    onclick: move |event| on_open_vault.call(event),
+                    span { class: "home-card__body",
+                        strong { class: "home-card__value", "Passport Vault" }
+                        span { class: "home-card__detail",
+                            match &vault {
+                                HomeResource::Ready(vault) => {
+                                    let count = vault.locks.len();
+                                    let label = if count == 1 { "active lock" } else { "active locks" };
+                                    format!("{count} {label} · {}", ui::vault_contract_source(&vault.source))
+                                },
+                                HomeResource::Unavailable => "Vault unavailable".to_owned(),
+                            }
+                        }
+                    }
+                    span { class: "home-card__link", aria_hidden: "true", "›" }
                 }
             }
         }
@@ -5654,49 +5475,6 @@ fn HomeSecurityStrip(
 }
 
 #[component]
-fn HomeActivityPreview(
-    account: WalletAccountView,
-    on_select_primary: EventHandler<PrimaryDestination>,
-) -> Element {
-    rsx! {
-        article { class: "home-activity-preview surface-card",
-            div { class: "home-activity-preview__heading",
-                div {
-                    p { class: "card-eyebrow", "Wallet history" }
-                    h2 { "Recent activity" }
-                }
-                button {
-                    class: "text-action",
-                    r#type: "button",
-                    aria_label: "See all activity",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Activity),
-                    "See all"
-                }
-            }
-            if account.transactions.is_empty() {
-                div { class: "home-activity-preview__empty",
-                    strong { "Nothing here yet" }
-                    p { "Your latest Midnight transfers will appear here." }
-                }
-            } else {
-                div { class: "activity-list",
-                    for (index, transaction) in account.transactions.iter().take(3).enumerate() {
-                        div { class: "activity-row", key: "{index}",
-                            span { class: "activity-row__mark", aria_hidden: "true", "{ui::transaction_mark(&transaction.direction)}" }
-                            div {
-                                strong { "{ui::transaction_direction(&transaction.direction)}" }
-                                small { "{ui::transaction_status(&transaction.status)}" }
-                            }
-                            span { class: "home-activity-preview__amount privacy-value", "{home_transaction_amount(transaction)}" }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
 fn DocumentsPage(
     active_profile: WalletProfileView,
     on_add_document: EventHandler<MouseEvent>,
@@ -5724,26 +5502,23 @@ fn DocumentsPage(
 
     rsx! {
         if selected_document.read().is_none() {
-            section { class: "page-heading",
-                p { class: "eyebrow", "Your holder wallet" }
-                p { "Review what is stored, who issued it, and whether it is ready to use." }
-            }
             div { class: "documents-actions",
                 button {
                     class: "primary-action", r#type: "button",
                     onclick: move |event| on_add_document.call(event),
                     "Add document"
                 }
-                button {
-                    class: "secondary-action", r#type: "button",
-                    onclick: move |event| on_present.call(event),
-                    "Present"
-                }
-                button {
-                    class: "secondary-action", r#type: "button",
-                    aria_label: "Manage identities",
-                    onclick: move |event| on_manage_identities.call(event),
-                    "Manage identities"
+                div { class: "documents-actions__secondary", role: "group", aria_label: "Document and identity actions",
+                    button {
+                        class: "secondary-action", r#type: "button",
+                        onclick: move |event| on_present.call(event),
+                        "Present"
+                    }
+                    button {
+                        class: "secondary-action", r#type: "button",
+                        onclick: move |event| on_manage_identities.call(event),
+                        "Manage identities"
+                    }
                 }
             }
         }
@@ -5752,7 +5527,6 @@ fn DocumentsPage(
                 article { class: "empty-state surface-card", role: "status", aria_busy: "true",
                     span { class: "loading-mark", aria_hidden: "true" }
                     h2 { "Loading documents" }
-                    p { "Checking the protected inventory for this wallet profile." }
                 }
             },
             CredentialPageState::Failed(message) => rsx! {
@@ -5845,9 +5619,7 @@ fn DocumentsPage(
                 } else if credentials.is_empty() {
                     IdentityEmptyState {
                         title: "No documents yet".to_owned(),
-                        description: "Add a credential offer to review it before anything is stored in your wallet.".to_owned(),
-                        scope: "Profile scoped".to_owned(),
-                        class: String::new(),
+                        description: "Scan a QR code or open an offer to add a document.".to_owned(),
                     }
                 } else {
                     section { class: "credential-inventory", aria_label: "Saved documents",
@@ -5869,132 +5641,6 @@ fn DocumentsPage(
                 }
             },
         }
-    }
-}
-
-#[component]
-fn ActivityPage(active_profile: WalletProfileView) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let brand = consume_context::<BrandProfile>();
-    let mut state = use_signal(|| AccountPageState::Loading);
-    let profile_id = active_profile.id.clone();
-    let services_for_load = services.clone();
-    use_effect(move || {
-        let services = services_for_load.clone();
-        let profile_id = profile_id.clone();
-        spawn(async move {
-            state.set(
-                run_ui_blocking(move || load_account_page(&services, &profile_id))
-                    .await
-                    .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
-            );
-        });
-    });
-
-    let retry_profile_id = active_profile.id.clone();
-    rsx! {
-        section { class: "page-heading",
-            p { class: "eyebrow", "Wallet history" }
-            p { "Midnight transfers, credential issuance, and recoverable submissions appear here." }
-        }
-        match state.read().clone() {
-            AccountPageState::Loading => rsx! {
-                article { class: "empty-state surface-card", role: "status", aria_busy: "true",
-                    span { class: "loading-mark", aria_hidden: "true" }
-                    h2 { "Loading wallet activity" }
-                }
-            },
-            AccountPageState::Failed { error, .. } => rsx! {
-                article { class: "empty-state surface-card", role: "alert",
-                    h2 { "Wallet activity unavailable" }
-                    p { "{error}" }
-                    button {
-                        class: "secondary-action",
-                        r#type: "button",
-                        onclick: move |_| {
-                            let services = services.clone();
-                            let profile_id = retry_profile_id.clone();
-                            state.set(AccountPageState::Loading);
-                            spawn(async move {
-                                state.set(
-                                    run_ui_blocking(move || load_account_page(&services, &profile_id))
-                                        .await
-                                        .unwrap_or_else(|error| AccountPageState::failed(error.to_string())),
-                                );
-                            });
-                        },
-                        "Retry wallet activity"
-                    }
-                }
-            },
-            AccountPageState::Ready { account, .. } => {
-                let unavailable = account.source == WalletAccountSource::Unavailable;
-                rsx! { AccountActivityCard { account: *account, unavailable } }
-            },
-        }
-        if brand.show_vault_card() {
-            PassportVaultActivitySection { profile_id: active_profile.id.clone() }
-        }
-        CredentialIssuanceActivitySection { profile_id: active_profile.id.clone() }
-        CredentialPresentationActivitySection { profile_id: active_profile.id.clone() }
-        SubmissionRecoveryPane { profile_id: active_profile.id.clone() }
-    }
-}
-
-#[component]
-fn AccountActivityCard(account: WalletAccountView, unavailable: bool) -> Element {
-    let source_label = ui::account_source(account.source);
-    let source_freshness = wallet_activity_freshness(account.source);
-    rsx! {
-        article { class: "surface-card",
-            p { class: "card-eyebrow", "Wallet activity" }
-            h2 { "On-chain transfers" }
-            p { class: "activity-source-note", "Source: Midnight wallet account. Credential issuance activity is listed separately below." }
-            div { class: "activity-filters", role: "group", aria_label: "Activity sources",
-                span { class: "status-pill", "Wallet" }
-                span { class: "status-pill", "Credential issuance" }
-            }
-            if account.transactions.is_empty() {
-                p { class: "activity-empty-state",
-                    if unavailable { "Wallet activity is unavailable because a live Midnight account source is not connected. Open Wallet to restore the selected realm." } else { "No synced wallet activity is available for this profile yet. Receive or send NIGHT to create the first transaction." }
-                }
-            } else {
-                div { class: "activity-list", aria_label: "Wallet transaction activity",
-                    for transaction in account.transactions.iter() {
-                        article { class: "activity-row", key: "{transaction.transaction_id}",
-                            span { class: "activity-row__mark", aria_hidden: "true", "{ui::transaction_mark(&transaction.direction)}" }
-                            div {
-                                strong { "{ui::transaction_direction(&transaction.direction)}" }
-                                small { class: "privacy-value", "{transaction_status_line(transaction)}" }
-                                small { class: "activity-row__source", "{source_label} · {source_freshness}" }
-                                small { class: "privacy-value", "{activity_observed_at_line(transaction.observed_at_millis)}" }
-                            }
-                            details { class: "activity-row__details",
-                                summary { "Transaction details" }
-                                dl { class: "preview-list",
-                                    div { dt { "Source" } dd { "{source_label} · {source_freshness}" } }
-                                    div { dt { "Status" } dd { "{ui::transaction_status(&transaction.status)}" } }
-                                    div { dt { "Observed" } dd { "{activity_observed_at_line(transaction.observed_at_millis)}" } }
-                                    div { dt { "Transaction" } dd { class: "privacy-value", title: "{transaction.transaction_id}", "{truncate_middle(&transaction.transaction_id, 12, 6)}" } }
-                                    if let Some(block_height) = transaction.block_height {
-                                        div { dt { "Block" } dd { "{block_height}" } }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-const fn wallet_activity_freshness(source: WalletAccountSource) -> &'static str {
-    match source {
-        WalletAccountSource::Live => "Live account",
-        WalletAccountSource::Cached => "Saved snapshot",
-        WalletAccountSource::Simulated => "Simulated fixture",
-        WalletAccountSource::Unavailable => "Source unavailable",
     }
 }
 
@@ -6250,7 +5896,6 @@ fn ReceiveAddress(kind: String, value: String) -> Element {
             div { class: "address-qr privacy-qr", role: "img", aria_label: "QR code for {ui::address_kind(&kind)} receive address",
                 if let Some(svg) = qr {
                     div { class: "address-qr__frame", dangerous_inner_html: "{svg}" }
-                    p { "Scan to receive at the public address shown above." }
                 } else {
                     p { role: "alert", "This address could not be encoded as a QR code." }
                 }
@@ -6327,10 +5972,8 @@ fn SendTransferPanel(
                 let scanner = Arc::clone(&recipient_scanner);
                 rsx! {
                     article { class: "surface-card transfer-card send-wizard",
-                        p { class: "card-eyebrow", "Send NIGHT" }
                         SendWizardProgress { current: SendWizardStep::Recipient }
                         h2 { "Who are you sending to?" }
-                        p { "Enter the public or shielded Midnight address that should receive this transfer." }
                         label { r#for: "transfer-recipient", "Recipient address" }
                         input {
                             id: "transfer-recipient",
@@ -6345,11 +5988,6 @@ fn SendTransferPanel(
                                 recipient_scan_notice.set(None);
                                 recipient.set(event.value());
                             },
-                        }
-                        if !recipient.read().trim().is_empty() {
-                            p { class: "send-wizard__recipient-note",
-                                "Address entered. {brand.product_name()} validates its network and privacy kind before review."
-                            }
                         }
                         p { class: "send-wizard__recipient-note",
                             "Public NIGHT · {ui::midnight_network(&active_network_id)}"
@@ -6436,10 +6074,8 @@ fn SendTransferPanel(
                 let private_address = shielded_receive_address.clone();
                 rsx! {
                             article { class: "surface-card transfer-card send-wizard",
-                                p { class: "card-eyebrow", "Send NIGHT" }
                                 SendWizardProgress { current: SendWizardStep::Amount }
                                 h2 { "How much should arrive?" }
-                                p { "Choose whether this transfer is public or shielded, then enter the exact NIGHT amount." }
                                 span { class: "transfer-field-label", "Transfer privacy" }
                                 div { class: "privacy-choice", role: "group", aria_label: "Transfer privacy",
                             button {
@@ -7124,22 +6760,15 @@ fn newest_credential(credentials: &[CredentialView]) -> Option<&CredentialView> 
 }
 
 fn home_shielded_value(status: &WalletShieldedSyncView) -> String {
-    if let Some(balance) = status
-        .balances
-        .iter()
-        .find(|balance| balance.token_type_hex == NATIVE_SHIELDED_NIGHT_TOKEN_TYPE)
-    {
-        let amount = ui::format_shielded_amount(&balance.token_type_hex, &balance.atomic_units);
-        return if status.is_complete() {
-            amount
-        } else {
-            format!("{amount} · last known")
-        };
-    }
-    if !status.is_complete() {
+    let Some(units) = selected_realm_sync::observed_shielded_night_units(status) else {
         return "—".to_owned();
+    };
+    let amount = ui::format_night_amount(units);
+    if status.is_complete() {
+        amount
+    } else {
+        format!("{amount} · last known")
     }
-    ui::format_shielded_amount(NATIVE_SHIELDED_NIGHT_TOKEN_TYPE, "0")
 }
 
 fn home_transaction_amount(transaction: &oxid_wallet_application::WalletTransactionView) -> String {
@@ -7184,41 +6813,15 @@ fn truncate_middle(value: &str, head: usize, tail: usize) -> String {
     format!("{prefix}…{suffix}")
 }
 
-fn transaction_status_line(transaction: &oxid_wallet_application::WalletTransactionView) -> String {
-    let block = transaction
-        .block_height
-        .map_or_else(|| "—".to_owned(), |height| height.to_string());
-    format!(
-        "{} · block {block}",
-        ui::transaction_status(&transaction.status)
-    )
-}
-
-fn activity_observed_at_line(observed_at_millis: Option<u64>) -> String {
+fn activity_observed_at(observed_at_millis: Option<u64>) -> String {
     observed_at_millis.map_or_else(
-        || "Observed timestamp unavailable".to_owned(),
-        |timestamp| format!("Observed {}", ui::format_epoch_millis(timestamp)),
+        || "Timestamp unavailable".to_owned(),
+        ui::format_epoch_millis,
     )
 }
 
 const STANDALONE_DID_FIXTURE: &str =
     "did:midnight:undeployed:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-fn load_did_page(services: &WalletUiServices, profile_id: &str) -> DidPageState {
-    services
-        .list_did_records()
-        .execute(ListDidRecordsQuery {
-            profile_id: profile_id.to_owned(),
-        })
-        .map_or_else(
-            |error| DidPageState::Failed(did_operation_message(error)),
-            |records| DidPageState::Ready {
-                records,
-                resolving: false,
-                operation_error: None,
-            },
-        )
-}
 
 fn did_operation_message(error: DidOperationError) -> String {
     error.to_string()
@@ -8529,19 +8132,24 @@ fn CredentialRecordCard(
                     credential_id: identifier.clone(),
                 }
             }
-            ul { class: "credential-stage-list", aria_label: "Verification stages",
-                for stage in credential.verification_stages.clone() {
-                    {
-                        let status_label = ui::verification_stage_status(&stage.status);
-                        let reason_label = stage.reason_code.as_deref().map(ui::verification_reason);
-                        rsx! {
-                            li { key: "{stage.name}",
-                                span { "{ui::verification_stage(&stage.name)}" }
-                                strong { class: if stage.status == "passed" { "stage-passed" } else if stage.status == "failed" { "stage-failed" } else { "stage-pending" },
-                                    "{status_label}"
-                                }
-                                if let Some(reason) = reason_label {
-                                    small { "{reason}" }
+            if !credential.verification_stages.is_empty() {
+                details { class: "credential-verification-details",
+                    summary { "Verification details" }
+                    ul { class: "credential-stage-list", aria_label: "Verification stages",
+                        for stage in credential.verification_stages.clone() {
+                            {
+                                let status_label = ui::verification_stage_status(&stage.status);
+                                let reason_label = stage.reason_code.as_deref().map(ui::verification_reason);
+                                rsx! {
+                                    li { key: "{stage.name}",
+                                        span { "{ui::verification_stage(&stage.name)}" }
+                                        strong { class: if stage.status == "passed" { "stage-passed" } else if stage.status == "failed" { "stage-failed" } else { "stage-pending" },
+                                            "{status_label}"
+                                        }
+                                        if let Some(reason) = reason_label {
+                                            small { "{reason}" }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -9393,11 +9001,8 @@ fn SettingsPage(
         SecurityCapabilityState::Loading => rsx! {
             article { class: "settings-card surface-card", role: "status", aria_busy: "true",
                 div {
-                    p { class: "card-eyebrow", "Wallet protection" }
-                    h2 { "Checking custody capability" }
-                    p { "Reading the effective protection class from the composed adapter." }
+                    h2 { "Checking wallet protection…" }
                 }
-                span { class: "status-pill", "Loading" }
             }
         },
         SecurityCapabilityState::Ready(status) => {
@@ -9410,14 +9015,11 @@ fn SettingsPage(
             rsx! {
                 article { class: "settings-card surface-card",
                     div {
-                        p { class: "card-eyebrow", "Wallet protection" }
                         h2 { "{state} · {protection}" }
-                        p {
-                            if available {
-                                "This reports the effective adapter capability. Development-only protection is never a production custody claim."
-                            } else {
-                                "Production composition fails closed until a native Keychain or Keystore adapter is connected. Public profile metadata remains available."
-                            }
+                        if !available {
+                            p { "You can still view your profile." }
+                        } else if protection == "Development only" {
+                            p { "Development protection is for testing only." }
                         }
                     }
                     span {
@@ -9486,8 +9088,7 @@ fn SettingsPage(
         SecurityCapabilityState::Failed(message) => rsx! {
             article { class: "settings-card surface-card", role: "alert",
                 div {
-                    p { class: "card-eyebrow", "Wallet protection" }
-                    h2 { "Status unavailable" }
+                    h2 { "Wallet protection unavailable" }
                     p { "{message}" }
                 }
                 span { class: "status-pill", "Error" }
@@ -9872,24 +9473,14 @@ fn SettingsPage(
     #[cfg(not(feature = "standalone-deployment-profile"))]
     let deployment_profile_card = rsx! {};
     #[cfg(feature = "ui-profile-dev")]
-    let developer_tools_card = rsx! {
-        article { class: "settings-card surface-card",
-            div {
-                p { class: "card-eyebrow", "Development" }
-                h2 { "Developer tools" }
-                p { "Open capability diagnostics, the proof benchmark, and other explicitly composed development surfaces." }
-            }
-            button {
-                class: "secondary-action",
-                r#type: "button",
-                aria_label: "Open developer tools",
-                onclick: move |event| on_open_developer.call(event),
-                "Open developer tools"
-            }
+    let developer_tools_row = rsx! {
+        button { class: "settings-task-row", r#type: "button", aria_label: "Open developer tools", onclick: move |event| on_open_developer.call(event),
+            span { "Developer tools" }
+            span { class: "settings-task-arrow", aria_hidden: "true", "›" }
         }
     };
     #[cfg(not(feature = "ui-profile-dev"))]
-    let developer_tools_card = {
+    let developer_tools_row = {
         let _ = on_open_developer;
         rsx! {}
     };
@@ -9907,102 +9498,74 @@ fn SettingsPage(
     };
     rsx! {
         div { class: "settings-page", "data-screen": "{screen_id}", "data-view-state": "{view_state}",
-            section { class: "page-heading",
-                p { class: "eyebrow", "Local controls" }
-                p { "Security-sensitive settings appear only when their application ports and platform adapters are available." }
-            }
             if section == SettingsSection::Hub {
-            section { class: "settings-task-hub", aria_label: "Settings tasks",
-                button { class: "settings-card surface-card", r#type: "button", aria_label: "Open Security", "data-action": "open-security", onclick: move |_| on_open_section.call(SettingsSection::Security),
-                    p { class: "card-eyebrow", "Protect" } h2 { "Security" } p { "Check device protection and its current custody state." }
-                }
-                button { class: "settings-card surface-card", r#type: "button", aria_label: "Open Backup", "data-action": "open-backup", onclick: move |_| on_open_section.call(SettingsSection::Backup),
-                    p { class: "card-eyebrow", "Keep a copy" } h2 { "Backup" } p { "Create an encrypted document and keep its recovery secret separately." }
-                }
-                button { class: "settings-card surface-card", r#type: "button", aria_label: "Open Recovery", "data-action": "open-recovery", onclick: move |_| on_open_section.call(SettingsSection::Recovery),
-                    p { class: "card-eyebrow", "Restore" } h2 { "Recovery" } p { "Complete-wallet restore and legacy custody-only recovery are different paths." }
-                }
-                button { class: "settings-card surface-card", r#type: "button", aria_label: "Open Preferences", "data-action": "open-preferences", onclick: move |_| on_open_section.call(SettingsSection::Preferences),
-                    p { class: "card-eyebrow", "Control" } h2 { "Preferences" } p { "Manage your profile and how private values are shown." }
-                }
-                button { class: "settings-card surface-card", r#type: "button", aria_label: "Open About and diagnostics", "data-action": "open-about", onclick: move |_| on_open_section.call(SettingsSection::About),
-                    p { class: "card-eyebrow", "About" } h2 { "About & diagnostics" } p { "Review app information and bounded local runtime health." }
-                }
-            }
-        }
-        if section == SettingsSection::Preferences {
-            article { class: "settings-card surface-card",
-                div {
-                    p { class: "card-eyebrow", "Profile" }
-                    h2 { "{active_profile.display_name}" }
-                    p { "Public profile metadata and active selection are persisted. Seeds and keys are never part of this record." }
-                }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    onclick: move |event| on_open_profile.call(event),
-                    "Open profile page"
+                section { class: "settings-task-hub surface-card", aria_label: "Settings tasks",
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Security", "data-action": "open-security", onclick: move |_| on_open_section.call(SettingsSection::Security),
+                        span { "Security" }
+                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
+                    }
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Backup", "data-action": "open-backup", onclick: move |_| on_open_section.call(SettingsSection::Backup),
+                        span { "Backup" }
+                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
+                    }
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Recovery", "data-action": "open-recovery", onclick: move |_| on_open_section.call(SettingsSection::Recovery),
+                        span { "Recovery" }
+                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
+                    }
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Preferences", "data-action": "open-preferences", onclick: move |_| on_open_section.call(SettingsSection::Preferences),
+                        span { "Preferences" }
+                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
+                    }
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open Diagnostics", "data-action": "open-diagnostics", onclick: move |event| on_open_diagnostics.call(event),
+                        span { "Diagnostics" }
+                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
+                    }
+                    {developer_tools_row}
+                    button { class: "settings-task-row", r#type: "button", aria_label: "Open About", "data-action": "open-about", onclick: move |_| on_open_section.call(SettingsSection::About),
+                        span { "About" }
+                        span { class: "settings-task-arrow", aria_hidden: "true", "›" }
+                    }
                 }
             }
-        }
-        if section == SettingsSection::Security {
-            {security_card}
-        }
-        if section == SettingsSection::Backup {
-            {backup_card}
-        }
-        if section == SettingsSection::Recovery {
-            {root_recovery_card}
-            article { class: "settings-card surface-card",
-                p { class: "card-eyebrow", "Recovery paths" }
-                h2 { "Restore only into an empty wallet" }
-                p { "Complete-wallet restore is available during first-run setup. Legacy recovery restores only older custody keys into this exact empty profile and never overwrites or merges an initialized wallet." }
-                span { class: "status-pill", "Choose the recovery path that matches your backup" }
-            }
-        }
-        if section == SettingsSection::Preferences {
-            {deployment_profile_card}
-            article { class: "settings-card surface-card",
-                div {
-                    p { class: "card-eyebrow", "Privacy" }
-                    h2 { "Private values" }
-                    p { "Sensitive values for {active_profile.display_name} are hidden by default. A reveal lasts {SECRET_MODE_REVEAL_DURATION_LABEL} and ends immediately when you switch profiles or leave and resume the app." }
-                }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    aria_label: if secret_mode.is_masked() { format!("Reveal private values for {SECRET_MODE_REVEAL_DURATION_LABEL}") } else { "Hide private values now".to_owned() },
-                    "data-action": if secret_mode.is_masked() { "reveal-private-values" } else { "hide-private-values" },
-                    aria_pressed: if secret_mode.is_masked() { "false" } else { "true" },
-                    onclick: move |_| secret_mode.toggle(),
-                    if secret_mode.is_masked() { "Reveal for {SECRET_MODE_REVEAL_DURATION_LABEL}" } else { "Hide now" }
+            if section == SettingsSection::Preferences {
+                article { class: "settings-card surface-card",
+                    div {
+                        p { class: "card-eyebrow", "Profile" }
+                        h2 { "{active_profile.display_name}" }
+                    }
+                    button {
+                        class: "secondary-action",
+                        r#type: "button",
+                        onclick: move |event| on_open_profile.call(event),
+                        "Open profile page"
+                    }
                 }
             }
-        }
-        if section == SettingsSection::About {
-            {developer_tools_card}
-            article { class: "settings-card surface-card",
-                div {
-                    p { class: "card-eyebrow", "Data collection" }
-                    h2 { "Local-first · telemetry off" }
-                    p { "No analytics or remote-storage adapter is active. Development simulation is local and production chain/identity adapters remain explicit capabilities." }
-                }
-                span { class: "status-pill success", "Enforced" }
+            if section == SettingsSection::Security {
+                {security_card}
             }
-            article { class: "settings-card surface-card",
-                div {
-                    p { class: "card-eyebrow", "About" }
-                    h2 { "Diagnostics" }
-                    p { "Review composed capabilities and bounded local runtime health without exposing wallet payloads." }
-                }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    aria_label: "Open diagnostics",
-                    onclick: move |event| on_open_diagnostics.call(event),
-                    "Open diagnostics"
+            if section == SettingsSection::Backup {
+                {backup_card}
+            }
+            if section == SettingsSection::Recovery {
+                {root_recovery_card}
+                article { class: "settings-card surface-card",
+                    h2 { "Restore only into an empty wallet" }
+                    p { "Complete-wallet restore is available during first-run setup. Legacy recovery restores only older custody keys into this exact empty profile and never overwrites or merges an initialized wallet." }
                 }
             }
+            if section == SettingsSection::Preferences {
+                {deployment_profile_card}
+                SessionPrivacyCard { secret_mode }
+            }
+            if section == SettingsSection::About {
+                article { class: "surface-card",
+                    h2 { "{brand.product_name()}" }
+                    dl { class: "preview-list",
+                        div { dt { "Version" } dd { {env!("CARGO_PKG_VERSION")} } }
+                        div { dt { "License" } dd { {env!("CARGO_PKG_LICENSE")} } }
+                    }
+                }
             }
         }
     }
@@ -11088,10 +10651,6 @@ mod tests {
             HomeQuickAction::Present.target(),
             HomeQuickActionTarget::Present
         );
-        assert_eq!(HomeQuickAction::Scan.target(), HomeQuickActionTarget::Scan);
-        assert!(home_quick_action_disabled(HomeQuickAction::Scan, true));
-        assert!(!home_quick_action_disabled(HomeQuickAction::Scan, false));
-        assert!(!home_quick_action_disabled(HomeQuickAction::Receive, true));
     }
 
     #[test]
@@ -11205,33 +10764,10 @@ mod tests {
     #[test]
     fn activity_timestamp_is_explicit_about_missing_authoritative_data() {
         assert_eq!(
-            activity_observed_at_line(Some(1_700_000_000_000)),
-            "Observed 2023-11-14 22:13 UTC"
+            activity_observed_at(Some(1_700_000_000_000)),
+            "2023-11-14 22:13 UTC"
         );
-        assert_eq!(
-            activity_observed_at_line(None),
-            "Observed timestamp unavailable"
-        );
-    }
-
-    #[test]
-    fn wallet_activity_provenance_distinguishes_live_saved_and_fixture_data() {
-        assert_eq!(
-            wallet_activity_freshness(WalletAccountSource::Live),
-            "Live account"
-        );
-        assert_eq!(
-            wallet_activity_freshness(WalletAccountSource::Cached),
-            "Saved snapshot"
-        );
-        assert_eq!(
-            wallet_activity_freshness(WalletAccountSource::Simulated),
-            "Simulated fixture"
-        );
-        assert_eq!(
-            wallet_activity_freshness(WalletAccountSource::Unavailable),
-            "Source unavailable"
-        );
+        assert_eq!(activity_observed_at(None), "Timestamp unavailable");
     }
 
     #[test]
@@ -12330,25 +11866,6 @@ mod tests {
     }
 
     #[test]
-    fn secret_mode_defaults_masked_and_ignores_stale_timeouts() {
-        assert_eq!(SECRET_MODE_REVEAL_MINUTES, 10);
-        assert_eq!(SECRET_MODE_REVEAL_DURATION_LABEL, "10 minutes");
-        assert_eq!(SECRET_MODE_REVEAL_TIMEOUT, Duration::from_secs(10 * 60));
-        let mut state = SecretModeState::default();
-        assert!(state.masked);
-
-        let first_generation = state.toggle().expect("first reveal");
-        assert!(!state.masked);
-        state.rearm();
-        let second_generation = state.toggle().expect("second reveal");
-        assert_ne!(first_generation, second_generation);
-
-        state.timeout(first_generation);
-        assert!(!state.masked, "stale timeout must not hide a newer reveal");
-        state.timeout(second_generation);
-        assert!(state.masked);
-    }
-    #[test]
     fn did_creation_requires_explicit_rearming_and_confirmation() {
         let mut creation = DidCreationState::Ready;
         assert!(begin_did_creation_value(&mut creation));
@@ -12456,6 +11973,8 @@ mod tests {
             );
         }
 
+        assert!(!credential_inventory_source.contains("credential.issuer_did"));
+        assert!(!credential_inventory_source.contains("credential.issued_at_ms"));
         let accessible_choice =
             "aria_label: \"Use {candidate.display_name}, matching document {ordinal}\"";
         assert!(rendered_source.contains(accessible_choice));

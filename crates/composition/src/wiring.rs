@@ -91,7 +91,7 @@ use oxid_identity_application::{
     CreateDidUseCase, CredentialIssuanceFlowService, CredentialPresentationFlowService,
     DeactivateDidUseCase, DeployDidUseCase, DidJubjubChallengeSigningPort, DidLifecyclePort,
     DidPublicationService, DidResolutionPort, DidService, ForgetDidUseCase, GetDidRecordUseCase,
-    ListDidRecordsUseCase, PublishDidUseCase, ResolveDidUseCase,
+    ListDidRecordsUseCase, PublishDidUseCase, ResolveDidUseCase, SaveDidDetailsUseCase,
     SelfIssuedAuthenticationFlowService, SignCredentialIssuancePayloadUseCase,
     SignCredentialPresentationBundleUseCase, SignDidPayloadUseCase,
     SignSelfIssuedAuthenticationPayloadUseCase, UpdateDidUseCase,
@@ -1488,6 +1488,7 @@ where
     let create_did: Arc<dyn CreateDidUseCase> = identity.clone();
     let resolve_did: Arc<dyn ResolveDidUseCase> = identity.clone();
     let list_did_records: Arc<dyn ListDidRecordsUseCase> = identity.clone();
+    let save_did_details: Arc<dyn SaveDidDetailsUseCase> = identity.clone();
     let get_did_record: Arc<dyn GetDidRecordUseCase> = identity.clone();
     let update_did: Arc<dyn UpdateDidUseCase> = identity.clone();
     let deactivate_did: Arc<dyn DeactivateDidUseCase> = identity.clone();
@@ -1645,6 +1646,7 @@ where
         create_did,
         resolve_did,
         list_did_records,
+        save_did_details,
         publish_did,
         get_did_record,
         update_did,

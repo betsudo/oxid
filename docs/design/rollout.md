@@ -76,8 +76,8 @@ thin-app build decision; no runtime brand configuration was added.
 ## Phase 4 — UI profiles
 
 1. **Secret mode and native screen privacy** (delivered by ADR-0093/0094 and
-   issue #85): every build defaults to a render-only matrix mask, one explicit
-   reveal auto-re-arms after 30 seconds/background/unlock, exact consent stays
+   issue #85): session privacy is opt-in in Settings, and a temporary reveal
+   re-arms after 10 minutes, background, or unlock. Exact consent stays
    visible, and one boolean platform port sets Android `FLAG_SECURE` or an
    honest iOS scene-background overlay. Settings/credential routes force host
    protection; physical-device evidence remains issue #32.

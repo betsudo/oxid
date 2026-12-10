@@ -26,8 +26,9 @@ test("primary page content does not repeat the visible destination heading", () 
 });
 
 test("realm and balance values remain subordinate to the route heading", () => {
-  assert.match(app, /h2 \{ class: "home-hero__realm-title"/);
-  assert.doesNotMatch(app, /h1 \{ class: "home-hero__realm-title"/);
+  assert.match(app, /strong \{ class: "home-card__value", "\{network\}"/);
+  assert.match(app, /aria_describedby: "home-network-status"/);
+  assert.doesNotMatch(app, /h[12] \{[^\n]*\{network\}/);
   assert.match(assets, /strong \{ class: "wallet-balance/);
   assert.doesNotMatch(assets, /h1 \{/);
 });

@@ -96,6 +96,7 @@ impl GetDidRecordUseCase for Did {
         let auth_method = format!("{did}#auth");
         let binding_method = format!("{did}#assert");
         Ok(DidRecordView {
+            local_details: None,
             refresh_availability: DidRefreshAvailability::Unavailable,
             document: DidDocumentView {
                 contexts: vec![],

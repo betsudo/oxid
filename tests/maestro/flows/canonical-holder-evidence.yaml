@@ -21,16 +21,15 @@ name: canonical iOS public holder evidence
 - takeScreenshot: lunar-aegis-ios-04-receive
 - tapOn: "Close Receive"
 - tapOn: "Send"
-- assertVisible: "SEND NIGHT"
+- assertVisible: "Recipient address"
 - takeScreenshot: lunar-aegis-ios-05-send-entry
 - tapOn: "Go back"
 - tapOn: "Documents"
 - assertVisible: "Documents"
-- scrollUntilVisible:
-    element:
-      text: "No documents yet"
-    direction: DOWN
-- assertVisible: "No documents yet"
+- assertVisible: "Add document"
+- extendedWaitUntil:
+    visible: "No documents yet"
+    timeout: 20000
 - takeScreenshot: lunar-aegis-ios-06-documents-empty
 - tapOn: "Activity"
 - assertVisible: "Activity"

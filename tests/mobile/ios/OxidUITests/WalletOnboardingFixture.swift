@@ -52,4 +52,33 @@ enum WalletOnboardingFixture {
         finish.tap()
         XCTAssertTrue(application.buttons["Home"].waitForExistence(timeout: timeout))
     }
+
+    @MainActor
+    static func waitForWalletAddresses(
+        in application: XCUIApplication,
+        timeout: TimeInterval = 30
+    ) -> Bool {
+        let copy = application.buttons["Copy Unshielded receive address"].firstMatch
+        guard !copy.exists else { return true }
+        let disclosure = application.descendants(matching: .any)["Receive addresses"].firstMatch
+        guard disclosure.waitForExistence(timeout: timeout) else { return false }
+        for _ in 0..<4 where !disclosure.isHittable { application.swipeUp() }
+        guard disclosure.isHittable else { return false }
+        disclosure.tap()
+        let ready = copy.waitForExistence(timeout: timeout)
+        application.swipeDown()
+        return ready
+    }
+
+    @MainActor
+    static func openWalletNetworkDetails(in application: XCUIApplication) {
+        let walletStatus = application.staticTexts["NIGHT sync"].firstMatch
+        guard !walletStatus.exists else { return }
+        let details = application.descendants(matching: .any)["Network details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 10))
+        for _ in 0..<4 where !details.isHittable { application.swipeDown() }
+        XCTAssertTrue(details.isHittable)
+        details.tap()
+    }
+
 }

@@ -113,9 +113,9 @@
       "facadeFiles": [
         "crates/ui-dioxus/src/lib.rs"
       ],
-      "facadeMaximumPhysicalLines": 12263,
+      "facadeMaximumPhysicalLines": 12093,
       "facadeMaximumPhysicalLinesByPath": {
-        "crates/ui-dioxus/src/lib.rs": 12263
+        "crates/ui-dioxus/src/lib.rs": 12093
       },
       "capabilityOwners": [
         {
@@ -244,7 +244,8 @@
         {
           "name": "screen-privacy",
           "modulePathPrefixes": [
-            "crates/ui-dioxus/src/screen_privacy"
+            "crates/ui-dioxus/src/screen_privacy",
+            "crates/ui-dioxus/src/secret_mode"
           ]
         },
         {
@@ -264,17 +265,7 @@
         }
       ],
       "exclusions": [],
-      "temporaryExceptions": [
-        {
-          "paths": [
-            "crates/ui-dioxus/src/lib.rs"
-          ],
-          "extraLineCeiling": 311,
-          "issue": "#757",
-          "reason": "Preserves the verified post-decomposition ratchet while the remaining excess is removed.",
-          "expiresOn": "2027-01-31"
-        }
-      ]
+      "temporaryExceptions": []
     },
     {
       "name": "oxid-composition",

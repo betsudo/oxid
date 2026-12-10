@@ -344,14 +344,14 @@ try {
   if (mode === "prepare-holder") {
     await click("Wallet");
     await waitFor(
-      `Boolean(${button("Activate development wallet")} || ${button("Use my receive address")})`,
+      `Boolean(${button("Activate development wallet")} || ${button("Copy Unshielded receive address")})`,
       "wallet activation state",
       30_000,
     );
     if (await evaluate(`Boolean(${button("Activate development wallet")})`)) {
       await click("Activate development wallet");
       await waitFor(
-        `!document.querySelector('button[aria-label="Activate protected Midnight account"]') && Boolean(${button("Use my receive address")})`,
+        `!document.querySelector('button[aria-label="Activate protected Midnight account"]') && Boolean(${button("Copy Unshielded receive address")})`,
         "activated local account",
         60_000,
       );
@@ -359,7 +359,13 @@ try {
     await click("Documents");
     await click("Manage identities");
     await click("Create a DID");
-    await click("Create off-chain demo identity");
+    await evaluate(`(() => {
+      const field = document.getElementById("identity-local-name");
+      field.value = "Demo identity";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+    await evaluate('document.querySelector("#did-off-chain").click()');
+    await click("Create DID");
     await waitFor(
       'Boolean(document.querySelector(".did-detail-hero")) || Array.from(document.querySelectorAll(".field-error")).some((element) => element.textContent.trim() === "protected DID key operation is unavailable")',
       "managed DID terminal state",
@@ -629,7 +635,7 @@ try {
     await waitFor(`Boolean(${button("Activate development wallet")})`, "truthful development-custody reset");
     await click("Activate development wallet");
     await waitFor(
-      `!document.querySelector('button[aria-label="Activate protected Midnight account"]') && Boolean(${button("Use my receive address")})`,
+      `!document.querySelector('button[aria-label="Activate protected Midnight account"]') && Boolean(${button("Copy Unshielded receive address")})`,
       "reactivated local account",
       45_000,
     );
