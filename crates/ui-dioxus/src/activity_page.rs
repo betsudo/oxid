@@ -14,10 +14,11 @@ use oxid_protocol_application::{
     CredentialIssuanceActivityView,
 };
 
+use super::selected_realm_sync::submission_recovery::SubmissionRecoveryPane;
 use super::{
-    AccountPageState, PrimaryDestination, SubmissionRecoveryPane, WalletAccountSource,
-    WalletAccountView, WalletUiServices, activity_observed_at, home_transaction_amount, labels,
-    load_account_page, run_ui_blocking, truncate_middle,
+    AccountPageState, PrimaryDestination, WalletAccountSource, WalletAccountView, WalletUiServices,
+    activity_observed_at, home_transaction_amount, labels, load_account_page, run_ui_blocking,
+    truncate_middle,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]

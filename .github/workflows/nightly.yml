@@ -36,11 +36,14 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
 
+      - name: Identify the installed Nix store schema
+        id: nix_store_cache
+        run: bash scripts/ci/nix-store-cache-prefix.sh
       - name: Cache the package-build Nix store
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
-          primary-key: nix7-build-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*.nix', 'Cargo.lock') }}
-          restore-prefixes-first-match: nix7-build-${{ runner.os }}-
+          primary-key: ${{ steps.nix_store_cache.outputs.prefix }}${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*.nix', 'Cargo.lock') }}
+          restore-prefixes-first-match: ${{ steps.nix_store_cache.outputs.prefix }}
           gc-max-store-size-linux: 6G
           # Scheduled validation restores the default-branch archive read-only.
           save: false
