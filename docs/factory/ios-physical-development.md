@@ -20,9 +20,10 @@ Choose one profile before compiling:
    the iOS platform components that support the connected iPhone. Use macOS
    and Xcode versions compatible with each other and the phone's iOS version.
 2. Install [Nix](https://nixos.org/download/) with the `nix-command` and
-   `flakes` features enabled. The repository shell provides the Rust tooling
-   and pinned Dioxus CLI. Check available disk space and swap before the
-   first build. Keep the two-job build limit below on a memory-constrained Mac.
+   `flakes` features enabled. Install [Rustup](https://rustup.rs/) and open
+   a shell where `rustup` is on PATH. The device build uses Rustup for the
+   iPhoneOS target and Nix for the pinned Dioxus CLI and packaging tools.
+   Check disk space and swap before the first build.
 3. In **Xcode → Settings → Apple Accounts**, sign in with your own Apple Account.
    Select your Personal Team or an organization team you can use. Connect the
    iPhone over USB, unlock it, and approve **Trust This Computer** on the
@@ -47,7 +48,7 @@ xcrun --sdk iphoneos --show-sdk-path
 xcrun devicectl list devices
 df -h .
 sysctl vm.swapusage
-./bootstrap.sh -- rustup show active-toolchain
+rustup show active-toolchain
 ```
 
 The operator handles Apple sign-in, any administrator prompts, device trust,
@@ -64,6 +65,8 @@ configuration in the final section first and export
 ```bash
 umask 077
 export OXID_IOS_FEATURES="${OXID_IOS_FEATURES:-mobile,standalone-native-custody}"
+rustup target add aarch64-apple-ios
+oxid_rust_bin="$(dirname "$(rustup which cargo)")"
 
 ./bootstrap.sh -- bash -c '
   set -euo pipefail
@@ -71,13 +74,11 @@ export OXID_IOS_FEATURES="${OXID_IOS_FEATURES:-mobile,standalone-native-custody}
   export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_PROFILE_IOS_DEV_DEBUG=0
   unset SDKROOT
   /usr/bin/xcrun --sdk iphoneos --show-sdk-path
-  rustup target add aarch64-apple-ios
-  rust_bin="$(dirname "$(rustup which cargo)")"
   dx_path="$(nix build .#dioxus-cli --no-link --print-out-paths)/bin/dx"
-  PATH="$rust_bin:/usr/bin:$PATH" "$dx_path" build --ios \
+  PATH="$2:/usr/bin:$PATH" "$dx_path" build --ios \
     --package oxid-app --no-default-features --features "$OXID_IOS_FEATURES" \
     --target aarch64-apple-ios --codesign=false --locked
-' oxid-iphone-build "$DEVELOPER_DIR"
+' oxid-iphone-build "$DEVELOPER_DIR" "$oxid_rust_bin"
 oxid_bundle="$PWD/target/dx/oxid-app/debug/ios/OxidApp.app"
 oxid_executable="$(plutil -extract CFBundleExecutable raw "$oxid_bundle/Info.plist")"
 xcrun vtool -show-build "$oxid_bundle/$oxid_executable"
@@ -90,6 +91,8 @@ for other targets. The `xcrun` preflight must resolve the physical iPhoneOS SDK
 before Cargo starts. The deployment target matches the minimum in
 `apps/oxid/Dioxus.toml` and keeps Rust and native dependencies on the same
 minimum iOS version.
+Rustup selects the toolchain recorded in `rust-toolchain.toml` when these
+commands run from the checkout.
 
 ## 3. Verify the build and optionally run the simulator smoke
 
@@ -97,10 +100,13 @@ The device build check should report `platform IOS`, `minos 15.0`, and
 `arm64`. To test native custody before installing on a phone, create and boot
 a disposable iPhone simulator in Xcode, then run the native custody XCTest
 against its exact simulator UDID. This test resets Oxid's app data on the
-selected simulator.
+selected simulator. In **Xcode → Settings → Locations → Command Line Tools**
+select the full Xcode installation before running this smoke test. The test
+runner uses the active selection reported by `xcode-select`.
 
 ```bash
 xcrun simctl list devices booted
+env -u DEVELOPER_DIR xcode-select -p
 OXID_IOS_DEVICE="<disposable-simulator-UDID>" ./bootstrap.sh -- just ios-native-custody-smoke
 ```
 
@@ -214,12 +220,9 @@ the handoff:
 | Signed profile | `OXID_BUILD_PREPROD_SIGNED_PROFILE_PATH` | `OXID_BUILD_PREPROD_SIGNED_PROFILE_SHA256` |
 | Portal manifest | `OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_PATH` | `OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_SHA256` |
 
-Use your own Blockfrost project ID. On a revision with
-[private build-time credential loading](../adr/0124-separate-public-midnight-routes-from-transport-authentication.md),
-save it as `MIDNIGHT_BLOCKFROST_PREPROD_PROJECT_ID` in
-`~/.local/share/midnight/blockfrost.env` with mode `0600`. Keep that debug
-bundle private. On revisions with device-local provisioning only, use
-**Settings → Network compatibility → Enter project ID** on the phone.
+Use **Settings → Network compatibility → Enter project ID** on the iPhone to
+configure your own PreProd Blockfrost project ID. The iOS app stores it in the
+device Keychain.
 
 ```bash
 export OXID_IOS_FEATURES=preprod-portal
