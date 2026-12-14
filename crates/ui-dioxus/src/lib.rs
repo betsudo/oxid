@@ -2520,17 +2520,6 @@ enum AccountOperation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum SubmissionRecoveryPaneState {
-    Loading,
-    Ready {
-        latest: Option<Box<WalletTransferSubmissionStatusView>>,
-        reconciling: bool,
-        operation_error: Option<String>,
-    },
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 enum TransferPanelState {
     Editing,
     Preparing,
@@ -3521,6 +3510,8 @@ fn WalletApp() -> Element {
                     DiagnosticSeverity::Info,
                 );
                 wallet_realm_lifecycle::background(&realm_lifecycle_for_app_events);
+                let next_wake = realm_lifecycle_wake.peek().suspended();
+                realm_lifecycle_wake.set(next_wake);
             }
             dioxus::mobile::tao::event::Event::Resumed => {
                 diagnostic_events_for_lifecycle.record(
@@ -5641,153 +5632,6 @@ fn DocumentsPage(
                     }
                 }
             },
-        }
-    }
-}
-
-#[component]
-fn SubmissionRecoveryPane(profile_id: String) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let brand = consume_context::<BrandProfile>();
-    let mut state = use_signal(|| SubmissionRecoveryPaneState::Loading);
-    let load_services = services.clone();
-    let load_profile = profile_id.clone();
-    use_effect(move || {
-        let service = load_services.list_wallet_transfer_submissions();
-        let profile_id = load_profile.clone();
-        spawn(async move {
-            let result = run_ui_blocking(move || service.execute(profile_id)).await;
-            state.set(match result {
-                Ok(Ok(submissions)) => SubmissionRecoveryPaneState::Ready {
-                    latest: submissions.into_iter().next().map(Box::new),
-                    reconciling: false,
-                    operation_error: None,
-                },
-                Ok(Err(error)) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-                Err(error) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-            });
-        });
-    });
-
-    match state.read().clone() {
-        SubmissionRecoveryPaneState::Loading => rsx! {},
-        SubmissionRecoveryPaneState::Failed(error) => rsx! {
-            article { id: "transaction-recovery", class: "surface-card submission-recovery-card", role: "alert",
-                p { class: "card-eyebrow", "Transaction recovery" }
-                h2 { "Submission history unavailable" }
-                p { "{error}" }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    onclick: move |_| {
-                        let service = services.list_wallet_transfer_submissions();
-                        let profile_id = profile_id.clone();
-                        state.set(SubmissionRecoveryPaneState::Loading);
-                        spawn(async move {
-                            let result = run_ui_blocking(move || service.execute(profile_id)).await;
-                            state.set(match result {
-                                Ok(Ok(submissions)) => SubmissionRecoveryPaneState::Ready {
-                                    latest: submissions.into_iter().next().map(Box::new),
-                                    reconciling: false,
-                                    operation_error: None,
-                                },
-                                Ok(Err(error)) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-                                Err(error) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-                            });
-                        });
-                    },
-                    "Retry"
-                }
-            }
-        },
-        SubmissionRecoveryPaneState::Ready { latest: None, .. } => rsx! {},
-        SubmissionRecoveryPaneState::Ready {
-            latest: Some(submission),
-            reconciling,
-            operation_error,
-        } => {
-            let draft_id = submission.draft_id.clone();
-            let current = submission.clone();
-            let reconcile_services = services.clone();
-            let reconcile_profile = profile_id.clone();
-            rsx! {
-                article {
-                    id: "transaction-recovery",
-                    class: "surface-card submission-recovery-card",
-                    role: "status",
-                    aria_live: "polite",
-                    aria_busy: if reconciling { "true" } else { "false" },
-                    p { class: "card-eyebrow", "Latest transaction" }
-                    h2 { "{ui::submission_heading(&submission.state)}" }
-                    p { "{ui::submission_note(&submission.state, brand.product_name())}" }
-                    dl { class: "preview-list",
-                        div { dt { "State" } dd { "{ui::submission_state(&submission.state)}" } }
-                        if let Some(mode) = submission.mode.as_deref() {
-                            div { dt { "Mode" } dd { "{ui::submission_mode(mode)}" } }
-                        }
-                        if let Some(transaction_id) = submission.transaction_id.as_deref() {
-                            div { dt { "Transaction" } dd { title: "{transaction_id}", "{truncate_middle(transaction_id, 16, 8)}" } }
-                        }
-                        if let Some(block_id) = submission.block_id.as_deref() {
-                            div { dt { "Block" } dd { title: "{block_id}", "{truncate_middle(block_id, 16, 8)}" } }
-                        }
-                        if let Some(fee) = submission.fee.as_ref() {
-                            div { dt { "DUST fee" } dd { "{format_transfer_asset(fee)}" } }
-                        }
-                    }
-                    if let Some(error) = operation_error {
-                        p { class: "field-error", role: "alert", "{error}" }
-                    }
-                    if submission.reconciliation_allowed {
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            disabled: reconciling,
-                            aria_label: "Reconcile transaction submission with Midnight",
-                            onclick: move |_| {
-                                let recovery_status = current.clone();
-                                state.set(SubmissionRecoveryPaneState::Ready {
-                                    latest: Some(current.clone()),
-                                    reconciling: true,
-                                    operation_error: None,
-                                });
-                                let service = reconcile_services.reconcile_wallet_transfer_submission();
-                                let profile_id = reconcile_profile.clone();
-                                let draft_id = draft_id.clone();
-                                spawn(async move {
-                                    match run_ui_future(async move {
-                                        service.execute(WalletTransferSubmissionQuery {
-                                            profile_id,
-                                            draft_id,
-                                        }).await
-                                    })
-                                    .await
-                                    {
-                                        Ok(Ok(updated)) => state.set(SubmissionRecoveryPaneState::Ready {
-                                            latest: Some(Box::new(updated)),
-                                            reconciling: false,
-                                            operation_error: None,
-                                        }),
-                                        Ok(Err(error)) => state.set(SubmissionRecoveryPaneState::Ready {
-                                            latest: Some(recovery_status),
-                                            reconciling: false,
-                                            operation_error: Some(error.to_string()),
-                                        }),
-                                        Err(error) => state.set(SubmissionRecoveryPaneState::Ready {
-                                            latest: Some(recovery_status),
-                                            reconciling: false,
-                                            operation_error: Some(error.to_string()),
-                                        }),
-                                    }
-                                });
-                            },
-                            if reconciling { "Reconciling…" } else { "Reconcile with Midnight" }
-                        }
-                    } else if submission.replacement_allowed {
-                        p { class: "consent-copy", "Midnight finalized no inclusion for this attempt. A newly prepared transfer may replace it." }
-                    }
-                }
-            }
         }
     }
 }
