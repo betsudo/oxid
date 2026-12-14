@@ -94,6 +94,9 @@ The complete parity backlog is [GitHub issue #2](https://github.com/MediaNoxLabs
 
 ## Quick start
 
+For a developer-signed install on your own iPhone, follow the
+[physical iPhone runbook](docs/factory/ios-physical-development.md).
+
 Install [Nix](https://nixos.org/download/) with flakes enabled, then enter the
 pinned development environment:
 
