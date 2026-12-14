@@ -10884,7 +10884,7 @@ mod tests {
             navigation.transition(),
             RouteTransition::ResetPageContentToTopAndFocusDestination
         );
-        navigation.push(GlobalMenuAction::Settings.route().expect("Settings route"));
+        navigation.push(GlobalMenuAction::Settings.route());
         assert_eq!(
             navigation.transition(),
             RouteTransition::ResetPageContentToTopAndFocusDestination
