@@ -182,7 +182,8 @@ test("target recipes preserve run and expose receipt-gated build and deploy mode
     /\[profile\.android-dev\]\ninherits = "dev"\ndebug = 1\nopt-level = 1\nstrip = "debuginfo"/,
   );
   assert.doesNotMatch(android.slice(androidBuild, androidVerify), /--release/);
-  assert.match(guide, /Physical iOS deployment is not\s+implemented/);
+  assert.match(guide, /`ios-deploy` installs into iOS Simulator/);
+  assert.match(guide, /\[physical iPhone runbook\]\(ios-physical-development\.md\)/);
   const registration = "node --test scripts/app-artifact-receipt.test.mjs";
   assert.equal(runScript.split(registration).length - 1, 1);
 });
