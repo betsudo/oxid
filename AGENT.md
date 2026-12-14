@@ -197,7 +197,8 @@ For Lace ID Portal local or Tailscale E2E work, load the
 [macOS laptop](docs/factory/portal-macos-laptop.md),
 [mobile simulator](docs/factory/portal-mobile-simulators.md), and
 [physical Android Tailnet](docs/factory/portal-android-tailnet-physical.md)
-runbooks.
+runbooks. For a developer-signed iPhone install, follow the
+[physical iPhone runbook](docs/factory/ios-physical-development.md).
 
 Run focused checks first. The path planner chooses proportional target lanes:
 
