@@ -3,6 +3,80 @@
 use super::*;
 
 #[test]
+fn locked_night_can_resume_even_when_dust_is_synced() {
+    let mut realm = selected_realm_status(
+        WalletSyncState::Synced,
+        dust_status("synced", Some(2), Some(2)),
+        shielded_status("synced", Some(2), Some(2)),
+    );
+    realm.account = WalletRealmFamilyView::ProtectionLocked;
+    let night = selected_realm_sync::selected_realm_account_state(&realm.account);
+    let status = selected_realm_sync::selected_realm_lifecycle_presentation(night);
+    assert_eq!(status.label, "Unlock to sync");
+    assert!(!status.retry, "a network retry cannot authorize custody");
+    assert_eq!(selected_realm_sync_state(&realm), "protection_locked");
+    assert!(assets_page::wallet_account_activation_available(
+        false, true, "Locked", true, false
+    ));
+
+    realm.account = WalletRealmFamilyView::Unavailable;
+    let night = selected_realm_sync::selected_realm_account_state(&realm.account);
+    assert_eq!(
+        selected_realm_sync::selected_realm_lifecycle_presentation(night).label,
+        "Offline"
+    );
+}
+
+#[test]
+fn shielded_progress_reports_an_observed_target_or_a_waiting_state() {
+    use selected_realm_sync::wallet_shielded_status;
+
+    let mut shielded = shielded_status("syncing", Some(49), Some(99));
+    assert_eq!(
+        wallet_shielded_status(&WalletRealmFamilyView::Ready(shielded.clone())),
+        "Updating · 50%"
+    );
+    shielded.target_cursor = None;
+    assert_eq!(
+        wallet_shielded_status(&WalletRealmFamilyView::Ready(shielded)),
+        "Updating"
+    );
+    assert_eq!(
+        wallet_shielded_status(&WalletRealmFamilyView::ProtectionLocked),
+        "Unlock to sync"
+    );
+}
+
+#[test]
+fn failed_foreground_journal_read_retains_the_last_pending_transfer() {
+    let latest = Box::new(WalletTransferSubmissionStatusView {
+        draft_id: "txdraft_resume".to_owned(),
+        state: "outcome_unknown".to_owned(),
+        cancellation_allowed: false,
+        retryable: false,
+        replacement_allowed: false,
+        reconciliation_allowed: true,
+        transaction_id: None,
+        block_id: None,
+        fee: None,
+        mode: None,
+    });
+    let previous = SubmissionRecoveryPaneState::Ready {
+        latest: Some(latest.clone()),
+        reconciling: false,
+        operation_error: None,
+    };
+    assert_eq!(
+        submission_history_unavailable(previous, "Network unavailable".to_owned()),
+        SubmissionRecoveryPaneState::Ready {
+            latest: Some(latest),
+            reconciling: false,
+            operation_error: Some("Network unavailable".to_owned()),
+        },
+    );
+}
+
+#[test]
 fn wallet_status_separates_live_night_dust_balance_and_registration() {
     use oxid_wallet_application::{
         ChainNetworkId, SelectedWalletRealmActionReadiness, SelectedWalletRealmIdentity,

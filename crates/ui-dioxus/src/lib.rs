@@ -3543,6 +3543,8 @@ fn WalletApp() -> Element {
                         diagnostic_events_for_lifecycle.as_ref(),
                     );
                     wallet_realm_lifecycle::background(&realm_lifecycle_for_app_events);
+                    let next_wake = realm_lifecycle_wake.peek().suspended();
+                    realm_lifecycle_wake.set(next_wake);
                 }
                 dioxus::mobile::tao::event::Event::Resumed => {
                     diagnostic_events_for_lifecycle.record(
@@ -5685,21 +5687,45 @@ fn SubmissionRecoveryPane(profile_id: String) -> Element {
     let services = consume_context::<WalletUiServices>();
     let brand = consume_context::<BrandProfile>();
     let mut state = use_signal(|| SubmissionRecoveryPaneState::Loading);
+    let lifecycle_wake = consume_context::<Signal<WalletRealmLifecycleWake>>();
+    let mut last_foreground = use_signal(|| None);
     let load_services = services.clone();
     let load_profile = profile_id.clone();
     use_effect(move || {
+        let Some(foreground) = lifecycle_wake().foreground_generation() else {
+            return;
+        };
+        if *last_foreground.peek() == Some(foreground) {
+            return;
+        }
+        last_foreground.set(Some(foreground));
+        let previous = state.peek().clone();
+        if matches!(
+            &previous,
+            SubmissionRecoveryPaneState::Ready {
+                reconciling: true,
+                ..
+            }
+        ) {
+            return;
+        }
         let service = load_services.list_wallet_transfer_submissions();
         let profile_id = load_profile.clone();
         spawn(async move {
             let result = run_ui_blocking(move || service.execute(profile_id)).await;
+            if lifecycle_wake.peek().foreground_generation() != Some(foreground)
+                || *state.peek() != previous
+            {
+                return;
+            }
             state.set(match result {
                 Ok(Ok(submissions)) => SubmissionRecoveryPaneState::Ready {
                     latest: submissions.into_iter().next().map(Box::new),
                     reconciling: false,
                     operation_error: None,
                 },
-                Ok(Err(error)) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-                Err(error) => SubmissionRecoveryPaneState::Failed(error.to_string()),
+                Ok(Err(error)) => submission_history_unavailable(previous, error.to_string()),
+                Err(error) => submission_history_unavailable(previous, error.to_string()),
             });
         });
     });
@@ -5745,6 +5771,13 @@ fn SubmissionRecoveryPane(profile_id: String) -> Element {
             let current = submission.clone();
             let reconcile_services = services.clone();
             let reconcile_profile = profile_id.clone();
+            let heading = if reconciling {
+                "Checking transfer outcome"
+            } else if submission.reconciliation_allowed {
+                "Confirmation pending"
+            } else {
+                ui::submission_heading(&submission.state)
+            };
             rsx! {
                 article {
                     id: "transaction-recovery",
@@ -5753,10 +5786,11 @@ fn SubmissionRecoveryPane(profile_id: String) -> Element {
                     aria_live: "polite",
                     aria_busy: if reconciling { "true" } else { "false" },
                     p { class: "card-eyebrow", "Latest transaction" }
-                    h2 { "{ui::submission_heading(&submission.state)}" }
-                    p { "{ui::submission_note(&submission.state, brand.product_name())}" }
+                    h2 { "{heading}" }
+                    if !submission.reconciliation_allowed {
+                        p { "{ui::submission_note(&submission.state, brand.product_name())}" }
+                    }
                     dl { class: "preview-list",
-                        div { dt { "State" } dd { "{ui::submission_state(&submission.state)}" } }
                         if let Some(mode) = submission.mode.as_deref() {
                             div { dt { "Mode" } dd { "{ui::submission_mode(mode)}" } }
                         }
@@ -5824,6 +5858,23 @@ fn SubmissionRecoveryPane(profile_id: String) -> Element {
                 }
             }
         }
+    }
+}
+
+fn submission_history_unavailable(
+    previous: SubmissionRecoveryPaneState,
+    error: String,
+) -> SubmissionRecoveryPaneState {
+    match previous {
+        SubmissionRecoveryPaneState::Ready {
+            latest: Some(latest),
+            ..
+        } => SubmissionRecoveryPaneState::Ready {
+            latest: Some(latest),
+            reconciling: false,
+            operation_error: Some(error),
+        },
+        _ => SubmissionRecoveryPaneState::Failed(error),
     }
 }
 

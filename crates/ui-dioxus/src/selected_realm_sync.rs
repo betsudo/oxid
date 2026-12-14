@@ -159,6 +159,7 @@ pub(super) fn AccountSyncCard(
             let dust_note = selected_realm_dust_note(&realm.dust);
             let shielded_night = selected_realm_shielded_balance(&realm.shielded);
             let shielded_state = selected_realm_shielded_state(&realm.shielded);
+            let shielded_status = wallet_shielded_status(&realm.shielded);
             let shielded_note = selected_realm_shielded_note(&realm.shielded);
             let owned_notes = match &realm.shielded {
                 WalletRealmFamilyView::Ready(status) => status
@@ -177,6 +178,10 @@ pub(super) fn AccountSyncCard(
                         div { class: "account-sync-card__row", "data-testid": "wallet-night-status",
                             strong { "NIGHT sync" }
                             span { class: "{dust_status_pill_class(account_state)}", "{account_status.label}" }
+                        }
+                        div { class: "account-sync-card__row", "data-testid": "wallet-shielded-status",
+                            strong { "Shielded NIGHT sync" }
+                            span { class: "{dust_status_pill_class(shielded_state)}", "{shielded_status}" }
                         }
                         div { class: "account-sync-card__row", "data-testid": "wallet-dust-status",
                             strong { "DUST" }
@@ -711,6 +716,8 @@ pub(super) fn selected_realm_sync_state(realm: &SelectedWalletRealmSyncView) -> 
     let shielded = selected_realm_shielded_state(&realm.shielded);
     if account == "syncing" || dust == "syncing" || shielded == "syncing" {
         "syncing"
+    } else if account == "protection_locked" {
+        "protection_locked"
     } else if account == "synced" && dust == "synced" && shielded == "synced" {
         "synced"
     } else if account == "stalled" || dust == "stalled" || shielded == "stalled" {
@@ -770,6 +777,11 @@ pub(super) fn selected_realm_lifecycle_presentation(
             note: "The last consistent state is retained until the network returns.",
             retry: true,
         },
+        "protection_locked" => SelectedRealmLifecyclePresentation {
+            label: "Unlock to sync",
+            note: "Unlock this wallet to resume syncing.",
+            retry: false,
+        },
         _ => SelectedRealmLifecyclePresentation {
             label: "Action needed",
             note: "Open diagnostics to review the selected wallet and network.",
@@ -827,6 +839,7 @@ pub(super) fn selected_realm_account_state(
         WalletRealmFamilyView::Ready(account) => account.sync.state.as_str(),
         WalletRealmFamilyView::Busy => "syncing",
         WalletRealmFamilyView::NotFound => "never_synced",
+        WalletRealmFamilyView::ProtectionLocked => "protection_locked",
         _ => "unavailable",
     }
 }
@@ -869,6 +882,30 @@ pub(super) fn selected_realm_shielded_state(
         WalletRealmFamilyView::Busy => "syncing",
         WalletRealmFamilyView::NotFound => "never_synced",
         _ => "unavailable",
+    }
+}
+
+pub(super) fn wallet_shielded_status(
+    family: &WalletRealmFamilyView<WalletShieldedSyncView>,
+) -> String {
+    match family {
+        WalletRealmFamilyView::Ready(status)
+            if status.failure.as_deref() == Some("protection_locked") =>
+        {
+            "Unlock to sync".to_owned()
+        }
+        WalletRealmFamilyView::ProtectionLocked => "Unlock to sync".to_owned(),
+        WalletRealmFamilyView::Ready(status) if status.state == "syncing" => {
+            shielded_progress_percent(status).map_or_else(
+                || "Updating".to_owned(),
+                |percent| format!("Updating · {percent}%"),
+            )
+        }
+        WalletRealmFamilyView::Ready(status) if status.is_complete() => "Synced".to_owned(),
+        WalletRealmFamilyView::Unsupported => "Unavailable".to_owned(),
+        _ => selected_realm_lifecycle_presentation(selected_realm_shielded_state(family))
+            .label
+            .to_owned(),
     }
 }
 

@@ -337,10 +337,7 @@ pub(super) fn AssetsPage(
                 security.state_name(),
                 protected_account,
                 custody_recovery_required,
-            ) && (send_entry
-                || !public_wallet
-                || security.state_name() != "Locked"
-                || !balances.as_ref().is_some_and(|view| view.has_current_dust));
+            );
             let activation_label = if public_wallet {
                 if security.state_name() == "Locked" {
                     format!("Unlock {} wallet", account.network_name)
@@ -648,7 +645,10 @@ pub(super) fn AssetsPage(
                 }
 
                 if wallet_write_actions_available(observation_only) {
-                    SubmissionRecoveryPane { profile_id: active_profile.id.clone() }
+                    SubmissionRecoveryPane {
+                        key: "{realm_card_key}",
+                        profile_id: active_profile.id.clone(),
+                    }
                 }
             }
         }
