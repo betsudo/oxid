@@ -48,35 +48,6 @@ fn shielded_progress_reports_an_observed_target_or_a_waiting_state() {
 }
 
 #[test]
-fn failed_foreground_journal_read_retains_the_last_pending_transfer() {
-    let latest = Box::new(WalletTransferSubmissionStatusView {
-        draft_id: "txdraft_resume".to_owned(),
-        state: "outcome_unknown".to_owned(),
-        cancellation_allowed: false,
-        retryable: false,
-        replacement_allowed: false,
-        reconciliation_allowed: true,
-        transaction_id: None,
-        block_id: None,
-        fee: None,
-        mode: None,
-    });
-    let previous = SubmissionRecoveryPaneState::Ready {
-        latest: Some(latest.clone()),
-        reconciling: false,
-        operation_error: None,
-    };
-    assert_eq!(
-        submission_history_unavailable(previous, "Network unavailable".to_owned()),
-        SubmissionRecoveryPaneState::Ready {
-            latest: Some(latest),
-            reconciling: false,
-            operation_error: Some("Network unavailable".to_owned()),
-        },
-    );
-}
-
-#[test]
 fn wallet_status_separates_live_night_dust_balance_and_registration() {
     use oxid_wallet_application::{
         ChainNetworkId, SelectedWalletRealmActionReadiness, SelectedWalletRealmIdentity,

@@ -2,6 +2,7 @@
 
 pub(super) mod action_watch;
 pub(crate) mod dust_authorization;
+pub(crate) mod submission_recovery;
 
 use super::*;
 use oxid_wallet_application::WalletDustRegistrationSettlementState as DustSettlement;
