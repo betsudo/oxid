@@ -495,10 +495,14 @@ test("guidance, required contexts, and review configuration agree", async () => 
   const compactJob = ci.slice(ci.indexOf("\n  compact_artifacts:\n    name:"), ci.indexOf("\n  locked_nix_gate:\n    name:"));
   for (const job of [nixPackageJob, compactJob, nightly]) {
     assert.match(job, /id: nix_store_cache\s+run: bash scripts\/ci\/nix-store-cache-prefix\.sh/);
+    assert.match(job, /if: steps\.nix_store_cache\.outputs\.compatible == 'true'\s+uses: nix-community\/cache-nix-action@/);
     assert.match(job, /primary-key: \$\{\{ steps\.nix_store_cache\.outputs\.prefix \}\}/);
     assert.match(job, /restore-prefixes-first-match: \$\{\{ steps\.nix_store_cache\.outputs\.prefix \}\}\s*$/m);
     assert.doesNotMatch(job, /nix7-build-/);
   }
+  assert.match(nixPackageJob, /- name: Build the locked Nix package\s+run: nix build/);
+  assert.match(compactJob, /- name: Build active locked Compact deliverables\s+run: >-\s+nix build/);
+  assert.match(nightly, /- name: Run every flake check hermetically\s+run: nix flake check/);
   assert.match(ci, /if: always\(\)[\s\S]*?needs: \[plan, basic, unit_linux, headless_linux, ui_linux, ui_release_linux, coverage_linux\]/);
   assert.doesNotMatch(ci, /Run full repository gate/);
   assert.doesNotMatch(ci, /^\s+target$/m);
