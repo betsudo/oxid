@@ -234,10 +234,10 @@ The release evidence follows Android's official
 including an independent `zipalign -c -P 16 -v 4 <apk>` cross-check when the
 pinned Android build tools are available.
 
-`ios-deploy` installs only into iOS Simulator. Physical iOS deployment is not
-implemented because it requires an owner-approved signing, provisioning, and
-device policy. These commands do not publish to an application store and do
-not produce release artifacts.
+`ios-deploy` installs into iOS Simulator. For a manual developer-signed install
+on your own iPhone, use the [physical iPhone runbook](ios-physical-development.md).
+That procedure requires the operator's Apple signing and provisioning, outside
+the factory's supported device commands.
 
 ## Profiles and cleanup
 
