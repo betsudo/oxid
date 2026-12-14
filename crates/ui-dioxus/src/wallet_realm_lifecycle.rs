@@ -16,7 +16,7 @@ static WALLET_REALM_LIFECYCLE_EPOCH: OnceLock<Instant> = OnceLock::new();
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct WalletRealmLifecycleWake {
     pub generation: u64,
-    pub resumed: bool,
+    foreground_generation: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -25,21 +25,34 @@ pub(super) struct WalletRealmProjectionWake(pub Signal<u64>);
 impl WalletRealmLifecycleWake {
     pub const INITIAL: Self = Self {
         generation: 0,
-        resumed: false,
+        foreground_generation: Some(0),
     };
 
     pub const fn realm_changed(self) -> Self {
         Self {
             generation: self.generation.wrapping_add(1),
-            resumed: false,
+            ..self
         }
     }
 
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    pub const fn foreground_generation(self) -> Option<u64> {
+        self.foreground_generation
+    }
+
+    #[cfg(any(test, target_os = "ios", target_os = "android"))]
     pub const fn resumed(self) -> Self {
+        let generation = self.generation.wrapping_add(1);
+        Self {
+            generation,
+            foreground_generation: Some(generation),
+        }
+    }
+
+    #[cfg(any(test, target_os = "ios", target_os = "android"))]
+    pub const fn suspended(self) -> Self {
         Self {
             generation: self.generation.wrapping_add(1),
-            resumed: true,
+            foreground_generation: None,
         }
     }
 }
@@ -50,6 +63,7 @@ pub(super) fn use_wallet_realm_lifecycle_driver(
     mut lifecycle_wake: Signal<WalletRealmLifecycleWake>,
     projection_wake: Signal<u64>,
 ) {
+    let observed_foreground = use_signal(|| 0u64);
     use_effect(move || {
         let session = profile_session();
         let wake = lifecycle_wake();
@@ -57,6 +71,9 @@ pub(super) fn use_wallet_realm_lifecycle_driver(
         let ProfileSessionState::Active(profile) = session else {
             return;
         };
+        if wake.foreground_generation.is_none() {
+            return;
+        }
         // A reactive use_future is cancelled when either signal changes. That
         // cancellation can happen after the domain policy admits a request,
         // orphaning the in-flight reconciliation until its timeout. Scoped
@@ -67,8 +84,8 @@ pub(super) fn use_wallet_realm_lifecycle_driver(
             drive_selected_realm_once(
                 services,
                 profile,
-                wake.resumed,
-                wake.generation,
+                wake,
+                observed_foreground,
                 projection_wake,
                 &mut lifecycle_wake,
             )
@@ -205,8 +222,8 @@ async fn await_lifecycle_idle(
 async fn drive_selected_realm_once(
     services: WalletUiServices,
     profile: WalletProfileView,
-    resumed: bool,
-    wake_generation: u64,
+    wake: WalletRealmLifecycleWake,
+    mut observed_foreground: Signal<u64>,
     mut projection_wake: Signal<u64>,
     lifecycle_wake: &mut Signal<WalletRealmLifecycleWake>,
 ) {
@@ -215,6 +232,18 @@ async fn drive_selected_realm_once(
     let Ok((identity, status)) = selected_identity_and_status(&services, &profile.id).await else {
         return;
     };
+    if *lifecycle_wake.peek() != wake {
+        return;
+    }
+    let Some(foreground_generation) = wake.foreground_generation else {
+        return;
+    };
+    // Network reports and timer ticks can coalesce with a native resume.
+    // Keep that foreground generation until the current driver handles it.
+    let resumed = *observed_foreground.peek() != foreground_generation;
+    if resumed {
+        observed_foreground.set(foreground_generation);
+    }
     let now_millis = monotonic_millis();
     let input = initial_input(identity, &status, resumed, now_millis);
     // A settled transient error updates the policy's retry/backoff checkpoint.
@@ -228,7 +257,7 @@ async fn drive_selected_realm_once(
         return;
     };
     tokio::time::sleep(Duration::from_millis(wait_millis)).await;
-    advance_lifecycle_wake_if_current(lifecycle_wake, wake_generation);
+    advance_lifecycle_wake_if_current(lifecycle_wake, wake.generation);
 }
 
 async fn recover_public_demo_fixture(services: &WalletUiServices, profile: &WalletProfileView) {
@@ -273,9 +302,9 @@ fn advance_lifecycle_wake_if_current(
     lifecycle_wake: &mut Signal<WalletRealmLifecycleWake>,
     expected_generation: u64,
 ) {
-    let mut current = lifecycle_wake.write();
+    let current = *lifecycle_wake.peek();
     if timer_wake_is_current(current.generation, expected_generation) {
-        *current = current.realm_changed();
+        lifecycle_wake.set(current.realm_changed());
     }
 }
 
@@ -497,6 +526,27 @@ mod tests {
                 3
             ),
             WalletRealmLifecycleInput::RealmSelected { .. }
+        ));
+    }
+
+    #[test]
+    fn network_update_preserves_resume_and_suspension() {
+        let suspended = WalletRealmLifecycleWake::INITIAL.suspended();
+        assert_eq!(suspended.realm_changed().foreground_generation, None);
+
+        let resumed = suspended.resumed();
+        let updated = resumed.realm_changed();
+        assert_ne!(resumed.generation, updated.generation);
+        assert_eq!(updated.foreground_generation, Some(resumed.generation));
+        assert_eq!(
+            updated.realm_changed().foreground_generation,
+            updated.foreground_generation,
+            "periodic wakes after a resume do not represent a new activation"
+        );
+        assert_eq!(updated.suspended().foreground_generation, None);
+        assert!(!timer_wake_is_current(
+            updated.suspended().generation,
+            updated.generation
         ));
     }
 
