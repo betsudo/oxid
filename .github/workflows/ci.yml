@@ -391,6 +391,7 @@ jobs:
         id: nix_store_cache
         run: bash scripts/ci/nix-store-cache-prefix.sh
       - name: Restore and update the package-build Nix store
+        if: steps.nix_store_cache.outputs.compatible == 'true'
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
           primary-key: ${{ steps.nix_store_cache.outputs.prefix }}${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*.nix', 'Cargo.lock') }}
@@ -417,6 +418,7 @@ jobs:
         id: nix_store_cache
         run: bash scripts/ci/nix-store-cache-prefix.sh
       - name: Restore the package-build Nix store without another upload
+        if: steps.nix_store_cache.outputs.compatible == 'true'
         uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
           primary-key: ${{ steps.nix_store_cache.outputs.prefix }}${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*.nix', 'Cargo.lock') }}

@@ -162,7 +162,7 @@ rustls-platform-verifier-05 = { package = "rustls-platform-verifier", version = 
 rustls-platform-verifier-07 = { package = "rustls-platform-verifier", version = "=0.7.0" }
 rand = { version = "=0.8.6" }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls"] }
-rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
+rcgen = { version = "=0.14.11", default-features = false, features = ["ring"] }
 subxt = { version = "=0.44.3" }
 tokio = { version = "=1.54.1", default-features = false, features = ["net", "rt", "time"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
