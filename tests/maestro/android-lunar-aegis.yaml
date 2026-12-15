@@ -41,20 +41,19 @@ androidWebViewHierarchy: devtools
 - tapOn: "Close profile chooser"
 - tapOn: "Open global application menu"
 - assertVisible: "Settings"
-- assertVisible: "Session privacy.*Private values revealed"
+- assertVisible: "Privacy mode"
 - tapOn: "Close global application menu"
 - assertVisible: "Open Wallet for .*"
 - takeScreenshot: lunar-aegis-android-03-home-public-revealed
 - tapOn: "Open global application menu"
-- assertVisible: "Session privacy.*Private values revealed"
-- tapOn: "Session privacy.*"
+- assertVisible: "Privacy mode"
+- tapOn: "Privacy mode"
+- tapOn: "Privacy mode"
+- tapOn: "Go back"
 - tapOn: "Open global application menu"
-- assertVisible: "Session privacy.*Private values hidden"
 - tapOn: "Settings"
 - assertVisible: "Settings"
-# After wallet protection initializes, Android deliberately applies FLAG_SECURE.
-# The only post-protection screenshot is the public simulated Home route after
-# the explicit bounded reveal; the flow immediately re-masks before Settings.
+# Screen protection remains enabled for the rest of the flow.
 - tapOn: "Home"
 - assertVisible: "Open Wallet for .*"
 - tapOn: "Receive"

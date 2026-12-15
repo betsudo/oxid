@@ -40,16 +40,11 @@ import javax.crypto.spec.GCMParameterSpec
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONObject
 
 class OxidMobilePlugin(private val activity: Activity) {
     private val preprodAccess = PreprodAccess(activity)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val privacyGeneration = AtomicLong()
-    // These flags are read and written only on the Android main looper.
-    private var screenResumed = false
-    private var privacyRearmed = false
 
     fun readPreprodProjectId(): String = preprodAccess.read()
 
@@ -94,29 +89,13 @@ class OxidMobilePlugin(private val activity: Activity) {
         }) "presented" else "unavailable"
     }
 
-    /** Called by MainActivity on the Android main looper before a snapshot can be taken. */
-    fun protectScreenBeforePause() {
-        privacyGeneration.incrementAndGet()
-        screenResumed = false
-        privacyRearmed = false
-        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-    }
-
-    fun resumeScreenPrivacy() {
-        privacyGeneration.incrementAndGet()
-        screenResumed = true
-    }
-
     fun setScreenPrivacy(enabled: Boolean): String {
-        val generation = privacyGeneration.get()
-        // The Wry event loop must remain available while Android processes
-        // lifecycle callbacks. The native onPause path protects synchronously.
+        // Serialize window updates on the Android looper without blocking Wry.
+        // Lifecycle callbacks leave the window's last requested policy intact.
         val queued = mainHandler.post {
-            if (generation != privacyGeneration.get()) return@post
             if (enabled) {
                 activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                privacyRearmed = screenResumed
-            } else if (screenResumed && privacyRearmed) {
+            } else {
                 activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }

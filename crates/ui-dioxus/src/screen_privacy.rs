@@ -1,37 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-#[cfg(any(target_os = "ios", test))]
 use oxid_diagnostics_application::{DiagnosticCode, DiagnosticEventSinkPort, DiagnosticSeverity};
-#[cfg(any(target_os = "ios", test))]
 use oxid_platform_ports::ScreenPrivacyPort;
 
-use crate::Route;
-
-pub(crate) const fn route_forces_screen_privacy(route: Route) -> bool {
-    matches!(
-        route,
-        Route::Settings
-            | Route::Security
-            | Route::Backup
-            | Route::Recovery
-            | Route::Preferences
-            | Route::About
-            | Route::NetworkCompatibility
-            | Route::BackupRecovery
-            | Route::Documents
-            | Route::CredentialRequest
-            | Route::Present
-            | Route::ManageIdentities
-            | Route::DidAuthenticationRequest
-    )
-}
-
-#[cfg(any(target_os = "ios", test))]
-pub(crate) fn protect_suspended_snapshot(
+pub(crate) fn apply_screen_privacy(
     screen_privacy: &dyn ScreenPrivacyPort,
     diagnostic_events: &dyn DiagnosticEventSinkPort,
+    enabled: bool,
 ) {
-    if screen_privacy.set_protected(true).is_err() {
+    if screen_privacy.set_protected(enabled).is_err() && enabled {
         diagnostic_events.record(
             DiagnosticCode::ScreenPrivacyActivationFailed,
             DiagnosticSeverity::Error,
@@ -47,33 +24,15 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn sensitive_settings_identity_and_credential_routes_force_native_snapshot_protection() {
-        for route in [
-            Route::Settings,
-            Route::Security,
-            Route::Backup,
-            Route::Recovery,
-            Route::Preferences,
-            Route::About,
-        ] {
-            assert!(route_forces_screen_privacy(route), "{route:?}");
-        }
-        assert!(route_forces_screen_privacy(Route::Documents));
-        assert!(route_forces_screen_privacy(Route::CredentialRequest));
-        assert!(route_forces_screen_privacy(Route::Present));
-        assert!(route_forces_screen_privacy(Route::ManageIdentities));
-        assert!(route_forces_screen_privacy(Route::DidAuthenticationRequest));
-        assert!(!route_forces_screen_privacy(Route::Home));
-        assert!(!route_forces_screen_privacy(Route::Wallet));
+    struct FixedScreenPrivacy {
+        enabled: bool,
+        result: Result<(), ScreenPrivacyError>,
     }
-
-    struct FixedScreenPrivacy(Result<(), ScreenPrivacyError>);
 
     impl ScreenPrivacyPort for FixedScreenPrivacy {
         fn set_protected(&self, protected: bool) -> Result<(), ScreenPrivacyError> {
-            assert!(protected, "suspend protection must always be enabled");
-            self.0
+            assert_eq!(protected, self.enabled);
+            self.result
         }
     }
 
@@ -92,12 +51,16 @@ mod tests {
     }
 
     #[test]
-    fn suspended_snapshot_failure_records_only_the_closed_diagnostic() {
+    fn activation_failure_records_only_the_closed_diagnostic() {
         let diagnostics = RecordingDiagnosticSink::default();
 
-        protect_suspended_snapshot(
-            &FixedScreenPrivacy(Err(ScreenPrivacyError::Failed)),
+        apply_screen_privacy(
+            &FixedScreenPrivacy {
+                enabled: true,
+                result: Err(ScreenPrivacyError::Failed),
+            },
             &diagnostics,
+            true,
         );
 
         assert_eq!(
@@ -110,10 +73,19 @@ mod tests {
     }
 
     #[test]
-    fn suspended_snapshot_success_does_not_record_a_diagnostic() {
+    fn screen_protection_follows_both_values_of_the_toggle() {
         let diagnostics = RecordingDiagnosticSink::default();
 
-        protect_suspended_snapshot(&FixedScreenPrivacy(Ok(())), &diagnostics);
+        for enabled in [false, true, false] {
+            apply_screen_privacy(
+                &FixedScreenPrivacy {
+                    enabled,
+                    result: Ok(()),
+                },
+                &diagnostics,
+                enabled,
+            );
+        }
 
         assert!(
             diagnostics

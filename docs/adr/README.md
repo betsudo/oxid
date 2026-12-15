@@ -116,8 +116,8 @@ ADR status and delivery state answer different questions:
 | [0090](0090-compose-onboarding-backup-receipts-and-account-sync.md) Compose onboarding, backup receipts, and account sync | Accepted | §§3–8, 12–13, 16, 18; design Phase 2c; issues #2/#33/#65/#82 | First launch forks create/restore, complete native export records the sole truthful backup receipt, and Wallet composes account/DUST/shielded refresh into one action without merging authority |
 | [0091](0091-present-receive-as-a-typed-address-sheet.md) Present receive as a typed address sheet | Accepted | §§3, 6–8, 12–13, 16, 18; Receive journey; issues #2/#65/#83 | Home opens a bounded modal over existing safe account and typed public-export ports; only protected returned address rails become selectable QR/Copy/Share destinations |
 | [0092](0092-generate-validated-build-time-brand-packs.md) Generate validated build-time brand packs | Accepted | §§1–6, 12–18, 21; white-label design/Phase 3; issues #2/#65/#84 | Default thin app generates immutable identity/CSS/logo from a strict pack; contrast, safety copy, manifest, and every enumerated Nix pack fail closed |
-| [0093](0093-mask-private-wallet-values-as-a-render-only-ui-profile.md) Mask private wallet values as a render-only UI profile | Accepted | §§1–7, 9–13, 16–18, 21; UI profiles P1–P5/Phase 4a; issues #2/#65/#85 | Every Dioxus build defaults to a process-local mask, permits one timed reveal, re-arms on lifecycle/unlock, and leaves exact consent objects visible |
-| [0094](0094-protect-mobile-snapshots-through-a-boolean-platform-port.md) Protect mobile snapshots through a boolean platform port | Accepted | §§3–7, 12–13, 16–18, 21; UI profile P6/Phase 4a; issues #2/#32/#65/#85 | One payload-free port sets Android `FLAG_SECURE` or an honest iOS background overlay; backup/reveal routes force protection and unsupported targets fail closed |
+| [0093](0093-mask-private-wallet-values-as-a-render-only-ui-profile.md) Mask private wallet values as a render-only UI profile | Accepted | §§1–7, 9–13, 16–18, 21; UI profiles P1–P5/Phase 4a; issues #2/#65/#85 | A default-off session switch controls the display mask and leaves exact consent objects visible |
+| [0094](0094-protect-mobile-snapshots-through-a-boolean-platform-port.md) Protect mobile snapshots through a boolean platform port | Accepted | §§3–7, 12–13, 16–18, 21; UI profile P6/Phase 4a; issues #2/#32/#65/#85 | The same switch drives Android `FLAG_SECURE` or the iOS app-switcher overlay through a payload-free port |
 | [0095](0095-share-a-closed-capability-manifest-with-developer-ui.md) Share a closed capability manifest with the developer UI | Accepted | §§3–7, 12–13, 16–18, 21; UI profiles P1/P2/P7/P9/P10; issues #2/#65/#69/#87 | One dependency-free manifest feeds headless JSON and an opt-in standalone developer viewer; confirmation metadata, feature guards, and normal-release marker exclusion are checked |
 | [0096](0096-sequence-standalone-fixtures-through-a-demo-drawer.md) Sequence standalone fixtures through a demo drawer | Accepted | §§3–7, 12–13, 16, 18, 21; UI profiles P1/P2/P5/P8–P10; issues #2/#65/#88 | An opt-in standalone-development drawer isolates setup in the named demo profile, sequences only existing safe fixtures, gates simulated funding, and stops offer/login/presentation fixtures at their unchanged review screens |
 | [0097](0097-build-standalone-phone-routes-at-compile-time.md) Build standalone mobile routes at compile time | Accepted | §§3–8, 12–13, 16–18, 21; reviewed prototype route profiles; issues #2/#32/#89 | Separate opt-in development builds use immutable localhost routes for simulators/desktop or local MagicDNS/TLS routes for a phone; production and native-custody composition remain unchanged |
@@ -269,14 +269,11 @@ disposal and are acknowledged only after the non-interruptible prover stops.
 Retry starts from a fresh single-use OpenID4VP preview and consent. Normal
 production and ordinary standalone builds remain proof-disabled, while
 physical-device custody and resource budgets remain issues #29 and #30.
-ADR-0093 keeps secret mode entirely inside the Dioxus incoming adapter. It
-changes only rendering of reviewed public view strings, defaults to masked,
-uses generation-bound timed reveal, re-arms after lifecycle and wallet-unlock
-boundaries, and never masks exact consent or authorization objects. ADR-0094
-adds the distinct host snapshot boundary: one boolean platform port sets
-Android `FLAG_SECURE` or an iOS scene-background overlay and carries no wallet
-value. iOS does not claim screenshot prevention, and physical-device evidence
-remains issue #32.
+ADR-0093 keeps a default-off Privacy mode setting in Dioxus. It masks
+reviewed values in the current session and preserves exact consent objects.
+ADR-0094 maps the same setting to Android `FLAG_SECURE` and the iOS
+app-switcher overlay with a boolean port. Navigation and lifecycle preserve
+that setting. The iOS overlay covers app-switcher previews.
 ADR-0095 removes capability discovery from the headless adapter's private JSON
 implementation. One dependency-free application manifest now feeds headless
 serialization and the opt-in standalone Dioxus developer view. Its closed facts

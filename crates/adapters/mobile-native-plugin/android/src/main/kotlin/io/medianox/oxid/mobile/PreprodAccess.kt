@@ -50,7 +50,10 @@ internal class PreprodAccess(private val activity: Activity) {
             field.text.clear()
             prompt = null
         }
-        checkNotNull(dialog.window).addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val secureFlag = WindowManager.LayoutParams.FLAG_SECURE
+        if ((activity.window.attributes.flags and secureFlag) != 0) {
+            checkNotNull(dialog.window).addFlags(secureFlag)
+        }
         dialog.show()
         prompt = dialog
         val save = dialog.getButton(DialogInterface.BUTTON_POSITIVE)

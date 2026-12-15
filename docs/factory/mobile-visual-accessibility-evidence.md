@@ -83,7 +83,7 @@ just developer-pager-desktop-e2e
 
 - Maestro flows are local-only and additive; existing CDP and XCTest coverage remains authoritative.
 - Maestro never enters the recovery ceremony: never capture a recovery phrase. The demo adapter omits native-custody Backup, and protected/protocol flows stay in their exact Rust/CDP/XCTest layer.
-- Android applies `FLAG_SECURE` after demo protection initializes. It is semantic-only in the final sweep; protected screenshots and failure artifacts are deleted.
+- The Android final sweep uses semantic checks after explicitly enabling Privacy mode. `FLAG_SECURE` blocks captures while the switch is on.
 - A global Maestro state directory such as `~/.maestro/tests/` is never an accepted evidence path. Only receipt-owned, repository-scoped artifacts may be inspected or retained.
 - Android must be re-masked before any unrelated operator use after a semantic sweep. CDP/XCTest/Rust evidence remains authoritative for protected and protocol behavior.
 - Capture the canonical iOS public lane at 375 pt/dp-class width and a separate receipt-owned larger 402 pt width. A platform-harness limitation is evidence, not permission to weaken semantic assertions or capture sensitive data.

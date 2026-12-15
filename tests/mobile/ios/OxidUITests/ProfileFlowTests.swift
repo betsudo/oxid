@@ -90,7 +90,7 @@ final class ProfileFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testSecretModeRearmsAfterBackground() throws {
+    func testPrivacySwitchKeepsItsValueAfterBackground() throws {
         let application = XCUIApplication(bundleIdentifier: "io.medianox.oxid")
         ensureProfile(in: application)
 
@@ -110,26 +110,17 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(preferences.waitForExistence(timeout: 10))
         preferences.tap()
 
-        let privacy = application.descendants(matching: .any)["Privacy mode"]
-        let hide = application.descendants(matching: .any)["Hide private values now"]
+        let privacy = application.switches["Privacy mode"]
         XCTAssertTrue(privacy.waitForExistence(timeout: 10))
-        let reveal = application.descendants(matching: .any)[
-            "Reveal private values for 10 minutes"
-        ]
-        XCTAssertFalse(reveal.exists)
-        XCTAssertFalse(hide.exists)
-        privacy.tap()
-        XCTAssertTrue(reveal.waitForExistence(timeout: 10))
-        reveal.tap()
-        XCTAssertTrue(hide.waitForExistence(timeout: 5))
-
-        XCUIDevice.shared.press(.home)
-        application.activate()
-        XCTAssertTrue(reveal.waitForExistence(timeout: 10))
-        XCTAssertFalse(hide.exists)
-        privacy.tap()
-        XCTAssertFalse(reveal.exists)
-        XCTAssertFalse(hide.exists)
+        XCTAssertEqual(privacy.value as? String, "0")
+        for value in ["1", "0"] {
+            privacy.tap()
+            XCTAssertEqual(privacy.value as? String, value)
+            XCUIDevice.shared.press(.home)
+            application.activate()
+            XCTAssertTrue(privacy.waitForExistence(timeout: 10))
+            XCTAssertEqual(privacy.value as? String, value)
+        }
     }
 
     @MainActor

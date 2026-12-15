@@ -857,7 +857,7 @@ textarea:focus-visible {
   position: relative;
 }
 
-.privacy-masked .privacy-value:not(:active) {
+.privacy-masked .privacy-value {
   min-width: 4ch;
   color: transparent !important;
   text-shadow: none !important;
@@ -865,7 +865,7 @@ textarea:focus-visible {
   -webkit-user-select: none;
 }
 
-.privacy-masked .privacy-value:not(:active)::after {
+.privacy-masked .privacy-value::after {
   position: absolute;
   inset: 0 auto auto 0;
   color: var(--text-strong);
@@ -880,12 +880,12 @@ textarea:focus-visible {
   overflow: hidden;
 }
 
-.privacy-masked .privacy-qr:not(:active) .address-qr__frame {
+.privacy-masked .privacy-qr .address-qr__frame {
   filter: blur(1.25rem);
   opacity: 0.12;
 }
 
-.privacy-masked .privacy-qr:not(:active)::after {
+.privacy-masked .privacy-qr::after {
   position: absolute;
   z-index: 2;
   inset: 0;
@@ -894,7 +894,7 @@ textarea:focus-visible {
   border-radius: inherit;
   background: color-mix(in srgb, var(--surface-sheet) 92%, transparent);
   color: var(--text-strong);
-  content: "Hold to reveal QR";
+  content: "QR hidden";
   font-size: var(--font-label);
   font-weight: 800;
   text-align: center;
@@ -1174,12 +1174,12 @@ textarea:focus-visible {
   font-variant-numeric: tabular-nums;
 }
 
-.privacy-masked .wallet-balance-row .privacy-value:not(:active) {
+.privacy-masked .wallet-balance-row .privacy-value {
   white-space: nowrap;
   overflow: hidden;
 }
 
-.privacy-masked .wallet-balance-row .privacy-value:not(:active)::after {
+.privacy-masked .wallet-balance-row .privacy-value::after {
   inset-inline: auto 0;
 }
 

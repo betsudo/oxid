@@ -3,9 +3,9 @@ name: Wallet status stays legible with private values hidden
 ---
 - runFlow: ../subflows/launch-clean.yaml
 - runFlow: ../subflows/demo-profile.yaml
+- runFlow: ../subflows/open-menu.yaml
+- tapOn: "Privacy mode"
+- tapOn: "Privacy mode"
+- tapOn: "Go back"
 - tapOn: "Wallet"
 - runFlow: ../subflows/wallet-status-rows.yaml
-- runFlow: ../subflows/open-menu.yaml
-- tapOn: "Session privacy.*Private values revealed.*"
-- runFlow: ../subflows/open-menu.yaml
-- assertVisible: "Session privacy.*Private values hidden.*"
