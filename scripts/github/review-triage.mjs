@@ -7,6 +7,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { deliveryTargetFromIssueBody } from "../lib/delivery-target.mjs";
+import { canonicalOxidRepository, OXID_REPOSITORY } from "../lib/oxid-repository.mjs";
 
 export const TRIAGE_MARKER = "<!-- oxid-review-triage-v1 -->";
 const RECEIPT_KEYS = ["schemaVersion", "headSha", "blockingFindingCount", "followUpIssues"];
@@ -119,13 +120,14 @@ function parseCli(argv) {
     strict: true,
   });
   if (values.help) return { help: true };
-  if (values.repo !== "MediaNoxLabs/oxid") throw new Error("--repo must be MediaNoxLabs/oxid");
+  const repo = canonicalOxidRepository(values.repo);
+  if (!repo) throw new Error(`--repo must be ${OXID_REPOSITORY}`);
   const pr = Number(values.pr);
   if (!Number.isSafeInteger(pr) || pr < 1) throw new Error("--pr must be a positive integer");
   const blockingFindingCount = Number(values["blocking-count"] ?? "0");
   const followUpIssues = (values["follow-up"] ?? "").split(",").filter(Boolean).map(Number);
   const receipt = validateTriageReceipt({ schemaVersion: 1, headSha: values.head, blockingFindingCount, followUpIssues });
-  return { help: false, repo: values.repo, pr, post: values.post === true, receipt };
+  return { help: false, repo, pr, post: values.post === true, receipt };
 }
 
 function run(command, args) {
@@ -139,7 +141,7 @@ function run(command, args) {
 function cli(argv = process.argv.slice(2)) {
   const options = parseCli(argv);
   if (options.help) {
-    process.stdout.write("Usage: review-triage.mjs --repo MediaNoxLabs/oxid --pr NUMBER --head SHA [--blocking-count N] [--follow-up N,N] [--post]\n");
+    process.stdout.write(`Usage: review-triage.mjs --repo ${OXID_REPOSITORY} --pr NUMBER --head SHA [--blocking-count N] [--follow-up N,N] [--post]\n`);
     return;
   }
   const body = buildTriageReceipt(options.receipt);
