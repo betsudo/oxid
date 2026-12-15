@@ -495,14 +495,23 @@ struct LiveResolver {
 
 impl DidResolutionPort for LiveResolver {
     fn resolve<'a>(&'a self, did: &'a MidnightDid) -> DidResolutionPortFuture<'a> {
-        let resolution = live_resolution(did.clone(), self.complete);
+        let resolution = fixture_resolution(did.clone(), self.complete, DidResolutionSource::Live);
         Box::pin(async move { resolution })
     }
 }
 
 struct MismatchedSubjectResolver;
 
+struct StoredResolver;
+
 struct UnavailableResolver;
+
+impl DidResolutionPort for StoredResolver {
+    fn resolve<'a>(&'a self, did: &'a MidnightDid) -> DidResolutionPortFuture<'a> {
+        let resolution = fixture_resolution(did.clone(), true, DidResolutionSource::Stored);
+        Box::pin(async move { resolution })
+    }
+}
 
 impl DidResolutionPort for UnavailableResolver {
     fn resolve<'a>(&'a self, _: &'a MidnightDid) -> DidResolutionPortFuture<'a> {
@@ -514,14 +523,15 @@ impl DidResolutionPort for MismatchedSubjectResolver {
     fn resolve<'a>(&'a self, _: &'a MidnightDid) -> DidResolutionPortFuture<'a> {
         let other = MidnightDid::parse(format!("did:midnight:undeployed:{}", "f".repeat(64)))
             .expect("different DID");
-        let resolution = live_resolution(other, true);
+        let resolution = fixture_resolution(other, true, DidResolutionSource::Live);
         Box::pin(async move { resolution })
     }
 }
 
-fn live_resolution(
+fn fixture_resolution(
     did: MidnightDid,
     complete: bool,
+    source: DidResolutionSource,
 ) -> Result<DidResolution, DidResolutionPortError> {
     let authentication = VerificationMethod::new(
         &did,
@@ -575,7 +585,7 @@ fn live_resolution(
         document,
         DidDocumentMetadata::default(),
         DidResolutionMetadata::default(),
-        DidResolutionSource::Live,
+        source,
     ))
 }
 
@@ -822,6 +832,29 @@ fn different_live_subject_still_pauses_as_a_resolution_mismatch() {
         Some(DidDeploymentFailure::ResolutionMismatch)
     );
     assert_eq!(operation.resume_from(), Some(DidDeploymentState::Resolving));
+    assert_eq!(submissions.submissions.load(Ordering::SeqCst), 8);
+}
+
+#[test]
+fn complete_stored_document_cannot_mark_publication_ready() {
+    let submissions = Arc::new(IncludedSubmission {
+        submissions: AtomicUsize::new(0),
+    });
+    let service = service(
+        Arc::new(StoredResolver),
+        Arc::clone(&submissions),
+        Arc::new(MemoryOperations::default()),
+    );
+
+    let operation = settle_until_resolution(&service, command());
+
+    assert_eq!(operation.state(), DidDeploymentState::RetryableFailure);
+    assert_eq!(
+        operation.failure(),
+        Some(DidDeploymentFailure::ResolutionMismatch)
+    );
+    assert_eq!(operation.resume_from(), Some(DidDeploymentState::Resolving));
+    assert_eq!(operation.receipts().len(), 8);
     assert_eq!(submissions.submissions.load(Ordering::SeqCst), 8);
 }
 

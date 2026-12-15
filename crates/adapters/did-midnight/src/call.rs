@@ -1125,11 +1125,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "midnight-did-conformance: requires Nix-packaged DID artifacts"]
+    #[cfg_attr(
+        not(feature = "did-conformance"),
+        ignore = "midnight-did-conformance: requires Nix-packaged DID artifacts"
+    )]
     fn composes_a_generated_bootstrap_call_without_an_external_process() {
-        let Some(root) = std::env::var_os("OXID_MIDNIGHT_DID_ARTIFACTS_DIR") else {
-            return;
-        };
+        let root = std::env::var_os("OXID_MIDNIGHT_DID_ARTIFACTS_DIR").expect("DID artifacts");
         let profile_id =
             WalletProfileId::parse("native-did-call-test".to_owned()).expect("profile id");
         let security = Arc::new(DevelopmentWalletSecurity::new(
@@ -1274,7 +1275,10 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "midnight-did-conformance: requires Nix-packaged DID artifacts"]
+    #[cfg_attr(
+        not(feature = "did-conformance"),
+        ignore = "midnight-did-conformance: requires Nix-packaged DID artifacts"
+    )]
     fn preinstalled_verifiers_support_typed_binding_and_deactivation() {
         use crate::{
             NativeMidnightDidDeploymentComposer, NativeMidnightDidDeploymentRequest,
