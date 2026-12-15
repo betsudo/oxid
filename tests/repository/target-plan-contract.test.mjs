@@ -94,12 +94,14 @@ test("documentation, harness, and workflow-only feature changes keep the basic g
     ["scripts/git-hooks/local-policy.mjs"],
     ["scripts/check-pi-devshell.sh", "scripts/lib/dev-loop-runtime.mjs"],
     ["scripts/lib/managed-child-process.mjs"],
+    ["scripts/lib/delivery-target.mjs", "scripts/lib/oxid-repository.mjs"],
     [".github/workflows/ci.yml", "scripts/ci/target-plan.mjs"],
     ["scripts/coverage/policy.json", "scripts/coverage/run.mjs"],
     ["docs/factory/metrics.md", "scripts/ci/target-plan.mjs"],
     ["scripts/factory/metrics.mjs", "docs/factory/work-item-metrics-v1.schema.json"],
   ]) {
     assert.deepEqual(makeTargetPlan(paths).targets, [HostedTarget.BASIC], paths.join(","));
+    assert.equal(makeTargetPlan(paths).rustChanged, false, paths.join(","));
   }
 });
 

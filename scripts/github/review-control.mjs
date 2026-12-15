@@ -7,6 +7,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 
 import { validateFollowUpIssue } from "./review-triage.mjs";
+import { canonicalOxidRepository, OXID_REPOSITORY } from "../lib/oxid-repository.mjs";
 
 export const REVIEW_CONTROL_MARKER = "<!-- oxid-review-control-v1 -->";
 export const MAX_REVIEW_ROUNDS = 3;
@@ -228,11 +229,12 @@ function parseCli(argv) {
     strict: true,
   });
   if (values.help || !command) return { help: true };
-  if (values.repo !== "MediaNoxLabs/oxid") throw new Error("--repo must be MediaNoxLabs/oxid");
+  const repo = canonicalOxidRepository(values.repo);
+  if (!repo) throw new Error(`--repo must be ${OXID_REPOSITORY}`);
   const pr = Number(values.pr);
   if (!Number.isSafeInteger(pr) || pr < 1) throw new Error("--pr must be a positive integer");
   return {
-    command, repo: values.repo, pr, head: values.head, blocker: values.blocker ?? null,
+    command, repo, pr, head: values.head, blocker: values.blocker ?? null,
     disposition: values.disposition, action: values.action, post: values.post === true,
     followUpIssues: (values["follow-up"] ?? "").split(",").filter(Boolean).map(Number),
   };
@@ -241,7 +243,7 @@ function parseCli(argv) {
 export function cli(argv = process.argv.slice(2)) {
   const options = parseCli(argv);
   if (options.help) {
-    process.stdout.write("Usage: review-control.mjs <authorize-review|freeze|assert|status> --repo MediaNoxLabs/oxid --pr N [--head SHA] [--blocker KIND] [--disposition clean|follow-up] [--follow-up N,N] [--action ACTION] [--post]\n");
+    process.stdout.write(`Usage: review-control.mjs <authorize-review|freeze|assert|status> --repo ${OXID_REPOSITORY} --pr N [--head SHA] [--blocker KIND] [--disposition clean|follow-up] [--follow-up N,N] [--action ACTION] [--post]\n`);
     return;
   }
   const { headSha, comments } = readPr(options.repo, options.pr);

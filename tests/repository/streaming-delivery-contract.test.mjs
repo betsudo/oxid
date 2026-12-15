@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 import {
   assertIssueTarget,
@@ -95,6 +99,15 @@ test("bare issue targets and origin refs normalize only with exact repository pr
     originUrl: "https://github.com/MediaNoxLabs/oxid.git",
     resolvedRef: "origin/develop",
   }).branch, "develop");
+  assert.equal(assertNormalizedDeliveryBase("milestone-0.4.0", "origin/milestone-0.4.0", {
+    ...proof,
+    repository: "betsudo/oxid",
+    originUrl: "https://github.com/betsudo/oxid.git",
+  }).branch, "milestone-0.4.0");
+  assert.equal(assertNormalizedDeliveryBase("milestone-0.4.0", "origin/milestone-0.4.0", {
+    ...proof,
+    originUrl: "git@github.com:betsudo/oxid.git",
+  }).branch, "milestone-0.4.0");
 
   for (const invalid of [
     { repository: "other/oxid" },
@@ -262,6 +275,56 @@ test("review control caps ordinary rounds, allows explicit blockers, and freezes
   assert.equal(reopened.frozen, false);
   assert.equal(reopened.reviewRounds, 5);
   assert.equal(reopened.blockerOverride, "security");
+});
+
+test("review receipt updates use the canonical GitHub endpoint for both Oxid names", async (t) => {
+  const fixture = await mkdtemp(path.join(tmpdir(), "oxid-review-routing-"));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const request = path.join(fixture, "request");
+  const headSha = "a".repeat(40);
+  const control = authorizeReview(initialReviewControl(headSha), { headSha });
+  const comments = [[
+    { id: 101, body: buildReviewControlComment(control), user: { login: "yshyn-iohk" } },
+    { id: 102, body: buildTriageReceipt({ headSha }), user: { login: "yshyn-iohk" } },
+  ]];
+  await writeFile(path.join(fixture, "gh"), `#!${process.execPath}
+const args = process.argv.slice(2);
+const assert = require("node:assert/strict");
+if (args[0] === "pr" && args[1] === "view") {
+  assert.equal(args[4], "betsudo/oxid");
+  console.log(JSON.stringify({ headRefOid: "${headSha}" }));
+} else if (args[0] === "api" && args[1] === "repos/betsudo/oxid/issues/42/comments") {
+  console.log(JSON.stringify(${JSON.stringify(comments)}));
+} else if (args[0] === "api" && args[1] === "--method" && args[2] === "PATCH") {
+  require("node:fs").writeFileSync(process.env.OXID_TEST_REQUEST, args[3]);
+} else {
+  throw new Error("Unexpected GitHub request: " + args.join(" "));
+}
+`, { mode: 0o700 });
+
+  const run = (script, command, repo) => spawnSync(process.execPath, [
+    fileURLToPath(new URL(`../../scripts/github/${script}.mjs`, import.meta.url)),
+    ...command, "--repo", repo, "--pr", "42", "--head", headSha, "--post",
+  ], {
+    env: { ...process.env, PATH: `${fixture}${path.delimiter}${process.env.PATH}`, OXID_TEST_REQUEST: request },
+    encoding: "utf8",
+  });
+
+  for (const [script, command, commentId] of [
+    ["review-control", ["freeze", "--disposition", "clean"], 101],
+    ["review-triage", [], 102],
+  ]) {
+    for (const repo of ["MediaNoxLabs/oxid", "betsudo/oxid"]) {
+      const result = run(script, command, repo);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(await readFile(request, "utf8"), `repos/betsudo/oxid/issues/comments/${commentId}`);
+      await rm(request);
+    }
+    const invalid = run(script, command, "someone/oxid");
+    assert.equal(invalid.status, 1, invalid.stderr);
+    assert.match(invalid.stderr, /--repo must be betsudo\/oxid/u);
+    await assert.rejects(readFile(request), { code: "ENOENT" });
+  }
 });
 
 test("follow-up debt audit reports stale and invalid inventory without mutating it", () => {

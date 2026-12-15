@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { canonicalOxidRepository, OXID_REPOSITORY } from "./oxid-repository.mjs";
+
 export const DEVELOP_BRANCH = "develop";
 export const MILESTONE_BRANCH_PATTERN = /^milestone-(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 const DELIVERY_HEADING = /^#{2,3} Delivery target\s*$/gimu;
-const OXID_REPOSITORY = "medianoxlabs/oxid";
 const GIT_OID = /^[0-9a-f]{40}$/u;
 
 function repositoryFromGithubRemote(remoteUrl) {
@@ -100,9 +101,9 @@ export function assertNormalizedDeliveryBase(issueValue, envelopeValue, proof) {
   if (issueTarget.branch !== envelopeTarget.branch) {
     throw new Error(`issue delivery target ${issueTarget.branch} does not match envelope target ${envelopeTarget.branch}`);
   }
-  if (proof?.repository?.toLowerCase() !== OXID_REPOSITORY
-      || repositoryFromGithubRemote(proof?.originUrl) !== OXID_REPOSITORY) {
-    throw new Error("delivery target repository does not match MediaNoxLabs/oxid origin");
+  if (!canonicalOxidRepository(proof?.repository)
+      || !canonicalOxidRepository(repositoryFromGithubRemote(proof?.originUrl))) {
+    throw new Error(`delivery target repository does not match ${OXID_REPOSITORY} origin`);
   }
   if (proof?.remoteName !== "origin" || !fetchMapsBranch(proof?.fetchRefspecs, issueTarget.branch)) {
     throw new Error(`origin fetch mapping does not resolve ${issueTarget.remoteRef}`);
