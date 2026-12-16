@@ -675,6 +675,7 @@ mod tests {
         });
         let mut response = String::new();
         let response_read = client.read_to_string(&mut response);
+        drop(client);
         server.join().expect("server joins");
         outcome
             .expect("complete request deadline stops the slow client")
