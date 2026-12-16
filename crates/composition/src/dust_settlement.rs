@@ -8,7 +8,7 @@
 
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{SyncSender, TrySendError, sync_channel},
     },
@@ -177,7 +177,12 @@ impl RecoveryPersistence {
         sink.send_replace(projection);
         match record {
             Ok(record) => self.enqueue(record),
-            Err(_) => self.reject_current(),
+            Err(_) => self.reject_current(
+                self.state
+                    .pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            ),
         }
     }
 
@@ -186,9 +191,9 @@ impl RecoveryPersistence {
             record.state,
             oxid_wallet_application::WalletDustRegistrationSettlementState::Submitting
         );
-        let Ok(mut pending) = self.state.pending.lock() else {
-            self.reject_current();
-            return;
+        let mut pending = match self.state.pending.lock() {
+            Ok(pending) => pending,
+            Err(poisoned) => return self.reject_current(poisoned.into_inner()),
         };
         let generation = self
             .state
@@ -203,13 +208,13 @@ impl RecoveryPersistence {
         if submission_barrier {
             self.state
                 .required_submission_generation
-                .store(generation, Ordering::Release);
+                .fetch_max(generation, Ordering::AcqRel);
             self.state.durable.store(false, Ordering::Release);
             pending.submission = Some(job);
         } else {
             self.state
                 .latest_generation
-                .store(generation, Ordering::Release);
+                .fetch_max(generation, Ordering::AcqRel);
             pending.latest = Some(job);
         }
         drop(pending);
@@ -230,7 +235,9 @@ impl RecoveryPersistence {
         }
     }
 
-    fn reject_current(&self) {
+    fn reject_current(&self, _pending: MutexGuard<'_, PendingRecoveryPersistence>) {
+        // Serialize generation and durability publication with enqueue. The
+        // pending lock never covers a recovery-store operation.
         let generation = self
             .state
             .next_generation
