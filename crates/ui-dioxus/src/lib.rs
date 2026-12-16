@@ -20,6 +20,7 @@ mod developer_tools;
 mod diagnostics;
 mod dids;
 mod header_menu;
+mod identity_management;
 mod identity_primitives;
 mod identity_scan;
 mod labels;
@@ -67,6 +68,7 @@ use developer_notices::{
 };
 pub use diagnostics::DiagnosticsUiServices;
 use dids::DidsPage;
+use identity_management::IdentityManagementPage;
 use identity_primitives::{IdentityEmptyState, IdentityReviewSheet};
 #[cfg(test)]
 use identity_scan::identity_scan_is_admitted;
@@ -1747,7 +1749,7 @@ impl Route {
             Self::Send => "Send",
             Self::Present => "Present",
             Self::Wallet => "Wallet",
-            Self::Documents => "Documents",
+            Self::Documents => "Identity & Credentials",
             Self::Activity => "Activity",
             Self::PassportVault => "Passport Vault",
             Self::ManageIdentities => "Manage identities",
@@ -3881,8 +3883,10 @@ fn WalletApp() -> Element {
                         }
                     },
                     Route::Documents => rsx! {
-                        DocumentsPage {
+                        IdentityManagementPage {
+                            key: "{active_profile.id}",
                             active_profile: active_profile.clone(),
+                            pending_identity_request,
                             on_add_document: move |_| {
                                 navigation.write().push(Route::CredentialRequest);
                                 header_menu.set(HeaderMenu::Closed);
@@ -3891,8 +3895,8 @@ fn WalletApp() -> Element {
                                 navigation.write().push(Route::Present);
                                 header_menu.set(HeaderMenu::Closed);
                             },
-                            on_manage_identities: move |_| {
-                                navigation.write().push(Route::ManageIdentities);
+                            on_open_network_compatibility: move |_| {
+                                navigation.write().push(Route::NetworkCompatibility);
                                 header_menu.set(HeaderMenu::Closed);
                             },
                         }
@@ -5471,7 +5475,6 @@ fn DocumentsPage(
     active_profile: WalletProfileView,
     on_add_document: EventHandler<MouseEvent>,
     on_present: EventHandler<MouseEvent>,
-    on_manage_identities: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
     let mut state = use_signal(|| CredentialPageState::Loading);
@@ -5500,17 +5503,10 @@ fn DocumentsPage(
                     onclick: move |event| on_add_document.call(event),
                     "Add document"
                 }
-                div { class: "documents-actions__secondary", role: "group", aria_label: "Document and identity actions",
-                    button {
-                        class: "secondary-action", r#type: "button",
-                        onclick: move |event| on_present.call(event),
-                        "Present"
-                    }
-                    button {
-                        class: "secondary-action", r#type: "button",
-                        onclick: move |event| on_manage_identities.call(event),
-                        "Manage identities"
-                    }
+                button {
+                    class: "secondary-action", r#type: "button",
+                    onclick: move |event| on_present.call(event),
+                    "Present"
                 }
             }
         }
@@ -8492,7 +8488,7 @@ fn CredentialsPage(
                                     class: "credential-reverification-success",
                                     role: "status",
                                     aria_live: "polite",
-                                    "Find it under Documents."
+                                    "Find it in the Credentials tab."
                                 }
                             } else if preview.state == "awaiting_consent" {
                                 p { class: "privacy-consent-exemption", "Details shown for authorization." }
@@ -8629,7 +8625,7 @@ fn CredentialsPage(
                                                             if let Ok(ready @ CredentialPageState::Ready { .. }) = refreshed {
                                                                 state.set(ready);
                                                             } else {
-                                                                issuance_notice.set(Some("Credential issued, verified, and stored. Inventory refresh is unavailable; reopen Documents to reload the protected inventory.".to_owned()));
+                                                                issuance_notice.set(Some("Credential issued, verified, and stored. Reopen the Credentials tab to refresh the inventory.".to_owned()));
                                                             }
                                                         }
                                                         failure => {

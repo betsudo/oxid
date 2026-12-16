@@ -3318,6 +3318,10 @@ textarea:focus-visible {
   gap: var(--space-3);
 }
 
+.identity-management-panel[hidden] {
+  display: none;
+}
+
 .activity-switcher {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -1266,15 +1266,27 @@ impl PortalOid4vciClient {
         report_test_issuer_response(&secret, "credential", &credential_response);
         let credential_response =
             credential_response.map_err(|_| IssuanceProtocolError::Unavailable)?;
-        let response_bytes =
-            Zeroizing::new(read_json_response(credential_response, MAX_CREDENTIAL_BYTES).await?);
-        parse_portal_credential_response(
-            &response_bytes,
-            &request.holder_did,
-            &binding.holder_binding_method_id,
-            nonce.as_str(),
-            self.decoder.as_ref(),
-        )
+        let result = async {
+            let response_bytes = Zeroizing::new(
+                read_json_response(credential_response, MAX_CREDENTIAL_BYTES).await?,
+            );
+            parse_portal_credential_response(
+                &response_bytes,
+                &request.holder_did,
+                &binding.holder_binding_method_id,
+                nonce.as_str(),
+                self.decoder.as_ref(),
+            )
+        }
+        .await;
+        #[cfg(all(feature = "development-dynamic-preprod-issuers", debug_assertions))]
+        if !secret.configured {
+            let code = result
+                .as_ref()
+                .map_or_else(|error| error.code(), |_| "decoded");
+            eprintln!("oxid_test_issuance credential_response code={code}");
+        }
+        result
     }
 }
 
