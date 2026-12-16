@@ -1207,6 +1207,32 @@ fn later_projection_cannot_replace_the_submission_checkpoint_before_verification
 }
 
 #[test]
+fn invalid_projection_cannot_acknowledge_a_previous_durable_record() {
+    let fake = Arc::new(FakeServices::new());
+    let capability = capability(&fake);
+    let valid = block_on(capability.refresh("profile_test".to_owned())).unwrap();
+    let mut invalid = valid.clone();
+    invalid.checkpoint = None;
+    let store = Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
+    let persistence =
+        RecoveryPersistence::spawn(store.clone(), Arc::new(AtomicBool::new(false))).unwrap();
+    let (sink, observer) = watch::channel(valid.clone());
+
+    persistence.publish_projection(&sink, valid.clone());
+    assert!(block_on(persistence.await_latest()));
+    let durable = store.load().unwrap().unwrap();
+
+    persistence.publish_projection(&sink, invalid.clone());
+    assert_eq!(*observer.borrow(), invalid);
+    assert!(!block_on(persistence.await_latest()));
+    assert_eq!(block_on(persistence.await_submission()), None);
+    assert_eq!(store.load().unwrap(), Some(durable));
+
+    persistence.publish_projection(&sink, valid);
+    assert!(block_on(persistence.await_latest()));
+}
+
+#[test]
 fn stale_projection_cannot_overwrite_a_newer_submission_checkpoint_after_release() {
     let fake = Arc::new(FakeServices::new());
     let capability = capability(&fake);
@@ -1609,6 +1635,57 @@ fn retries_are_capped_without_repeating_preparation_or_submission() {
         capability.projection().unwrap().state,
         oxid_wallet_application::WalletDustRegistrationSettlementState::TimedOut
     );
+}
+
+#[test]
+fn failed_persistence_does_not_restore_spent_retry_budget() {
+    let fake = Arc::new(FakeServices::new());
+    *fake.registration_prepare_failure.lock().unwrap() =
+        Some(WalletDustRegistrationPortError::Timeout);
+    let capability = capability_with_store(&fake, Arc::new(UnavailableRecoveryStore));
+    assert!(block_on(capability.refresh("profile_test".to_owned())).is_err());
+
+    let busy = capability.retry_gate.try_lock().unwrap();
+    assert_eq!(
+        block_on(capability.retry()),
+        Err(WalletDustSettlementError::Driver(
+            WalletDustRegistrationDriverError::Busy
+        ))
+    );
+    assert_eq!(capability.retry_attempts.lock().unwrap().1, 0);
+    drop(busy);
+
+    for attempt in 1..=MAX_SETTLEMENT_RETRIES {
+        assert!(block_on(capability.retry()).is_err());
+        assert_eq!(capability.retry_attempts.lock().unwrap().1, attempt);
+    }
+    assert_eq!(
+        block_on(capability.retry()),
+        Err(WalletDustSettlementError::RetryNotAdmitted)
+    );
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!(calls.len(), usize::from(MAX_SETTLEMENT_RETRIES) + 1);
+    assert!(!calls.contains(&"submit"));
+}
+
+#[test]
+fn successful_settlement_retry_resets_budget_even_when_its_record_cannot_be_saved() {
+    let fake = Arc::new(FakeServices::new());
+    *fake.registration_prepare_failure.lock().unwrap() =
+        Some(WalletDustRegistrationPortError::Timeout);
+    let capability = capability_with_store(&fake, Arc::new(UnavailableRecoveryStore));
+    assert!(block_on(capability.refresh("profile_test".to_owned())).is_err());
+    assert!(block_on(capability.retry()).is_err());
+    assert_eq!(capability.retry_attempts.lock().unwrap().1, 1);
+
+    *fake.registration_prepare_failure.lock().unwrap() = None;
+    assert!(block_on(capability.retry()).is_err());
+    assert_eq!(
+        capability.projection().unwrap().state,
+        oxid_wallet_application::WalletDustRegistrationSettlementState::AwaitingAuthorization
+    );
+    assert_eq!(capability.retry_attempts.lock().unwrap().1, 0);
+    assert!(!fake.calls.lock().unwrap().contains(&"submit"));
 }
 
 #[test]

@@ -168,6 +168,19 @@ impl RecoveryPersistence {
         Ok(Self { state, wake })
     }
 
+    fn publish_projection(
+        &self,
+        sink: &watch::Sender<WalletDustRegistrationSettlementProjection>,
+        projection: WalletDustRegistrationSettlementProjection,
+    ) {
+        let record = WalletDustRegistrationRecoveryRecord::from_projection(&projection);
+        sink.send_replace(projection);
+        match record {
+            Ok(record) => self.enqueue(record),
+            Err(_) => self.reject_current(),
+        }
+    }
+
     fn enqueue(&self, record: WalletDustRegistrationRecoveryRecord) {
         let submission_barrier = matches!(
             record.state,
@@ -203,7 +216,16 @@ impl RecoveryPersistence {
         match self.wake.try_send(()) {
             Ok(()) | Err(TrySendError::Full(())) => {}
             Err(TrySendError::Disconnected(())) => {
-                self.reject_generation(generation);
+                if submission_barrier {
+                    self.state
+                        .failed_submission_generation
+                        .fetch_max(generation, Ordering::AcqRel);
+                } else {
+                    self.state
+                        .failed_latest_generation
+                        .fetch_max(generation, Ordering::AcqRel);
+                }
+                self.state.changed.notify_waiters();
             }
         }
     }
@@ -214,16 +236,18 @@ impl RecoveryPersistence {
             .next_generation
             .fetch_add(1, Ordering::AcqRel)
             .saturating_add(1);
-        self.reject_generation(generation);
-    }
-
-    fn reject_generation(&self, generation: u64) {
         self.state
-            .required_submission_generation
-            .store(generation, Ordering::Release);
+            .failed_latest_generation
+            .fetch_max(generation, Ordering::AcqRel);
+        self.state
+            .latest_generation
+            .fetch_max(generation, Ordering::AcqRel);
         self.state.durable.store(false, Ordering::Release);
         self.state
             .failed_submission_generation
+            .fetch_max(generation, Ordering::AcqRel);
+        self.state
+            .required_submission_generation
             .fetch_max(generation, Ordering::AcqRel);
         self.state.changed.notify_waiters();
     }
@@ -372,6 +396,7 @@ pub struct WalletDustSettlementCapability {
     retry_attempts: Mutex<(Option<WalletDustRegistrationSettlementIdentity>, u8)>,
     authority: DustSettlementAuthority,
     authorization_gate: tokio::sync::Mutex<()>,
+    retry_gate: tokio::sync::Mutex<()>,
 }
 
 /// Public, presentation-safe facts for the one DUST authorization decision.
@@ -609,12 +634,7 @@ impl WalletDustSettlementCapability {
         let observer_persistence = persistence.clone();
         let observer: oxid_wallet_application::WalletDustRegistrationProjectionObserver =
             Arc::new(move |projection| {
-                let record = WalletDustRegistrationRecoveryRecord::from_projection(&projection);
-                projection_sink.send_replace(projection);
-                match record {
-                    Ok(record) => observer_persistence.enqueue(record),
-                    Err(_) => observer_persistence.reject_current(),
-                }
+                observer_persistence.publish_projection(&projection_sink, projection);
             });
         let driver = match restored {
             Some(runtime) => {
@@ -638,6 +658,7 @@ impl WalletDustSettlementCapability {
             retry_attempts: Mutex::new((initial.identity, 0)),
             authority,
             authorization_gate: tokio::sync::Mutex::new(()),
+            retry_gate: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -711,7 +732,7 @@ impl WalletDustSettlementCapability {
             self.ensure_latest_persisted().await?;
         }
         if !is_recoverable_state(result.state) {
-            self.reset_retry_attempts(identity)?;
+            self.reset_retry_attempts(&identity)?;
         }
         Ok(result)
     }
@@ -765,7 +786,7 @@ impl WalletDustSettlementCapability {
         if let Some(identity) = result.identity.clone()
             && !is_recoverable_state(result.state)
         {
-            self.reset_retry_attempts(identity)?;
+            self.reset_retry_attempts(&identity)?;
         }
         Ok(result)
     }
@@ -775,6 +796,9 @@ impl WalletDustSettlementCapability {
     pub async fn retry(
         &self,
     ) -> Result<WalletDustRegistrationSettlementProjection, WalletDustSettlementError> {
+        let retry = self.retry_gate.try_lock().map_err(|_| {
+            WalletDustSettlementError::Driver(WalletDustRegistrationDriverError::Busy)
+        })?;
         let projection = self.projection()?;
         if !matches!(
             projection.state,
@@ -808,26 +832,26 @@ impl WalletDustSettlementCapability {
                 revision,
             })
             .await;
-        if !matches!(result, Err(WalletDustRegistrationDriverError::Busy)) {
-            self.ensure_latest_persisted().await?;
-        }
-        match result {
-            Ok(projection) => {
-                if is_recoverable_state(projection.state) {
-                    self.consume_retry_attempt(&identity)?;
-                } else {
-                    self.reset_retry_attempts(identity)?;
-                }
+        let outcome = match result {
+            Err(WalletDustRegistrationDriverError::Busy) => {
+                return Err(WalletDustSettlementError::Driver(
+                    WalletDustRegistrationDriverError::Busy,
+                ));
+            }
+            Ok(projection) if !is_recoverable_state(projection.state) => {
+                self.reset_retry_attempts(&identity)?;
                 Ok(projection)
             }
-            Err(WalletDustRegistrationDriverError::Busy) => Err(WalletDustSettlementError::Driver(
-                WalletDustRegistrationDriverError::Busy,
-            )),
-            Err(error) => {
+            outcome => {
                 self.consume_retry_attempt(&identity)?;
-                Err(WalletDustSettlementError::Driver(error))
+                outcome.map_err(WalletDustSettlementError::Driver)
             }
-        }
+        };
+        // Account for completed settlement work before waiting on a separate
+        // persistence job. A failed flush must not grant an extra attempt.
+        drop(retry);
+        self.ensure_latest_persisted().await?;
+        outcome
     }
 
     /// Returns the exact public facts currently awaiting the single protected
@@ -891,13 +915,16 @@ impl WalletDustSettlementCapability {
 
     fn reset_retry_attempts(
         &self,
-        identity: WalletDustRegistrationSettlementIdentity,
+        identity: &WalletDustRegistrationSettlementIdentity,
     ) -> Result<(), WalletDustSettlementError> {
-        *self
+        let mut attempts = self
             .retry_attempts
             .lock()
-            .map_err(|_| WalletDustSettlementError::RetainedStateUnavailable)? =
-            (Some(identity), 0);
+            .map_err(|_| WalletDustSettlementError::RetainedStateUnavailable)?;
+        if attempts.0.as_ref() != Some(identity) {
+            return Err(WalletDustSettlementError::RetainedStateUnavailable);
+        }
+        attempts.1 = 0;
         Ok(())
     }
 
