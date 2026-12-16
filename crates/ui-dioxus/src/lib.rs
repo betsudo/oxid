@@ -1718,7 +1718,6 @@ enum Route {
     Documents,
     Activity,
     PassportVault,
-    ManageIdentities,
     CredentialRequest,
     DidAuthenticationRequest,
     Settings,
@@ -1752,7 +1751,6 @@ impl Route {
             Self::Documents => "Identity & Credentials",
             Self::Activity => "Activity",
             Self::PassportVault => "Passport Vault",
-            Self::ManageIdentities => "Manage identities",
             Self::CredentialRequest => "Review document request",
             Self::DidAuthenticationRequest => "Review login request",
             Self::Settings => "Settings",
@@ -1786,7 +1784,6 @@ impl Route {
             | Self::Send
             | Self::Present
             | Self::PassportVault
-            | Self::ManageIdentities
             | Self::CredentialRequest
             | Self::DidAuthenticationRequest
             | Self::Settings
@@ -3835,7 +3832,7 @@ fn WalletApp() -> Element {
             }
 
             main { class: "page-content",
-                if matches!(content_route, Route::Wallet | Route::Send | Route::ManageIdentities) {
+                if matches!(content_route, Route::Wallet | Route::Send) {
                     network_compatibility::NetworkCompatibilityNotice {
                         on_open: move |_| navigation.write().push(Route::NetworkCompatibility),
                     }
@@ -3910,7 +3907,7 @@ fn WalletApp() -> Element {
                             }
                         }
                     },
-                    Route::ManageIdentities | Route::DidAuthenticationRequest => rsx! {
+                    Route::DidAuthenticationRequest => rsx! {
                         DidsPage {
                             active_profile: active_profile.clone(),
                             pending_identity_request,

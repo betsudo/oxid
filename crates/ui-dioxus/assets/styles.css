@@ -917,7 +917,6 @@ textarea:focus-visible {
   margin-block: var(--space-3);
 }
 
-.documents-actions__secondary,
 .did-inventory-actions {
   display: flex;
   flex-wrap: wrap;
@@ -925,7 +924,7 @@ textarea:focus-visible {
 }
 
 .documents-actions > .primary-action,
-.documents-actions__secondary > .secondary-action,
+.documents-actions > .secondary-action,
 .did-inventory-actions > .primary-action,
 .did-inventory-actions > .secondary-action {
   min-height: 3rem;
@@ -933,7 +932,6 @@ textarea:focus-visible {
   padding: var(--space-2) var(--space-3);
 }
 
-.documents-actions__secondary > .secondary-action,
 .did-inventory-actions > button {
   flex: 1 1 max-content;
   width: auto;
