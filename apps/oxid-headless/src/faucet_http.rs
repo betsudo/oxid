@@ -646,28 +646,44 @@ mod tests {
         let server = thread::spawn(move || {
             let mut faucet = faucet;
             let mut connection = listener.accept().expect("accept connection").0;
-            serve_connection_with_timeout(
+            let outcome = serve_connection_with_timeout(
                 &mut connection,
                 &mut faucet,
                 None,
-                Duration::from_millis(40),
-            )
-            .expect("serve deadline response");
-            finished.send(()).expect("report server completion");
+                Duration::from_millis(100),
+            );
+            finished.send(outcome).expect("report server completion");
         });
 
         let mut client = TcpStream::connect(address).expect("connect to listener");
-        for byte in b"GET /health HTTP/1.1\r\n" {
-            if client.write_all(&[*byte]).is_err() {
-                break;
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("bound response read");
+        client
+            .write_all(b"GET /health HTTP/1.1\r\nX-Slow: ")
+            .expect("start an incomplete request");
+        // Keep sending an unterminated header for longer than the request's
+        // budget. An inactivity timer would renew on every byte.
+        let outcome = (0..200).find_map(|_| {
+            if client.write_all(b"x").is_err() {
+                return Some(completion.recv_timeout(Duration::from_secs(2)));
             }
-            thread::sleep(Duration::from_millis(5));
-        }
-        completion
-            .recv_timeout(Duration::from_millis(200))
-            .expect("complete request deadline stops the slow client");
+            match completion.recv_timeout(Duration::from_millis(5)) {
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                terminal => Some(terminal),
+            }
+        });
+        let mut response = String::new();
+        let response_read = client.read_to_string(&mut response);
         drop(client);
         server.join().expect("server joins");
+        outcome
+            .expect("complete request deadline stops the slow client")
+            .expect("server completes")
+            .expect("serve deadline response");
+        response_read.expect("read the deadline response while the peer stays open");
+        assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
+        assert!(response.contains("headers are incomplete"));
     }
 
     #[test]
