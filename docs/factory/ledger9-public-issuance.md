@@ -152,6 +152,14 @@ The build links a simulator-only Keychain identity into the simulator
 executable. Physical iOS builds use their provisioned application identifier
 and Keychain access group. [Apple Keychain entitlement guidance](https://developer.apple.com/documentation/security/errsecmissingentitlement)
 
+For the private hosted demo, use `OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS=1`
+with the same signed profile and live resolver for build and deployment.
+If the pinned Nix closure is unavailable, the private simulator lane accepts
+the reviewed `OXID_IOS_DEMO_DIOXUS_BIN` and `OXID_IOS_DEMO_DIOXUS_SHA256`,
+and `OXID_IOS_DEMO_DID_DIR` and `OXID_IOS_DEMO_DID_MANIFEST_SHA256` pairs.
+The artifact receipt binds both pins. Keep the inputs outside the checkout
+and use the same pairs when installing the signed simulator bundle.
+
 ## Build the PreProd Android APK
 
 Use the same independently reviewed PreProd trust root, signed profile and

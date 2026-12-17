@@ -145,6 +145,24 @@ case "$dynamic_preprod_issuers:$portal_profile" in
     exit 1
     ;;
 esac
+demo_dx="${OXID_IOS_DEMO_DIOXUS_BIN:-}"
+demo_dx_digest="${OXID_IOS_DEMO_DIOXUS_SHA256:-}"
+demo_did_dir="${OXID_IOS_DEMO_DID_DIR:-}"
+demo_did_digest="${OXID_IOS_DEMO_DID_MANIFEST_SHA256:-}"
+demo_cache_binding=""
+if [ -n "$demo_dx$demo_dx_digest$demo_did_dir$demo_did_digest" ]; then
+  if [ "$dynamic_preprod_issuers" != 1 ] || [ -n "${CI+x}" ]; then
+    echo "Cached simulator inputs require the private PreProd demo profile." >&2
+    exit 1
+  fi
+  if ! validate_pinned_build_input "$demo_dx" "$demo_dx_digest" || [ ! -x "$demo_dx" ] \
+    || ! validate_pinned_build_input "$demo_did_dir/manifest.json" "$demo_did_digest"; then
+    echo "The reviewed simulator tool or DID manifest path or digest is invalid." >&2
+    exit 1
+  fi
+  demo_cache_binding="|demo_cache=$demo_dx_digest/$demo_did_digest"
+fi
+
 portal_manifest_path=""
 portal_manifest_sha256=""
 portal_profile_authority_path=""
@@ -201,9 +219,11 @@ esac
 
 did_artifacts_dir=""
 if [ "$portal_profile" != "unavailable" ] && [ "$operation" != "deploy" ]; then
-  did_artifacts_dir="$(
-    nix build .#midnight-did-ledger9-zkir --no-link --print-out-paths
-  )"
+  if [ -n "$demo_did_dir" ]; then
+    did_artifacts_dir="$demo_did_dir"
+  else
+    did_artifacts_dir="$(nix build .#midnight-did-ledger9-zkir --no-link --print-out-paths)"
+  fi
 fi
 
 ui_profile="${OXID_UI_PROFILE:-user}"
@@ -310,7 +330,7 @@ fi
 
 app_bundle="$repository_root/target/dx/oxid-app/debug/ios/OxidApp.app"
 artifact_receipt="$repository_root/target/dx/oxid-app/debug/ios/oxid-app-artifact-receipt.json"
-artifact_configuration="$mobile_features|ui=$ui_profile|custody=$mobile_custody|network=$standalone_network_profile|tailnet=$tailnet_artifact_binding|portal=$portal_profile|proving=$mobile_presentation_proving$portal_artifact_binding"
+artifact_configuration="$mobile_features|ui=$ui_profile|custody=$mobile_custody|network=$standalone_network_profile|tailnet=$tailnet_artifact_binding|portal=$portal_profile|proving=$mobile_presentation_proving$portal_artifact_binding$demo_cache_binding"
 
 artifact_verified=0
 if [ "$operation" = "ensure" ]; then
@@ -330,8 +350,12 @@ fi
 if [ "$operation" != "deploy" ]; then
   rustup target add "$rust_target"
   rust_toolchain_bin="$(dirname -- "$(rustup which cargo)")"
-  dioxus_output="$(nix build .#dioxus-cli --no-link --print-out-paths)"
-  dioxus_cli="$dioxus_output/bin/dx"
+  if [ -n "$demo_dx" ]; then
+    dioxus_cli="$demo_dx"
+  else
+    dioxus_output="$(nix build .#dioxus-cli --no-link --print-out-paths)"
+    dioxus_cli="$dioxus_output/bin/dx"
+  fi
   PATH="$rust_toolchain_bin:/usr/bin:$PATH" \
     DEVELOPER_DIR="$xcode_developer_dir" \
     OXID_BUILD_PORTAL_DEPLOYMENT_MANIFEST_PATH="$portal_manifest_path" \
