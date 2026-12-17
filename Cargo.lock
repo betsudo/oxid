@@ -6874,6 +6874,7 @@ dependencies = [
  "oxid-platform-ports",
  "oxid-presentation-application",
  "oxid-protocol-application",
+ "oxid-protocol-domain",
  "oxid-wallet-application",
  "oxid-wallet-domain",
  "sha2 0.10.9",

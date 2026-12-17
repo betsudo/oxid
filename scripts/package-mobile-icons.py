@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import plistlib
 import shutil
 import sys
 from pathlib import Path
@@ -26,6 +25,8 @@ def image(source: Path, target: Path, size: int, opaque: bool = False) -> None:
 
 
 def package_ios(bundle: Path) -> None:
+    import plistlib
+
     if not bundle.is_dir():
         raise SystemExit(f"Dioxus did not create the expected iOS app bundle: {bundle}")
     with Image.open(IOS_SOURCE) as source:

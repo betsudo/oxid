@@ -62,7 +62,7 @@ head to the recorded anchor, examining at most 2,048 blocks for the exact
 extrinsic hash and its `System.ExtrinsicSuccess` or
 `System.ExtrinsicFailed` event. A successful match records `Included`; a failed
 match records `Rejected`. If the anchor is reached without a match, the
-authoritative indexer tip timestamp may mark the attempt `Expired`; otherwise
+captured finalized node block timestamp may mark the attempt `Expired`; otherwise
 it remains `OutcomeUnknown`. If the anchor is not reached within the bound, the
 result also remains unresolved. No best-block observation is promoted to a
 final outcome.
@@ -72,6 +72,16 @@ adds `wallet.transaction.submission_history` and
 `wallet.transaction.reconcile_submission`. The Assets page shows the latest
 restored public attempt even when process-local custody has been lost and
 offers “Reconcile with Midnight” only for reconcilable states.
+
+The app also checks unresolved live transfers when a profile and network
+first become active or return to the foreground. Headless checks the
+selected realm on startup and after a selection change. Both read the
+same journal and look up only its recorded profile, network and
+transaction hash. Each automatic chain lookup has a 15-second deadline
+and shares the attempt's lock with manual reconciliation. A timeout or
+interruption leaves the saved attempt available for later verification.
+These lookups run independently of balance sync and require no wallet
+signing approval.
 
 ## Consequences
 

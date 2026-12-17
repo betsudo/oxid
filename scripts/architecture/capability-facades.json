@@ -7,9 +7,9 @@
       "facadeFiles": [
         "apps/oxid-headless/src/lib.rs"
       ],
-      "facadeMaximumPhysicalLines": 349,
+      "facadeMaximumPhysicalLines": 339,
       "facadeMaximumPhysicalLinesByPath": {
-        "apps/oxid-headless/src/lib.rs": 349
+        "apps/oxid-headless/src/lib.rs": 339
       },
       "capabilityOwners": [
         {
@@ -113,9 +113,9 @@
       "facadeFiles": [
         "crates/ui-dioxus/src/lib.rs"
       ],
-      "facadeMaximumPhysicalLines": 11891,
+      "facadeMaximumPhysicalLines": 11884,
       "facadeMaximumPhysicalLinesByPath": {
-        "crates/ui-dioxus/src/lib.rs": 11891
+        "crates/ui-dioxus/src/lib.rs": 11884
       },
       "capabilityOwners": [
         {
@@ -145,6 +145,7 @@
         {
           "name": "identity-interactions",
           "modulePathPrefixes": [
+            "crates/ui-dioxus/src/identity_management",
             "crates/ui-dioxus/src/identity_scan",
             "crates/ui-dioxus/src/identity_primitives"
           ]

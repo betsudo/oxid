@@ -25,6 +25,7 @@ export const BUNDLE_FILES = Object.freeze([
   "scripts/git-hooks/local-policy.mjs",
   "scripts/ci/contribution-policy.mjs",
   "scripts/lib/delivery-target.mjs",
+  "scripts/lib/oxid-repository.mjs",
   ".github/contribution-policy.json",
 ]);
 const MAX_PUBLISHED_BUNDLES = 64;

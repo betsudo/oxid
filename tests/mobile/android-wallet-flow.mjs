@@ -158,7 +158,7 @@ async function openFirstDocumentDetails() {
 
 async function openIdentities() {
   await openDocuments();
-  await clickButton("Manage identities");
+  await clickButton("Identity");
 }
 
 async function openSettings() {
@@ -641,7 +641,7 @@ try {
     await createFreshProfile();
     await assertHomeComposition();
     await clickButton("Present");
-    await waitForButton("Manage identities");
+    await waitForButton("Identity");
     await clickButton("Home");
     await waitFor(
       "Boolean(document.querySelector('#home-network-status'))",

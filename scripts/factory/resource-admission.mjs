@@ -9,7 +9,6 @@ import path from "node:path";
 
 export const GIB = 1024 ** 3;
 export const SWAP_LIMIT_BYTES = 20 * GIB;
-export const AVAILABLE_MEMORY_FLOOR_BYTES = 2 * GIB;
 const TARGET_TREND_WINDOW_MS = 120_000;
 const MIN_TREND_WINDOW_MS = 30_000;
 const MAX_TREND_WINDOW_MS = 180_000;
@@ -45,7 +44,6 @@ export function evaluateResourceAdmission(sample) {
   summary.swapTrendBytes = trend;
   summary.sampleWindowMs = windowMs;
   if (sample.recentUnresolvedAlert) return blocked("monitor-alert-unresolved", summary);
-  if (sample.availableBytes <= AVAILABLE_MEMORY_FLOOR_BYTES) return blocked("available-memory-low", summary);
   if (sample.memoryPressure !== "healthy") return blocked("memory-pressure-unhealthy", summary);
   if (sample.diskAvailableBytes <= sample.diskFloorBytes) return blocked("disk-headroom-low", summary);
   if (trend >= GIB) return blocked("swap-growing", summary);

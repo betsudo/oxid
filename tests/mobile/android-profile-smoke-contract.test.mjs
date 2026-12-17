@@ -5,8 +5,51 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+test("Android wake reconnects a stalled render socket and preserves the active renderer", async (t) => {
+  const source = await readFile(
+    path.join(root, "crates/ui-dioxus/src/android_render_recovery.js"),
+    "utf8",
+  );
+  const open = 1;
+  for (const [description, change, expectedCloses] of [
+    ["no foreground render arrives on the open socket", () => {}, 1],
+    ["the foreground render arrives before the deadline", ({ marker }) => { marker.epoch = "2"; }, 0],
+    ["the page goes back to sleep", ({ document }) => { document.visibilityState = "hidden"; }, 0],
+    ["Dioxus has already reconnected", ({ renderer }) => { renderer.edits = { readyState: open }; }, 0],
+    ["Dioxus is still applying edits from the original socket", ({ renderer }) => { renderer.queuedBytes.push({}); }, 0],
+    ["another resume supersedes the pending probe", ({ window }) => { window.oxidRenderRecoveryEpoch = "3"; }, 0],
+  ]) {
+    await t.test(description, () => {
+      let closes = 0;
+      const callbacks = [];
+      const socket = { readyState: open, close() { closes++; this.readyState = 2; } };
+      const renderer = { edits: socket, queuedBytes: [] };
+      const marker = { epoch: "1" };
+      const document = {
+        visibilityState: "visible",
+        getElementById(id) {
+          assert.equal(id, "oxid-android-render-epoch");
+          return { dataset: marker };
+        },
+      };
+      const window = {
+        interpreter: renderer,
+        setTimeout(callback) { callbacks.push(callback); },
+      };
+      const onResume = runInNewContext(source, { window, document, WebSocket: { OPEN: open } });
+      onResume("2");
+      assert.equal(closes, 0, "returning from a camera or lock screen must not immediately replace the connection");
+      assert.equal(callbacks.length, 1);
+      change({ marker, document, renderer, window });
+      callbacks[0]();
+      assert.equal(closes, expectedCloses);
+    });
+  }
+});
 
 test("Android profile automation follows native-authorized recovery onboarding", async () => {
   const flow = await readFile(
