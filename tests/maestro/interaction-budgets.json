@@ -74,10 +74,10 @@
       "useCaseId": "did-inventory-and-creation",
       "scenarioId": "did-inventory-copy",
       "state": "ready",
-      "flowSha256": "6ec27ba4ba82ab0e2057cb013d0ecfd33995b05bff25871dbc7d0e40a75f71c3",
+      "flowSha256": "7d940f9a06785103566d113b8d18cd8ebf875346c67b090366c1870736817261",
       "observed": {"entryTaps": 1, "decisionScreens": 2, "authorizationPrompts": 1, "routineManualSyncActions": 0},
       "countedActions": [
-        {"kind": "entry-tap", "label": "Manage identities"},
+        {"kind": "entry-tap", "label": "Identity"},
         {"kind": "decision-screen", "label": "Choose Create a DID"},
         {"kind": "decision-screen", "label": "Choose Off-chain and create DID"},
         {"kind": "authorization-prompt", "label": "Create DID invokes protected custody"}

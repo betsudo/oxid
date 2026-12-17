@@ -357,7 +357,7 @@ try {
       );
     }
     await click("Documents");
-    await click("Manage identities");
+    await click("Identity");
     await click("Create a DID");
     await evaluate(`(() => {
       const field = document.getElementById("identity-local-name");

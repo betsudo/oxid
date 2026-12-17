@@ -356,7 +356,7 @@ async fn run_driver() {
     let _ = write_marker(&root, "live-sync-complete");
     for (label, failure) in [
         ("Documents", "open-documents"),
-        ("Manage identities", "manage-identities"),
+        ("Identity", "manage-identities"),
         ("Create a DID", "open-create-did"),
     ] {
         if let Err(failure) = click_when_visible(label, failure).await {
