@@ -151,6 +151,44 @@ impl HeadlessWallet {
         with_runtime_context(runtime, || self.run_lifecycle_scheduler(stop));
     }
 
+    pub(super) fn run_submission_recovery(
+        &self,
+        stop: &Receiver<()>,
+        runtime: Option<&tokio::runtime::Handle>,
+    ) {
+        with_runtime_context(runtime, || {
+            let lifecycle = self.application.reconcile_wallet_realm_lifecycle();
+            let recovery = self.application.reconcile_wallet_transfer_submission();
+            let current_identity = || lifecycle.status().ok().and_then(|status| status.identity);
+            let mut observed = None;
+            while matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                let identity = current_identity();
+                if identity != observed {
+                    observed = identity;
+                    if let Some(identity) = observed.as_ref() {
+                        // Each attempt already has a transport deadline. The
+                        // outer bound allows the full journal to be read.
+                        let stopped = || {
+                            !matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
+                                || current_identity().as_ref() != Some(identity)
+                        };
+                        let _ = block_on_with_timeout_or_cancel(
+                            recovery.recover_in_realm(identity),
+                            33 * 60 * 1_000,
+                            stopped,
+                        );
+                    }
+                }
+                if !matches!(
+                    stop.recv_timeout(Duration::from_millis(HEADLESS_SCHEDULER_MAX_SLEEP_MILLIS)),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    break;
+                }
+            }
+        });
+    }
+
     pub(super) fn execute_realm_lifecycle(
         &self,
         input: WalletRealmLifecycleInput,
@@ -331,6 +369,19 @@ fn block_on_with_timeout_or_stop<F>(
 where
     F: Future,
 {
+    block_on_with_timeout_or_cancel(future, timeout_millis, || {
+        !matches!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty))
+    })
+}
+
+fn block_on_with_timeout_or_cancel<F>(
+    future: F,
+    timeout_millis: u64,
+    mut cancelled: impl FnMut() -> bool,
+) -> BoundedWait<F::Output>
+where
+    F: Future,
+{
     block_on(async move {
         let timeout = Delay::new(Duration::from_millis(timeout_millis.max(1)));
         let timed = async move {
@@ -341,13 +392,8 @@ where
             }
         };
         let stopped = async {
-            loop {
-                match stop.try_recv() {
-                    Ok(()) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        Delay::new(Duration::from_millis(25)).await;
-                    }
-                }
+            while !cancelled() {
+                Delay::new(Duration::from_millis(25)).await;
             }
         };
         pin_mut!(timed, stopped);
