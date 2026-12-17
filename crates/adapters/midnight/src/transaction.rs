@@ -11,6 +11,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::Duration,
 };
 
 use bech32::{Bech32m, primitives::decode::CheckedHrpstring};
@@ -36,8 +37,8 @@ use oxid_wallet_application::{
     AuthorizeWalletTransferRequest, PrepareShieldedWalletTransferRequest,
     PrepareWalletTransferRequest, SubmitWalletTransferRequest, SubmittedWalletTransfer,
     WalletDerivedSecretUsePort, WalletHdPath, WalletHdPathComponent, WalletKeyOperationPort,
-    WalletSecurityPortError, WalletTransactionPort, WalletTransactionPortError,
-    WalletTransactionPortFuture, WalletTransactionStatusPortFuture,
+    WalletRealmLifecycleIdentity, WalletSecurityPortError, WalletTransactionPort,
+    WalletTransactionPortError, WalletTransactionPortFuture, WalletTransactionStatusPortFuture,
 };
 use oxid_wallet_domain::{
     AssetBalance, AssetSymbol, ChainAddress, ChainAddressKind, ChainAsset, ChainBlockId,
@@ -65,6 +66,7 @@ use crate::{
     },
 };
 
+const AUTOMATIC_SUBMISSION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_UNSHIELDED_SEGMENT: u16 = 0xCAFE;
 const CONTRACT_UNSHIELDED_FUNDING_SEGMENT: u16 = 0xBEEF;
 const MAX_CONTRACT_CALL_TRANSACTION_BYTES: usize = 16 * 1024 * 1024;
@@ -2385,39 +2387,78 @@ where
         draft_id: &'a WalletTransactionDraftId,
     ) -> WalletTransactionStatusPortFuture<'a> {
         Box::pin(async move {
-            if !draft_id.as_str().starts_with("txdraft_") {
-                return Err(WalletTransactionPortError::DraftNotFound);
-            }
-            let key = (profile_id.clone(), draft_id.clone());
-            let _permit =
-                TransferReconciliationPermit::claim(&self.transfer_reconciliations, key.clone())?;
-            if self
-                .drafts
-                .lock()
-                .map_err(|_| WalletTransactionPortError::Unavailable)?
-                .get(&key)
-                .is_some_and(|draft| draft.submission_control.is_some())
-            {
-                return Err(WalletTransactionPortError::SubmissionInProgress);
-            }
-            let entry = self
-                .submission_journal
-                .load(profile_id, draft_id)
-                .map_err(map_submission_store_error)?
-                .ok_or(WalletTransactionPortError::DraftNotFound)?;
-            let status = status_from_stored(&entry)?;
-            if !status.reconciliation_allowed() {
-                return Ok(status);
-            }
-
-            let outcome = self.submission_reconciler.reconcile_async(&entry).await?;
-            persist_reconciliation(
-                self.submission_journal.as_ref(),
-                self.drafts.as_ref(),
-                entry,
-                outcome,
-            )
+            self.reconcile_stored_transfer(profile_id, draft_id, None)
+                .await
         })
+    }
+
+    fn reconcile_recorded_submission<'a>(
+        &'a self,
+        identity: &'a WalletRealmLifecycleIdentity,
+        draft_id: &'a WalletTransactionDraftId,
+        transaction_id: &'a ChainTransactionId,
+    ) -> WalletTransactionStatusPortFuture<'a> {
+        Box::pin(async move {
+            tokio::time::timeout(
+                AUTOMATIC_SUBMISSION_LOOKUP_TIMEOUT,
+                self.reconcile_stored_transfer(
+                    &identity.profile,
+                    draft_id,
+                    Some((&identity.realm, transaction_id)),
+                ),
+            )
+            .await
+            .map_err(|_| WalletTransactionPortError::Timeout)?
+        })
+    }
+}
+
+impl<S, D> MidnightWalletAdapter<S, D> {
+    async fn reconcile_stored_transfer(
+        &self,
+        profile_id: &WalletProfileId,
+        draft_id: &WalletTransactionDraftId,
+        expected: Option<(&ChainNetworkId, &ChainTransactionId)>,
+    ) -> Result<WalletTransactionSubmissionStatus, WalletTransactionPortError> {
+        if !draft_id.as_str().starts_with("txdraft_") {
+            return Err(WalletTransactionPortError::DraftNotFound);
+        }
+        let key = (profile_id.clone(), draft_id.clone());
+        let _permit =
+            TransferReconciliationPermit::claim(&self.transfer_reconciliations, key.clone())?;
+        if self
+            .drafts
+            .lock()
+            .map_err(|_| WalletTransactionPortError::Unavailable)?
+            .get(&key)
+            .is_some_and(|draft| draft.submission_control.is_some())
+        {
+            return Err(WalletTransactionPortError::SubmissionInProgress);
+        }
+        let entry = self
+            .submission_journal
+            .load(profile_id, draft_id)
+            .map_err(map_submission_store_error)?
+            .ok_or(WalletTransactionPortError::DraftNotFound)?;
+        let status = status_from_stored(&entry)?;
+        if expected.is_some_and(|(realm, transaction)| {
+            realm != &entry.network_id
+                || status.transaction_id() != Some(transaction)
+                || entry.mode != WalletTransferSubmissionMode::Live
+        }) {
+            return Err(WalletTransactionPortError::DraftConflict);
+        }
+        if !status.reconciliation_allowed() {
+            return Ok(status);
+        }
+
+        let outcome = self.submission_reconciler.reconcile_async(&entry).await?;
+        persist_reconciliation(
+            self.submission_journal.as_ref(),
+            self.drafts.as_ref(),
+            entry,
+            outcome,
+        )
     }
 }
 
@@ -4606,8 +4647,10 @@ mod tests {
         );
         assert!(history[0].reconciliation_allowed());
 
-        let restarted = submittable_adapter(Arc::new(SimulatedMidnightTransactionCompleter))
-            .with_submission_recovery(Arc::clone(&journal), Arc::new(IncludedReconciler));
+        let restarted = Arc::new(
+            submittable_adapter(Arc::new(SimulatedMidnightTransactionCompleter))
+                .with_submission_recovery(Arc::clone(&journal), Arc::new(IncludedReconciler)),
+        );
         assert_eq!(
             restarted
                 .submission_status(&profile(), &draft_id)
@@ -4632,9 +4675,94 @@ mod tests {
         );
         drop(permit);
 
-        let reconciled =
-            futures::executor::block_on(restarted.reconcile_submission(&profile(), &draft_id))
-                .expect("finalized inclusion reconciles");
+        struct RecoveryClock;
+        impl oxid_platform_ports::ClockPort for RecoveryClock {
+            fn now(&self) -> Result<UnixTimestampMillis, oxid_platform_ports::PlatformError> {
+                panic!("recovery must not require signing or planning time")
+            }
+        }
+        let recovery = oxid_wallet_application::WalletTransactionService::new(
+            Arc::clone(&restarted),
+            Arc::new(RecoveryClock),
+        );
+        use oxid_wallet_application::ReconcileWalletTransferSubmissionUseCase as _;
+        let realm = WalletRealmLifecycleIdentity {
+            profile: profile(),
+            realm: unresolved.network_id.clone(),
+        };
+        let other_realm = WalletRealmLifecycleIdentity {
+            profile: realm.profile.clone(),
+            realm: ChainNetworkId::parse("preprod").unwrap(),
+        };
+        let hash = history[0].transaction_id().unwrap();
+        let mismatched_hash = ChainTransactionId::parse(hex::encode([0; 32])).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        assert_eq!(
+            runtime.block_on(restarted.reconcile_recorded_submission(
+                &other_realm,
+                &draft_id,
+                hash
+            )),
+            Err(WalletTransactionPortError::DraftConflict),
+        );
+        assert_eq!(
+            runtime.block_on(restarted.reconcile_recorded_submission(
+                &realm,
+                &draft_id,
+                &mismatched_hash
+            )),
+            Err(WalletTransactionPortError::DraftConflict),
+        );
+        struct PendingReconciler;
+        impl MidnightSubmissionReconciler for PendingReconciler {
+            fn reconcile(
+                &self,
+                _: &StoredSubmissionJournalEntry,
+            ) -> Result<MidnightSubmissionReconciliation, WalletTransactionPortError> {
+                panic!("automatic recovery must use the asynchronous lookup")
+            }
+
+            fn reconcile_async<'a>(
+                &'a self,
+                _: &'a StoredSubmissionJournalEntry,
+            ) -> MidnightSubmissionReconciliationFuture<'a> {
+                Box::pin(std::future::pending())
+            }
+        }
+        let interrupted = submittable_adapter(Arc::new(SimulatedMidnightTransactionCompleter))
+            .with_submission_recovery(Arc::clone(&journal), Arc::new(PendingReconciler));
+        runtime.block_on(async {
+            let mut pending = interrupted.reconcile_recorded_submission(&realm, &draft_id, hash);
+            assert!(futures::poll!(&mut pending).is_pending());
+            assert_eq!(
+                interrupted
+                    .reconcile_recorded_submission(&realm, &draft_id, hash)
+                    .await,
+                Err(WalletTransactionPortError::SubmissionInProgress),
+            );
+            drop(pending);
+            let restored_permit = TransferReconciliationPermit::claim(
+                &interrupted.transfer_reconciliations,
+                (profile(), draft_id.clone()),
+            );
+            assert!(restored_permit.is_ok());
+        });
+        assert_eq!(
+            journal.load(&profile(), &draft_id).unwrap().as_ref(),
+            Some(&unresolved),
+            "interruption preserves the original unresolved identity and state",
+        );
+
+        assert_eq!(
+            runtime.block_on(recovery.recover_in_realm(&other_realm)),
+            Ok(0)
+        );
+        assert_eq!(runtime.block_on(recovery.recover_in_realm(&realm)), Ok(1));
+        assert_eq!(runtime.block_on(recovery.recover_in_realm(&realm)), Ok(0));
+        let reconciled = restarted.submission_status(&profile(), &draft_id).unwrap();
         assert_eq!(
             reconciled.state(),
             WalletTransactionSubmissionState::Included

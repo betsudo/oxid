@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    BrandProfile, WalletRealmLifecycleWake, WalletUiServices, format_transfer_asset,
-    run_ui_blocking, run_ui_future, truncate_middle, ui,
+    BrandProfile, WalletRealmLifecycleWake, WalletSubmissionJournalWake, WalletUiServices,
+    format_transfer_asset, run_ui_blocking, run_ui_future, truncate_middle, ui,
 };
 use dioxus::prelude::*;
 use oxid_wallet_application::{
@@ -49,6 +49,8 @@ pub(crate) fn SubmissionRecoveryPane(profile_id: String) -> Element {
     let services = consume_context::<WalletUiServices>();
     let brand = consume_context::<BrandProfile>();
     let lifecycle_wake = consume_context::<Signal<WalletRealmLifecycleWake>>();
+    let WalletSubmissionJournalWake(journal_wake) =
+        consume_context::<WalletSubmissionJournalWake>();
     let mut state = use_signal(|| {
         (
             lifecycle_wake.peek().realm_generation,
@@ -61,7 +63,7 @@ pub(crate) fn SubmissionRecoveryPane(profile_id: String) -> Element {
     let load_profile = profile_id.clone();
     use_effect(move || {
         let wake = lifecycle_wake();
-        let scope = SubmissionObservation::new(wake, 0);
+        let scope = SubmissionObservation::new(wake, journal_wake());
         if *last_scope.peek() == scope {
             return;
         }

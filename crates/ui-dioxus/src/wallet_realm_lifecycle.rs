@@ -23,6 +23,72 @@ pub(super) struct WalletRealmLifecycleWake {
 #[derive(Clone, Copy)]
 pub(super) struct WalletRealmProjectionWake(pub Signal<u64>);
 
+#[derive(Clone, Copy)]
+pub(super) struct WalletSubmissionJournalWake(pub Signal<u64>);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn use_submission_recovery_driver(
+    services: WalletUiServices,
+    profile_session: Signal<ProfileSessionState>,
+    lifecycle_wake: Signal<WalletRealmLifecycleWake>,
+    mut journal_wake: Signal<u64>,
+) {
+    use futures::future::{AbortHandle, Abortable};
+
+    let mut previous_scope = use_signal(|| None);
+    let mut abort = use_signal(|| None::<AbortHandle>);
+    use_drop(move || {
+        if let Some(worker) = abort.peek().as_ref() {
+            worker.abort();
+        }
+    });
+    use_effect(move || {
+        let session = profile_session();
+        let wake = lifecycle_wake();
+        let scope = match (session, wake.foreground_generation()) {
+            (ProfileSessionState::Active(profile), Some(foreground)) => {
+                Some((profile.id, foreground, wake.realm_generation))
+            }
+            _ => None,
+        };
+        if *previous_scope.peek() == scope {
+            return;
+        }
+        if let Some(worker) = abort.peek().as_ref() {
+            worker.abort();
+        }
+        previous_scope.set(scope.clone());
+        let Some((profile_id, _, _)) = scope.as_ref() else {
+            return;
+        };
+        let profile_id = profile_id.clone();
+        let (worker, registration) = AbortHandle::new_pair();
+        abort.set(Some(worker));
+        let list = services.list_wallet_networks();
+        let recover = services.reconcile_wallet_transfer_submission();
+        spawn(async move {
+            let recovery = async move {
+                let networks = list
+                    .execute(WalletAccountQuery {
+                        profile_id: profile_id.clone(),
+                    })
+                    .ok()?;
+                let identity =
+                    WalletRealmLifecycleIdentity::parse(profile_id, networks.selected_network_id)
+                        .ok()?;
+                recover.recover_in_realm(&identity).await.ok()
+            };
+            let result = run_ui_future(Abortable::new(recovery, registration)).await;
+            if matches!(result, Ok(Ok(Some(changed))) if changed > 0)
+                && *previous_scope.peek() == scope
+            {
+                let revision = journal_wake.peek().wrapping_add(1);
+                journal_wake.set(revision);
+            }
+        });
+    });
+}
+
 impl WalletRealmLifecycleWake {
     pub const INITIAL: Self = Self {
         generation: 0,

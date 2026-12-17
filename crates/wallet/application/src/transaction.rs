@@ -6,10 +6,10 @@ use oxid_foundation::{OpaqueIdError, UnixTimestampMillis};
 use oxid_platform_ports::{ClockPort, PlatformError};
 use oxid_wallet_domain::{
     AssetBalance, ChainAddress, ChainAddressError, ChainAddressKind, ChainAssetId, ChainNetworkId,
-    WalletProfileId, WalletTransactionAuthorizationChallenge, WalletTransactionDraftId,
-    WalletTransactionDraftState, WalletTransactionFeeState, WalletTransactionSubmissionState,
-    WalletTransactionSubmissionStatus, WalletTransferPreview, WalletTransferSubmission,
-    WalletTransferSubmissionMode,
+    ChainTransactionId, WalletProfileId, WalletTransactionAuthorizationChallenge,
+    WalletTransactionDraftId, WalletTransactionDraftState, WalletTransactionFeeState,
+    WalletTransactionSubmissionState, WalletTransactionSubmissionStatus, WalletTransferPreview,
+    WalletTransferSubmission, WalletTransferSubmissionMode,
 };
 
 use crate::{
@@ -216,6 +216,16 @@ pub trait WalletTransactionPort: Send + Sync {
         profile_id: &'a WalletProfileId,
         draft_id: &'a WalletTransactionDraftId,
     ) -> WalletTransactionStatusPortFuture<'a>;
+
+    /// Reconcile an exact live journal record through a bounded chain lookup.
+    fn reconcile_recorded_submission<'a>(
+        &'a self,
+        _: &'a WalletRealmLifecycleIdentity,
+        _: &'a WalletTransactionDraftId,
+        _: &'a ChainTransactionId,
+    ) -> WalletTransactionStatusPortFuture<'a> {
+        Box::pin(async { Err(WalletTransactionPortError::Unavailable) })
+    }
 }
 
 /// Incoming request for preparing an unshielded NIGHT transfer.
@@ -548,6 +558,13 @@ pub trait ReconcileWalletTransferSubmissionUseCase: Send + Sync {
         &'a self,
         query: WalletTransferSubmissionQuery,
     ) -> WalletTransferSubmissionStatusViewFuture<'a>;
+
+    /// On activation, reconcile the selected realm's durable live broadcasts.
+    /// Individual lookup failures leave their last consistent journal state.
+    fn recover_in_realm<'a>(
+        &'a self,
+        identity: &'a WalletRealmLifecycleIdentity,
+    ) -> Pin<Box<dyn Future<Output = Result<usize, WalletTransactionError>> + Send + 'a>>;
 }
 
 /// Asynchronous safe lifecycle view returned by reconciliation.
@@ -1110,6 +1127,38 @@ where
                 .await
                 .map_err(WalletTransactionError::Operation)?;
             Ok(WalletTransferSubmissionStatusView::from(&status))
+        })
+    }
+
+    fn recover_in_realm<'a>(
+        &'a self,
+        identity: &'a WalletRealmLifecycleIdentity,
+    ) -> Pin<Box<dyn Future<Output = Result<usize, WalletTransactionError>> + Send + 'a>> {
+        Box::pin(async move {
+            let history = self
+                .transactions
+                .submission_history(&identity.profile, Some(&identity.realm))
+                .map_err(WalletTransactionError::Operation)?;
+            let mut changed = 0;
+            for entry in history {
+                if !entry.reconciliation_allowed()
+                    || entry.mode() != Some(WalletTransferSubmissionMode::Live)
+                {
+                    continue;
+                }
+                let Some(transaction) = entry.transaction_id() else {
+                    continue;
+                };
+                if self
+                    .transactions
+                    .reconcile_recorded_submission(identity, entry.draft_id(), transaction)
+                    .await
+                    .is_ok_and(|status| status.state() != entry.state())
+                {
+                    changed += 1;
+                }
+            }
+            Ok(changed)
         })
     }
 }
