@@ -23,6 +23,29 @@ const HEADLESS_STARTUP_RECONCILIATION_TIMEOUT_MILLIS: u64 = 1_000;
 const HEADLESS_SCHEDULER_MAX_SLEEP_MILLIS: u64 = 1_000;
 
 impl HeadlessWallet {
+    pub(super) fn with_realm_workers<T>(&self, run: impl FnOnce() -> T) -> T {
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        let (stop_sender, stop_receiver) = std::sync::mpsc::channel();
+        let (recovery_stop_sender, recovery_stop_receiver) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let scheduler_runtime = runtime.clone();
+            let scheduler = scope.spawn(move || {
+                self.run_lifecycle_scheduler_with_runtime(
+                    &stop_receiver,
+                    scheduler_runtime.as_ref(),
+                );
+            });
+            let recovery = scope.spawn(move || {
+                self.run_submission_recovery(&recovery_stop_receiver, runtime.as_ref());
+            });
+            let result = run();
+            drop((stop_sender, recovery_stop_sender));
+            let _ = scheduler.join();
+            let _ = recovery.join();
+            result
+        })
+    }
+
     pub(super) fn initialize_active_realm(&self) {
         let Ok(Some(profile)) = self.application.get_active_wallet_profile().execute() else {
             return;

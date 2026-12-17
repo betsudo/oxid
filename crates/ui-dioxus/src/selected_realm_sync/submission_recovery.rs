@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    BrandProfile, WalletRealmLifecycleWake, WalletSubmissionJournalWake, WalletUiServices,
-    format_transfer_asset, run_ui_blocking, run_ui_future, truncate_middle, ui,
+    BrandProfile, WalletRealmLifecycleWake, WalletUiServices, format_transfer_asset,
+    run_ui_blocking, run_ui_future, truncate_middle, ui,
+    wallet_realm_lifecycle::WalletSubmissionJournalWake,
 };
 use dioxus::prelude::*;
 use oxid_wallet_application::{

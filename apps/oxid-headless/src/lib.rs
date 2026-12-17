@@ -71,26 +71,7 @@ impl HeadlessWallet {
     /// Protocol responses are the only bytes written to `writer`. Callers must
     /// direct operational diagnostics to stderr.
     pub fn run<R: BufRead, W: Write>(&self, reader: R, writer: W) -> Result<(), HeadlessIoError> {
-        let runtime = tokio::runtime::Handle::try_current().ok();
-        let (stop_sender, stop_receiver) = std::sync::mpsc::channel();
-        let (recovery_stop_sender, recovery_stop_receiver) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            let scheduler_runtime = runtime.clone();
-            let scheduler = scope.spawn(move || {
-                self.run_lifecycle_scheduler_with_runtime(
-                    &stop_receiver,
-                    scheduler_runtime.as_ref(),
-                );
-            });
-            let recovery = scope.spawn(move || {
-                self.run_submission_recovery(&recovery_stop_receiver, runtime.as_ref());
-            });
-            let result = self.run_requests(reader, writer);
-            drop((stop_sender, recovery_stop_sender));
-            let _ = scheduler.join();
-            let _ = recovery.join();
-            result
-        })
+        self.with_realm_workers(|| self.run_requests(reader, writer))
     }
 
     fn run_requests<R: BufRead, W: Write>(

@@ -220,9 +220,7 @@ use selected_realm_sync::{
     selected_realm_sync_progress, selected_realm_sync_state, shielded_progress_percent,
     shielded_sync_note,
 };
-use wallet_realm_lifecycle::{
-    WalletRealmLifecycleWake, WalletRealmProjectionWake, WalletSubmissionJournalWake,
-};
+use wallet_realm_lifecycle::{WalletRealmLifecycleWake, WalletRealmProjectionWake};
 
 const BASE_STYLES: &str = include_str!("../assets/styles.css");
 const CREDENTIAL_ISSUANCE_TERMINAL_ERROR_STATUS: &str =
@@ -3465,19 +3463,10 @@ fn WalletApp() -> Element {
     let identity_link_wake = use_signal(|| 0_u64);
     let mut realm_lifecycle_wake = use_signal(|| WalletRealmLifecycleWake::INITIAL);
     let realm_projection_wake = use_signal(|| 0_u64);
-    let submission_journal_wake = use_signal(|| 0_u64);
     network_compatibility::use_network_compatibility_wake(realm_lifecycle_wake);
 
     use_context_provider(|| realm_lifecycle_wake);
     use_context_provider(|| WalletRealmProjectionWake(realm_projection_wake));
-    use_context_provider(|| WalletSubmissionJournalWake(submission_journal_wake));
-    #[cfg(not(target_arch = "wasm32"))]
-    wallet_realm_lifecycle::use_submission_recovery_driver(
-        services.clone(),
-        profile_session,
-        realm_lifecycle_wake,
-        submission_journal_wake,
-    );
     wallet_realm_lifecycle::use_wallet_realm_lifecycle_driver(
         services.clone(),
         profile_session,

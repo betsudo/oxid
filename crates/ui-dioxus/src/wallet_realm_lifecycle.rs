@@ -27,7 +27,7 @@ pub(super) struct WalletRealmProjectionWake(pub Signal<u64>);
 pub(super) struct WalletSubmissionJournalWake(pub Signal<u64>);
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn use_submission_recovery_driver(
+fn use_submission_recovery_driver(
     services: WalletUiServices,
     profile_session: Signal<ProfileSessionState>,
     lifecycle_wake: Signal<WalletRealmLifecycleWake>,
@@ -140,6 +140,15 @@ pub(super) fn use_wallet_realm_lifecycle_driver(
     mut lifecycle_wake: Signal<WalletRealmLifecycleWake>,
     projection_wake: Signal<u64>,
 ) {
+    let journal_wake = use_signal(|| 0_u64);
+    use_context_provider(|| WalletSubmissionJournalWake(journal_wake));
+    #[cfg(not(target_arch = "wasm32"))]
+    use_submission_recovery_driver(
+        services.clone(),
+        profile_session,
+        lifecycle_wake,
+        journal_wake,
+    );
     let observed_foreground = use_signal(|| 0u64);
     use_effect(move || {
         let session = profile_session();
