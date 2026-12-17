@@ -54,6 +54,7 @@ class MainActivity : WryActivity() {
 
     override fun onResume() {
         super.onResume()
+        OxidMobilePlugin.expireInterruptedScan()
         Log.i("OxidLifecycle", "android_resumed")
     }
 
