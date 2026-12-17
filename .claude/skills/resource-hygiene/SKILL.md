@@ -45,9 +45,9 @@ xcrun simctl list devices
 Use `node scripts/factory/resource-admission.mjs --lane <headless|factory>`
 before a new managed-worktree admission. It records a private mode-0600 receipt
 under the Git-common factory state. Missing or contradictory telemetry, a recent
-unresolved alert, available memory at or below 2 GiB, unhealthy pressure, swap
-growth of at least 1 GiB in 120 seconds, or disk below its documented floor
-blocks admission. Stable swap above 20 GiB is instead **degraded**: only one
+unresolved alert, unhealthy pressure, swap growth of at least 1 GiB in 120
+seconds, or disk below its documented floor blocks admission. Record unused
+memory as context for the pressure and swap readings. Stable swap above 20 GiB is instead **degraded**: only one
 explicit `headless` or `factory` lane is admitted; simulator, host-mobile,
 platform-build, Docker-heavy, and concurrent heavy lanes remain blocked.
 
@@ -66,8 +66,8 @@ stop and report.
   retry. Multiple Crashpad processes are diagnostic evidence, not cleanup
   authority.
 - While heavy work runs, sample pressure at bounded intervals. Stop the exact
-  owned process group if swap grows by at least 1 GiB in 120 seconds, free
-  memory falls to 2 GiB or less, telemetry fails, or the owned runtime crashes.
+  owned process group if swap grows by at least 1 GiB in 120 seconds, memory
+  pressure becomes unhealthy, telemetry fails, or the owned runtime crashes.
 - A cancelled agent/session must also stop its owned process group. A detached
   PID adopted by PID 1 is still owned and must be reconciled before any new run.
 - Return after each platform attempt. Do not hide multiple full aggregate

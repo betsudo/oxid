@@ -34,7 +34,10 @@ test("resource admission keeps the pressure decision fail-closed and lane-bounde
   assert.equal(evaluateResourceAdmission({ ...healthy, samples: null }).reasonCode, "telemetry-missing");
   assert.equal(evaluateResourceAdmission({ ...healthy, samples: [{ atMs: 0, swapUsedBytes: 1 }, { atMs: 1, swapUsedBytes: 1 }] }).reasonCode, "telemetry-contradictory");
   assert.equal(evaluateResourceAdmission({ ...healthy, recentUnresolvedAlert: true }).reasonCode, "monitor-alert-unresolved");
-  assert.equal(evaluateResourceAdmission({ ...healthy, availableBytes: 2 * GiB }).reasonCode, "available-memory-low");
+  const lowUnusedMemory = { ...healthy, availableBytes: GiB };
+  assert.equal(evaluateResourceAdmission(lowUnusedMemory).decision, "allow");
+  assert.equal(evaluateResourceAdmission({ ...lowUnusedMemory, memoryPressure: "unhealthy" }).reasonCode, "memory-pressure-unhealthy");
+  assert.equal(evaluateResourceAdmission({ ...healthy, availableBytes: null }).reasonCode, "telemetry-contradictory");
   assert.equal(evaluateResourceAdmission({ ...healthy, diskAvailableBytes: 20 * GiB }).reasonCode, "disk-headroom-low");
   assert.equal(evaluateResourceAdmission({ ...healthy, samples: [{ atMs: 0, swapUsedBytes: 1 }, { atMs: 120_000, swapUsedBytes: GiB + 1 }] }).reasonCode, "swap-growing");
   assert.equal(evaluateResourceAdmission({ ...healthy, samples: [{ atMs: 0, swapUsedBytes: 25 * GiB }, { atMs: 120_000, swapUsedBytes: 25 * GiB }] , requestedLane: "simulator" }).reasonCode, "degraded-lane-disallowed");
