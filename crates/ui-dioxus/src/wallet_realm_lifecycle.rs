@@ -17,6 +17,7 @@ static WALLET_REALM_LIFECYCLE_EPOCH: OnceLock<Instant> = OnceLock::new();
 pub(super) struct WalletRealmLifecycleWake {
     pub generation: u64,
     foreground_generation: Option<u64>,
+    pub realm_generation: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -26,9 +27,17 @@ impl WalletRealmLifecycleWake {
     pub const INITIAL: Self = Self {
         generation: 0,
         foreground_generation: Some(0),
+        realm_generation: 0,
     };
 
     pub const fn realm_changed(self) -> Self {
+        Self {
+            realm_generation: self.realm_generation.wrapping_add(1),
+            ..self.refresh_requested()
+        }
+    }
+
+    pub const fn refresh_requested(self) -> Self {
         Self {
             generation: self.generation.wrapping_add(1),
             ..self
@@ -45,6 +54,7 @@ impl WalletRealmLifecycleWake {
         Self {
             generation,
             foreground_generation: Some(generation),
+            ..self
         }
     }
 
@@ -53,6 +63,7 @@ impl WalletRealmLifecycleWake {
         Self {
             generation: self.generation.wrapping_add(1),
             foreground_generation: None,
+            ..self
         }
     }
 }
@@ -304,7 +315,7 @@ fn advance_lifecycle_wake_if_current(
 ) {
     let current = *lifecycle_wake.peek();
     if timer_wake_is_current(current.generation, expected_generation) {
-        lifecycle_wake.set(current.realm_changed());
+        lifecycle_wake.set(current.refresh_requested());
     }
 }
 

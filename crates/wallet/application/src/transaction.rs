@@ -5,15 +5,17 @@ use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc};
 use oxid_foundation::{OpaqueIdError, UnixTimestampMillis};
 use oxid_platform_ports::{ClockPort, PlatformError};
 use oxid_wallet_domain::{
-    AssetBalance, ChainAddress, ChainAddressError, ChainAddressKind, ChainAssetId, WalletProfileId,
-    WalletTransactionAuthorizationChallenge, WalletTransactionDraftId, WalletTransactionDraftState,
-    WalletTransactionFeeState, WalletTransactionSubmissionState, WalletTransactionSubmissionStatus,
-    WalletTransferPreview, WalletTransferSubmission, WalletTransferSubmissionMode,
+    AssetBalance, ChainAddress, ChainAddressError, ChainAddressKind, ChainAssetId, ChainNetworkId,
+    WalletProfileId, WalletTransactionAuthorizationChallenge, WalletTransactionDraftId,
+    WalletTransactionDraftState, WalletTransactionFeeState, WalletTransactionSubmissionState,
+    WalletTransactionSubmissionStatus, WalletTransferPreview, WalletTransferSubmission,
+    WalletTransferSubmissionMode,
 };
 
 use crate::{
     SensitiveOperationConfirmation, SensitiveWalletOperationError, WalletApprovalError,
-    WalletApprovalOperation, WalletApprovalRequest, WalletApprovalService, validate_confirmation,
+    WalletApprovalOperation, WalletApprovalRequest, WalletApprovalService,
+    WalletRealmLifecycleIdentity, validate_confirmation,
 };
 
 /// Lifetime of a prepared transfer before its retained signing material expires.
@@ -206,6 +208,7 @@ pub trait WalletTransactionPort: Send + Sync {
     fn submission_history(
         &self,
         profile_id: &WalletProfileId,
+        network_id: Option<&ChainNetworkId>,
     ) -> Result<Vec<WalletTransactionSubmissionStatus>, WalletTransactionPortError>;
 
     fn reconcile_submission<'a>(
@@ -530,6 +533,12 @@ pub trait ListWalletTransferSubmissionsUseCase: Send + Sync {
     fn execute(
         &self,
         profile_id: String,
+    ) -> Result<Vec<WalletTransferSubmissionStatusView>, WalletTransactionError>;
+
+    /// Project only attempts recorded for the specific selected wallet and network.
+    fn execute_in_realm(
+        &self,
+        identity: &WalletRealmLifecycleIdentity,
     ) -> Result<Vec<WalletTransferSubmissionStatusView>, WalletTransactionError>;
 }
 
@@ -1052,8 +1061,25 @@ where
     ) -> Result<Vec<WalletTransferSubmissionStatusView>, WalletTransactionError> {
         let profile_id = WalletProfileId::parse(profile_id)
             .map_err(WalletTransactionError::InvalidProfileIdentifier)?;
+        self.list_submission_history(&profile_id, None)
+    }
+
+    fn execute_in_realm(
+        &self,
+        identity: &WalletRealmLifecycleIdentity,
+    ) -> Result<Vec<WalletTransferSubmissionStatusView>, WalletTransactionError> {
+        self.list_submission_history(&identity.profile, Some(&identity.realm))
+    }
+}
+
+impl<T: WalletTransactionPort, C> WalletTransactionService<T, C> {
+    fn list_submission_history(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: Option<&ChainNetworkId>,
+    ) -> Result<Vec<WalletTransferSubmissionStatusView>, WalletTransactionError> {
         self.transactions
-            .submission_history(&profile_id)
+            .submission_history(profile_id, network_id)
             .map_err(WalletTransactionError::Operation)
             .map(|statuses| {
                 statuses
@@ -1362,6 +1388,7 @@ mod tests {
         fn submission_history(
             &self,
             _: &WalletProfileId,
+            _: Option<&ChainNetworkId>,
         ) -> Result<Vec<WalletTransactionSubmissionStatus>, WalletTransactionPortError> {
             Ok(Vec::new())
         }

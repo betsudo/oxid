@@ -41,11 +41,12 @@ use oxid_wallet_application::{
 };
 use oxid_wallet_domain::{
     AssetBalance, AssetSymbol, ChainAddress, ChainAddressKind, ChainAsset, ChainBlockId,
-    ChainNetwork, ChainTransactionId, DerivedChainAccount, MAX_WALLET_TRANSFER_INPUTS,
-    PublicKeyEncoding, WalletKeyAlgorithm, WalletProfileId, WalletSignature,
-    WalletTransactionAuthorizationChallenge, WalletTransactionDraftId, WalletTransactionDraftState,
-    WalletTransactionFeeState, WalletTransactionSubmissionState, WalletTransactionSubmissionStatus,
-    WalletTransferPreview, WalletTransferSubmission, WalletTransferSubmissionMode,
+    ChainNetwork, ChainNetworkId, ChainTransactionId, DerivedChainAccount,
+    MAX_WALLET_TRANSFER_INPUTS, PublicKeyEncoding, WalletKeyAlgorithm, WalletProfileId,
+    WalletSignature, WalletTransactionAuthorizationChallenge, WalletTransactionDraftId,
+    WalletTransactionDraftState, WalletTransactionFeeState, WalletTransactionSubmissionState,
+    WalletTransactionSubmissionStatus, WalletTransferPreview, WalletTransferSubmission,
+    WalletTransferSubmissionMode,
 };
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
@@ -2318,6 +2319,7 @@ where
     fn submission_history(
         &self,
         profile_id: &WalletProfileId,
+        network_id: Option<&ChainNetworkId>,
     ) -> Result<Vec<WalletTransactionSubmissionStatus>, WalletTransactionPortError> {
         let stored = self
             .submission_journal
@@ -2325,7 +2327,10 @@ where
             .map_err(map_submission_store_error)?;
         let mut statuses = stored
             .iter()
-            .filter(|entry| entry.draft_id.as_str().starts_with("txdraft_"))
+            .filter(|entry| {
+                entry.draft_id.as_str().starts_with("txdraft_")
+                    && network_id.is_none_or(|network| &entry.network_id == network)
+            })
             .map(status_from_stored)
             .collect::<Result<Vec<_>, _>>()?;
         let drafts = self
@@ -2334,7 +2339,8 @@ where
             .map_err(|_| WalletTransactionPortError::Unavailable)?;
         for ((stored_profile, draft_id), retained) in drafts.iter() {
             if stored_profile == profile_id
-                && !statuses.iter().any(|status| status.draft_id() == draft_id)
+                && network_id.is_none_or(|network| retained.preview.network_id() == network)
+                && !stored.iter().any(|entry| &entry.draft_id == draft_id)
             {
                 statuses.push(submission_status(retained)?);
             }
@@ -3539,7 +3545,7 @@ mod tests {
         );
         assert!(
             adapter
-                .submission_history(&profile())
+                .submission_history(&profile(), None)
                 .expect("ordinary transfer history")
                 .is_empty()
         );
@@ -4411,7 +4417,7 @@ mod tests {
             WalletTransactionDraftState::Authorized
         );
         let history = adapter
-            .submission_history(&profile())
+            .submission_history(&profile(), None)
             .expect("pre-broadcast retained status is readable");
         assert_eq!(history.len(), 1);
         assert_eq!(
@@ -4473,6 +4479,47 @@ mod tests {
     }
 
     #[test]
+    fn submission_history_uses_the_recorded_network_for_the_same_wallet() {
+        let journal =
+            Arc::new(crate::submission_journal::MemoryMidnightSubmissionJournalStore::default());
+        let adapter = submittable_adapter(Arc::new(BroadcastUnknownOutcomeCompleter))
+            .with_submission_recovery(journal.clone(), Arc::new(IncludedReconciler));
+        let local = authorize_transfer(&adapter);
+        assert_eq!(
+            futures::executor::block_on(adapter.submit(
+                &profile(),
+                SubmitWalletTransferRequest {
+                    draft_id: local.draft_id().clone(),
+                    now: UnixTimestampMillis::new(1_000),
+                },
+            )),
+            Err(WalletTransactionPortError::SubmissionOutcomeUnknown),
+        );
+
+        let mut preprod = journal.load(&profile(), local.draft_id()).unwrap().unwrap();
+        preprod.network_id = ChainNetworkId::parse("preprod").unwrap();
+        preprod.draft_id = WalletTransactionDraftId::parse("txdraft_preprod_history").unwrap();
+        preprod.transaction_hash = [9; 32];
+        preprod.planning_fingerprint = [10; 32];
+        journal.save(&preprod).unwrap();
+
+        let local_records = adapter
+            .submission_history(&profile(), Some(local.network_id()))
+            .unwrap();
+        assert_eq!(local_records.len(), 1);
+        assert_eq!(local_records[0].draft_id(), local.draft_id());
+        let preprod_records = adapter
+            .submission_history(&profile(), Some(&preprod.network_id))
+            .unwrap();
+        assert_eq!(preprod_records.len(), 1);
+        assert_eq!(preprod_records[0].draft_id(), &preprod.draft_id);
+        assert_eq!(
+            adapter.submission_history(&profile(), None).unwrap().len(),
+            2
+        );
+    }
+
+    #[test]
     fn durable_unknown_submission_is_restored_reconciled_and_never_duplicated() {
         let journal: Arc<dyn MidnightSubmissionJournalStore> =
             Arc::new(crate::submission_journal::MemoryMidnightSubmissionJournalStore::default());
@@ -4490,7 +4537,7 @@ mod tests {
         .expect_err("uncertain broadcast remains unresolved");
         assert_eq!(error, WalletTransactionPortError::SubmissionOutcomeUnknown);
         let history = adapter
-            .submission_history(&profile())
+            .submission_history(&profile(), None)
             .expect("journal history is readable");
         assert_eq!(history.len(), 1);
         assert_eq!(

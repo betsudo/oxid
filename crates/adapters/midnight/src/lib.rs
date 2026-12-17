@@ -1123,6 +1123,7 @@ where
     fn submission_history(
         &self,
         _: &WalletProfileId,
+        _: Option<&ChainNetworkId>,
     ) -> Result<
         Vec<oxid_wallet_domain::WalletTransactionSubmissionStatus>,
         oxid_wallet_application::WalletTransactionPortError,
