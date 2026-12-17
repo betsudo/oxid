@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::HashMap as StdHashMap,
+    collections::{HashMap as StdHashMap, HashSet},
     future::Future,
     io::Cursor,
     ops::Deref,
@@ -830,6 +830,37 @@ pub(crate) struct RetainedMidnightDraft {
 
 pub(crate) type RetainedMidnightDrafts =
     Mutex<StdHashMap<(WalletProfileId, WalletTransactionDraftId), RetainedMidnightDraft>>;
+pub(crate) type ActiveTransferReconciliations =
+    Mutex<HashSet<(WalletProfileId, WalletTransactionDraftId)>>;
+
+struct TransferReconciliationPermit<'a> {
+    active: &'a ActiveTransferReconciliations,
+    key: (WalletProfileId, WalletTransactionDraftId),
+}
+
+impl<'a> TransferReconciliationPermit<'a> {
+    fn claim(
+        active: &'a ActiveTransferReconciliations,
+        key: (WalletProfileId, WalletTransactionDraftId),
+    ) -> Result<Self, WalletTransactionPortError> {
+        let mut attempts = active
+            .lock()
+            .map_err(|_| WalletTransactionPortError::Unavailable)?;
+        if !attempts.insert(key.clone()) {
+            return Err(WalletTransactionPortError::SubmissionInProgress);
+        }
+        Ok(Self { active, key })
+    }
+}
+
+impl Drop for TransferReconciliationPermit<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut attempts) = self.active.lock() {
+            attempts.remove(&self.key);
+        }
+    }
+}
+
 pub(crate) type RetainedContractCallSubmissions = Arc<
     Mutex<StdHashMap<(WalletProfileId, WalletTransactionDraftId), Arc<MidnightSubmissionControl>>>,
 >;
@@ -2357,6 +2388,18 @@ where
             if !draft_id.as_str().starts_with("txdraft_") {
                 return Err(WalletTransactionPortError::DraftNotFound);
             }
+            let key = (profile_id.clone(), draft_id.clone());
+            let _permit =
+                TransferReconciliationPermit::claim(&self.transfer_reconciliations, key.clone())?;
+            if self
+                .drafts
+                .lock()
+                .map_err(|_| WalletTransactionPortError::Unavailable)?
+                .get(&key)
+                .is_some_and(|draft| draft.submission_control.is_some())
+            {
+                return Err(WalletTransactionPortError::SubmissionInProgress);
+            }
             let entry = self
                 .submission_journal
                 .load(profile_id, draft_id)
@@ -2471,9 +2514,10 @@ fn status_from_stored(
 fn persist_reconciliation(
     journal: &dyn MidnightSubmissionJournalStore,
     drafts: &RetainedMidnightDrafts,
-    mut entry: StoredSubmissionJournalEntry,
+    previous: StoredSubmissionJournalEntry,
     outcome: MidnightSubmissionReconciliation,
 ) -> Result<WalletTransactionSubmissionStatus, WalletTransactionPortError> {
+    let mut entry = previous.clone();
     match outcome {
         MidnightSubmissionReconciliation::Included {
             block_hash,
@@ -2499,7 +2543,9 @@ fn persist_reconciliation(
             entry.block_height = None;
         }
     }
-    journal.save(&entry).map_err(map_submission_store_error)?;
+    let entry = journal
+        .replace_if_current(&previous, &entry)
+        .map_err(map_submission_store_error)?;
     let status = status_from_stored(&entry)?;
     if let Ok(mut retained) = drafts.lock() {
         let key = (entry.profile_id.clone(), entry.draft_id.clone());
@@ -4574,12 +4620,35 @@ mod tests {
             Err(WalletTransactionPortError::SubmissionOutcomeUnknown)
         );
 
+        let unresolved = journal.load(&profile(), &draft_id).unwrap().unwrap();
+        let permit = TransferReconciliationPermit::claim(
+            &restarted.transfer_reconciliations,
+            (profile(), draft_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            futures::executor::block_on(restarted.reconcile_submission(&profile(), &draft_id)),
+            Err(WalletTransactionPortError::SubmissionInProgress),
+        );
+        drop(permit);
+
         let reconciled =
             futures::executor::block_on(restarted.reconcile_submission(&profile(), &draft_id))
                 .expect("finalized inclusion reconciles");
         assert_eq!(
             reconciled.state(),
             WalletTransactionSubmissionState::Included
+        );
+        let stale = persist_reconciliation(
+            journal.as_ref(),
+            restarted.drafts.as_ref(),
+            unresolved,
+            MidnightSubmissionReconciliation::Unresolved,
+        )
+        .unwrap();
+        assert_eq!(
+            stale, reconciled,
+            "late unresolved result retains final evidence"
         );
         assert_eq!(
             reconciled
