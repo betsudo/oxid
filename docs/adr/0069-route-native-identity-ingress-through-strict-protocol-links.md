@@ -54,6 +54,11 @@ discards its eventual generation-stale callback, while the holder may still
 need to dismiss the system-owned scanner UI. A late native callback can never
 complete a subsequent scan.
 
+The deadline uses elapsed time so a delayed poll does not restart the scan
+budget. On Android, Dioxus polls the scanner from its background worker and
+receives only the terminal result. Navigation remains available while the
+bridge settles, and a pending scan still excludes a second scan.
+
 Google Code Scanner 16.1.0 on the reviewed Samsung/API 36 host returns
 `MlKitException.INTERNAL` when Back closes an already-presented scanner rather
 than the documented scanner-cancelled code. Oxid normalizes that exact result

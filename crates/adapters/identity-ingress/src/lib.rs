@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 #[cfg(any(target_os = "ios", target_os = "android"))]
 const SCAN_POLL_INTERVAL: Duration = Duration::from_millis(100);
 #[cfg(any(target_os = "ios", target_os = "android"))]
-const SCAN_POLL_LIMIT: usize = 600;
+const SCAN_TIMEOUT: Duration = Duration::from_secs(60);
 // A second request must not replace a consent screen that the holder is
 // already reviewing.
 const IDENTITY_LINK_QUEUE_LIMIT: usize = 1;
@@ -1034,11 +1034,15 @@ fn take_native_identity_link() -> Result<Option<InboundIdentityLink>, IdentityLi
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 async fn scan_native() -> Result<ScannedQrPayload, QrScanError> {
+    let deadline = tokio::time::Instant::now() + SCAN_TIMEOUT;
     let started = start_scan_json().map_err(map_qr_bridge_error)?;
     decode_scan_start(&started)?;
 
-    for _ in 0..SCAN_POLL_LIMIT {
-        tokio::time::sleep(SCAN_POLL_INTERVAL).await;
+    // A runtime paused between polls must not spend another full scan budget
+    // after it resumes. The native timeout consumes any already-settled result.
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep_until((tokio::time::Instant::now() + SCAN_POLL_INTERVAL).min(deadline))
+            .await;
         let response = take_scan_result_json().map_err(map_qr_bridge_error)?;
         if let Some(payload) = decode_scan_poll(&response)? {
             return Ok(payload);
