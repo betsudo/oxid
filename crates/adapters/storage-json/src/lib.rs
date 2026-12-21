@@ -239,15 +239,41 @@ impl JsonWalletProfileRepository {
     }
 
     fn save_document(&self, document: &StoreDocument) -> Result<(), WalletProfileRepositoryError> {
-        validate_document(document)?;
         let path = self.path()?;
-        let bytes = serde_json::to_vec_pretty(document)
-            .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
-        if bytes.len() as u64 > MAX_STORE_BYTES {
-            return Err(WalletProfileRepositoryError::Unavailable);
-        }
+        let bytes = encode_document(document)?;
         store_atomic::write_owner_private(path, &bytes).map_err(map_store_error)
     }
+
+    /// Links existing public profile metadata into a new, empty store. A
+    /// populated destination always wins, including a concurrent first write.
+    pub fn create_with_active_profile(
+        &self,
+        profile: &WalletProfile,
+        associations: &WalletProfileAssociations,
+    ) -> Result<bool, WalletProfileRepositoryError> {
+        let _guard = self
+            .access
+            .lock()
+            .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
+        let document = StoreDocument {
+            profiles: vec![ProfileRecord::from(profile)],
+            active_profile_id: Some(profile.id().as_str().to_owned()),
+            account_associations: vec![AssociationRecord::from_domain(profile.id(), associations)],
+            ..StoreDocument::default()
+        };
+        let bytes = encode_document(&document)?;
+        store_atomic::create_owner_private(self.path()?, &bytes).map_err(map_store_error)
+    }
+}
+
+fn encode_document(document: &StoreDocument) -> Result<Vec<u8>, WalletProfileRepositoryError> {
+    validate_document(document)?;
+    let bytes = serde_json::to_vec_pretty(document)
+        .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(WalletProfileRepositoryError::Unavailable);
+    }
+    Ok(bytes)
 }
 
 const fn map_store_error(_: store_atomic::AtomicStoreError) -> WalletProfileRepositoryError {
