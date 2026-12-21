@@ -38,7 +38,7 @@ pub(super) fn use_network_compatibility_wake(
             );
             if *previous_network.peek() != Some(current) {
                 previous_network.set(Some(current));
-                let next = realm_lifecycle_wake.peek().realm_changed();
+                let next = realm_lifecycle_wake.peek().refresh_requested();
                 realm_lifecycle_wake.set(next);
             }
         }

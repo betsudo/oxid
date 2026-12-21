@@ -247,7 +247,7 @@ final class ProfileFlowTests: XCTestCase {
         let documents = application.buttons["Documents"]
         XCTAssertTrue(documents.waitForExistence(timeout: 5))
         documents.tap()
-        let manageIdentities = application.buttons["Manage identities"]
+        let manageIdentities = application.buttons["Identity"]
         XCTAssertTrue(manageIdentities.waitForExistence(timeout: 5))
         manageIdentities.tap()
         let createDid = application.buttons["Create a DID"]
@@ -479,7 +479,7 @@ final class ProfileFlowTests: XCTestCase {
             )
         }
         application.buttons["Documents"].tap()
-        let manageIdentities = application.buttons["Manage identities"]
+        let manageIdentities = application.buttons["Identity"]
         XCTAssertTrue(manageIdentities.waitForExistence(timeout: 10))
         manageIdentities.tap()
         if !application.descendants(matching: .any)["Manage this DID"]
@@ -687,7 +687,7 @@ final class ProfileFlowTests: XCTestCase {
                 "App link recognized as a DID login request. Review the request before consent."
             ].waitForExistence(timeout: 10)
         )
-        XCTAssertTrue(application.staticTexts["Manage identities"].exists)
+        XCTAssertTrue(application.staticTexts["Review login request"].exists)
         application.buttons["Dismiss identity request"].tap()
 
         application.terminate()

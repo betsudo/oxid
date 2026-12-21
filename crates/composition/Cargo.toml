@@ -114,6 +114,7 @@ oxid-adapter-storage-mobile.workspace = true
 [dev-dependencies]
 oxid-identity-domain.workspace = true
 oxid-identity-application = { workspace = true, features = ["development-approval"] }
+oxid-protocol-domain.workspace = true
 oxid-foundation.workspace = true
 oxid-wallet-domain.workspace = true
 futures.workspace = true

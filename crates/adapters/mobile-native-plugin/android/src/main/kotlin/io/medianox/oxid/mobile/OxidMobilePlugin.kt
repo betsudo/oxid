@@ -166,6 +166,12 @@ class OxidMobilePlugin(private val activity: Activity) {
             ScannerState.captureHostSuspended()
         }
 
+        /** Expire an overdue native handoff before the holder can retry Scan. */
+        @JvmStatic
+        fun expireInterruptedScan() {
+            ScannerState.expire()
+        }
+
         /** Called by Oxid's repository-owned MainActivity for the credential prompt result. */
         @JvmStatic
         fun captureCustodyAuthorizationResult(requestCode: Int, resultCode: Int): Boolean {
@@ -1026,19 +1032,11 @@ private object IdentityLinkState {
 
 private object ScannerState {
     private const val MAX_PAYLOAD_BYTES = 32 * 1024
-    private var status: String = "idle"
-    private var payload: String? = null
-    private var generation: Long = 0
-    private var hostSuspendedDuringScan: Boolean = false
+    private val session = ScannerSession(SystemClock::elapsedRealtime)
 
     @Synchronized
     fun start(activity: Activity): String {
-        if (status == "scanning") return json("failed")
-        generation += 1
-        val activeGeneration = generation
-        status = "scanning"
-        payload = null
-        hostSuspendedDuringScan = false
+        val activeGeneration = session.start() ?: return json("failed")
         activity.runOnUiThread {
             try {
                 val availability = GoogleApiAvailability.getInstance()
@@ -1079,58 +1077,41 @@ private object ScannerState {
 
     @Synchronized
     fun captureHostSuspended() {
-        if (status == "scanning") hostSuspendedDuringScan = true
+        session.captureHostSuspended()
     }
 
     @Synchronized
-    fun take(): String {
-        val current = json(status, payload)
-        if (status != "scanning") {
-            status = "idle"
-            payload = null
-            hostSuspendedDuringScan = false
-        }
-        return current
+    fun expire() {
+        session.expire()
     }
+
+    @Synchronized
+    fun take(): String = session.take().let { json(it.status, it.payload) }
 
     @Synchronized
     fun timeout(): String {
-        if (status != "scanning") {
-            val current = json(status, payload)
-            status = "idle"
-            payload = null
-            hostSuspendedDuringScan = false
-            return current
-        }
-        generation += 1
-        status = "idle"
-        payload = null
-        hostSuspendedDuringScan = false
         // Google Code Scanner exposes no programmatic dismissal API. This
         // closes Oxid's logical one-item handoff and makes every eventual task
         // callback stale; the system-owned scanner UI may still require the
         // holder to dismiss it.
-        return json("timed_out")
+        val result = session.timeout()
+        return json(result.status, result.payload)
     }
 
     @Synchronized
     private fun finish(next: String, value: String?, activeGeneration: Long) {
-        if (status != "scanning" || generation != activeGeneration) return
-        status = next
-        payload = value
-        hostSuspendedDuringScan = false
+        session.finish(activeGeneration, next, value)
     }
 
     @Synchronized
     private fun finishFailure(errorCode: Int?, activeGeneration: Long) {
-        if (status != "scanning" || generation != activeGeneration) return
-        status = when {
+        val next = when {
             errorCode == MlKitException.CODE_SCANNER_CANCELLED -> "cancelled"
             // Google Code Scanner 16.1.0 has been observed on Samsung/API 36
             // to return INTERNAL when Back closes its already-presented native
             // activity. Normalize only after Oxid actually lost foreground;
             // pre-presentation internal failures remain fail-closed failures.
-            errorCode == MlKitException.INTERNAL && hostSuspendedDuringScan -> "cancelled"
+            errorCode == MlKitException.INTERNAL && session.hostSuspended -> "cancelled"
             errorCode == MlKitException.CODE_SCANNER_CAMERA_PERMISSION_NOT_GRANTED ->
                 "denied"
             errorCode == MlKitException.CODE_SCANNER_UNAVAILABLE ||
@@ -1138,8 +1119,7 @@ private object ScannerState {
                 "unavailable"
             else -> "failed"
         }
-        payload = null
-        hostSuspendedDuringScan = false
+        session.finish(activeGeneration, next)
     }
 
     private fun json(value: String, text: String? = null): String {

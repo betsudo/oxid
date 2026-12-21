@@ -108,6 +108,13 @@ pub(crate) trait MidnightSubmissionJournalStore: Send + Sync {
 
     fn save(&self, entry: &StoredSubmissionJournalEntry)
     -> Result<(), SubmissionJournalStoreError>;
+
+    /// Write only if the network lookup still describes the current journal row.
+    fn replace_if_current(
+        &self,
+        expected: &StoredSubmissionJournalEntry,
+        replacement: &StoredSubmissionJournalEntry,
+    ) -> Result<StoredSubmissionJournalEntry, SubmissionJournalStoreError>;
 }
 
 pub(crate) struct UnavailableMidnightSubmissionJournalStore;
@@ -137,6 +144,13 @@ impl MidnightSubmissionJournalStore for UnavailableMidnightSubmissionJournalStor
     }
 
     fn save(&self, _: &StoredSubmissionJournalEntry) -> Result<(), SubmissionJournalStoreError> {
+        Err(SubmissionJournalStoreError::Unavailable)
+    }
+    fn replace_if_current(
+        &self,
+        _: &StoredSubmissionJournalEntry,
+        _: &StoredSubmissionJournalEntry,
+    ) -> Result<StoredSubmissionJournalEntry, SubmissionJournalStoreError> {
         Err(SubmissionJournalStoreError::Unavailable)
     }
 }
@@ -197,6 +211,18 @@ impl MidnightSubmissionJournalStore for MemoryMidnightSubmissionJournalStore {
         upsert_entry(&mut candidate, entry.clone())?;
         *entries = candidate;
         Ok(())
+    }
+
+    fn replace_if_current(
+        &self,
+        expected: &StoredSubmissionJournalEntry,
+        replacement: &StoredSubmissionJournalEntry,
+    ) -> Result<StoredSubmissionJournalEntry, SubmissionJournalStoreError> {
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
+        compare_and_update(&mut entries, expected, replacement).map(|(entry, _)| entry)
     }
 }
 
@@ -302,12 +328,60 @@ impl MidnightSubmissionJournalStore for JsonMidnightSubmissionJournalStore {
         upsert_entry(&mut entries, entry.clone())?;
         self.save_entries(&entries)
     }
+
+    fn replace_if_current(
+        &self,
+        expected: &StoredSubmissionJournalEntry,
+        replacement: &StoredSubmissionJournalEntry,
+    ) -> Result<StoredSubmissionJournalEntry, SubmissionJournalStoreError> {
+        let _guard = self
+            .access
+            .lock()
+            .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
+        let mut entries = self.load_entries()?;
+        let (entry, updated) = compare_and_update(&mut entries, expected, replacement)?;
+        if updated {
+            self.save_entries(&entries)?;
+        }
+        Ok(entry)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubmissionJournalStoreError {
     Unavailable,
     InvalidData,
+}
+
+fn compare_and_update(
+    entries: &mut [StoredSubmissionJournalEntry],
+    expected: &StoredSubmissionJournalEntry,
+    replacement: &StoredSubmissionJournalEntry,
+) -> Result<(StoredSubmissionJournalEntry, bool), SubmissionJournalStoreError> {
+    validate_entry(replacement)?;
+    if expected.profile_id != replacement.profile_id
+        || expected.draft_id != replacement.draft_id
+        || expected.network_id != replacement.network_id
+        || expected.transaction_hash != replacement.transaction_hash
+    {
+        return Err(SubmissionJournalStoreError::InvalidData);
+    }
+    let current = entries
+        .iter_mut()
+        .find(|entry| {
+            entry.profile_id == expected.profile_id && entry.draft_id == expected.draft_id
+        })
+        .ok_or(SubmissionJournalStoreError::InvalidData)?;
+    if current.network_id != expected.network_id
+        || current.transaction_hash != expected.transaction_hash
+    {
+        return Err(SubmissionJournalStoreError::InvalidData);
+    }
+    let updated = current == expected && current != replacement;
+    if updated {
+        *current = replacement.clone();
+    }
+    Ok((current.clone(), updated))
 }
 
 fn upsert_entry(
@@ -662,6 +736,48 @@ mod tests {
             store
                 .find_planning_fingerprint(&included.profile_id, &[1; 32])
                 .expect("fingerprint lookup succeeds"),
+            Some(included)
+        );
+    }
+
+    #[test]
+    fn late_submission_reconciliation_cannot_replace_newer_durable_evidence() {
+        let directory = TestDirectory::new("reconcile-race");
+        let config = MidnightSubmissionJournalConfig::new(directory.path().join("journal.json"))
+            .expect("valid path");
+        let memory = MemoryMidnightSubmissionJournalStore::default();
+        let disk = JsonMidnightSubmissionJournalStore::new(config.clone());
+        let waiting = entry(StoredSubmissionState::Broadcasting);
+        let included = entry(StoredSubmissionState::Included);
+        let unresolved = entry(StoredSubmissionState::OutcomeUnknown);
+
+        for store in [&memory as &dyn MidnightSubmissionJournalStore, &disk] {
+            store.save(&waiting).unwrap();
+            assert_eq!(
+                store.replace_if_current(&waiting, &included).unwrap(),
+                included
+            );
+            assert_eq!(
+                store.replace_if_current(&waiting, &unresolved).unwrap(),
+                included
+            );
+            assert_eq!(
+                store.load(&waiting.profile_id, &waiting.draft_id).unwrap(),
+                Some(included.clone())
+            );
+
+            let mut other_network = unresolved.clone();
+            other_network.network_id = ChainNetworkId::parse("preprod").unwrap();
+            assert_eq!(
+                store.replace_if_current(&waiting, &other_network),
+                Err(SubmissionJournalStoreError::InvalidData)
+            );
+        }
+        let reopened = JsonMidnightSubmissionJournalStore::new(config);
+        assert_eq!(
+            reopened
+                .load(&waiting.profile_id, &waiting.draft_id)
+                .unwrap(),
             Some(included)
         );
     }

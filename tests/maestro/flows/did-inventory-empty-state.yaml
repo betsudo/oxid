@@ -6,11 +6,12 @@ name: DID inventory empty state
 - tapOn: "Documents"
 - scrollUntilVisible:
     element:
-      text: "Manage identities"
+      id: "identity-tab"
     direction: DOWN
     speed: 40
     timeout: 20000
     centerElement: true
-- tapOn: "Manage identities"
-- assertVisible: "Manage identities"
+- tapOn:
+    id: "identity-tab"
+- assertVisible: "Identity & Credentials"
 - assertVisible: "No identities yet"

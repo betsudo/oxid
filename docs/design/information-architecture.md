@@ -46,9 +46,8 @@ surface, so no behavior or authority moved into navigation.
   lands in the right flow with a preview. Scan is the front door of the
   identity world; giving it the center slot is the single strongest
   "identity is a peer" statement the shell can make.
-- **IDs** (user-facing name: *Documents* — EUDI vocabulary) — credential
-  cards, DID management behind a secondary "Manage identities" surface,
-  issuance entry ("Add document").
+- **Documents** — opens **Identity & Credentials**. Use **Identity** to manage
+  DIDs and **Credentials** to add, view, or present credentials.
 - **Activity** — a switch between Wallet history and Identity history. Wallet
   shows transfers and recovery. Identity shows credential issuance and
   sharing. Passport Vault shows its existing operations on its own screen
@@ -131,8 +130,8 @@ About is the last task and shows the app version and license.
 | --- | --- | --- |
 | Assets (2288-2651, one giant stack) | Home + Wallet | Hero/actions/cards to Home; sync panes collapse into the account card + a background-sync pattern (journeys.md §Sync); send panel becomes the Send wizard route. |
 | Vault (5616-5925) | Home card → Vault section | Duplicated create-lock forms merged; contract-call lifecycle becomes a stepper (journeys.md §Vault). |
-| DIDs (6015-6491) | IDs → "Manage identities" | DIDs are plumbing for most users; credentials are the product. Keep full DID management one level down, not a tab. |
-| Credentials (7291-7672) | IDs (Documents) | Card grid of issuer-branded credential cards; protocol entry cards ("OpenID4VCI 1.0 Final" eyebrows) replaced by one "Add document" action + scan. |
+| DIDs (6015-6491) | Documents → Identity | Manage DIDs in the Identity tab. |
+| Credentials (7291-7672) | Documents → Credentials | Card grid of issuer-branded credential cards; protocol entry cards ("OpenID4VCI 1.0 Final" eyebrows) replaced by one "Add document" action + scan. |
 | Diagnostics (7674-7751) | Settings → Diagnostics; expanded in dev profile | The 8 capability rows become the seed of the dev capability viewer. |
 | Settings (7766-8227) | Avatar sheet → Settings | Split into Security, Backup, Preferences, About; backup copy rewritten (journeys.md §Backup). |
 | Profile (8238-8288) | Avatar sheet → profile switcher | Same use cases, sheet presentation. |

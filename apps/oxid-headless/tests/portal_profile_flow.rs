@@ -242,6 +242,7 @@ enum ResolverFixtureMode {
     #[default]
     Current,
     NotFound,
+    Unavailable,
     StaleIssuerKey,
 }
 
@@ -259,6 +260,7 @@ struct ServerState {
     journal: Vec<(String, String)>,
     grant_redeemed: bool,
     response_status: u16,
+    credential_response_status: Option<u16>,
     issued_credentials: usize,
     resolver_mode: ResolverFixtureMode,
     credential_mode: CredentialFixtureMode,
@@ -309,11 +311,21 @@ impl PortalServer {
                     .push((path.clone(), body.clone()));
                 thread_state.lock().expect("state").response_status = 200;
                 let response = response_for(&path, &body, &thread_origin, &thread_state);
-                let status = thread_state.lock().expect("state").response_status;
+                let mut state = thread_state.lock().expect("state");
+                let status = state.response_status;
+                if path == "/api/issuer/credentials" {
+                    state.credential_response_status = Some(status);
+                }
+                drop(state);
+                let reason = match status {
+                    200 => "OK",
+                    404 => "Not Found",
+                    502 => "Bad Gateway",
+                    _ => "Bad Request",
+                };
                 write!(
                     stream,
-                    "HTTP/1.1 {status} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    if status == 200 { "OK" } else { "Bad Request" },
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     response.len(),
                     response
                 )
@@ -565,6 +577,10 @@ fn response_for(path: &str, body: &str, origin: &str, state: &Arc<Mutex<ServerSt
             let requested: Value = serde_json::from_str(body).expect("resolver request");
             assert_eq!(requested["did"], STANDALONE_COMPACT_PASSPORT_ISSUER_DID);
             let resolver_mode = state.lock().expect("state").resolver_mode;
+            if resolver_mode == ResolverFixtureMode::Unavailable {
+                state.lock().expect("state").response_status = 502;
+                return json!({"error":"resolver_unavailable"}).to_string();
+            }
             if resolver_mode == ResolverFixtureMode::NotFound {
                 state.lock().expect("state").response_status = 404;
                 return json!({
@@ -862,6 +878,77 @@ fn portal_profile_rejects_a_malformed_credential_before_persistence() {
     );
     assert!(!format!("{rejected}{listed}").contains(SECRET_CODE));
     assert!(process.quit().is_empty());
+}
+
+#[cfg(feature = "development-did-approval-fixture")]
+#[test]
+fn portal_profile_refuses_to_store_after_issuer_success_if_resolution_is_unavailable() {
+    let store = TestStore::new();
+    let server = PortalServer::spawn();
+    let manifest_digest = server.write_manifest(&store.manifest());
+    let mut process = ProcessHarness::spawn(&store, &manifest_digest);
+    let prepared = prepare_portal_issuance(&mut process, &server, &server.offer());
+    server.set_resolver_mode(ResolverFixtureMode::Unavailable);
+
+    let rejected = request(
+        &mut process,
+        "accept-resolver-unavailable",
+        "credential.issuance.accept",
+        json!({
+            "issuanceId":prepared.issuance_id,
+            "holderDid":prepared.holder_did,
+            "methodId":prepared.authentication_method,
+            "holderBindingMethodId":prepared.binding_method,
+            "confirmed":true,
+            "intent":"ACCEPT_CREDENTIAL_ISSUANCE"
+        }),
+    );
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["error"]["code"], "credential_store_failed");
+    let status = request(
+        &mut process,
+        "issuance-failure",
+        "credential.issuance.get",
+        json!({"issuanceId":prepared.issuance_id}),
+    );
+    assert_eq!(status["result"]["issuance"]["state"], "failed");
+    assert_eq!(
+        status["result"]["issuance"]["failureCode"],
+        "credential_verification_failed"
+    );
+    let state = server.state.lock().expect("state");
+    assert_eq!(state.credential_response_status, Some(200));
+    assert_eq!(state.response_status, 502);
+    assert_eq!(state.issued_credentials, 1);
+    let paths = state
+        .journal
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        &paths[paths.len() - 3..],
+        ["/api/issuer/nonce", "/api/issuer/credentials", "/resolve"]
+    );
+    drop(state);
+
+    let listed = request(&mut process, "list", "credential.list", json!({}));
+    assert_eq!(
+        listed["result"]["credentials"].as_array().map(Vec::len),
+        Some(0)
+    );
+    let serialized = format!("{rejected}{status}{listed}");
+    for secret in [SECRET_CODE, ACCESS_TOKEN, NONCE] {
+        assert!(!serialized.contains(secret));
+    }
+    assert!(process.quit().is_empty());
+
+    let mut reopened = ProcessHarness::spawn(&store, &manifest_digest);
+    let listed = request(&mut reopened, "reopened-list", "credential.list", json!({}));
+    assert_eq!(
+        listed["result"]["credentials"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert!(reopened.quit().is_empty());
 }
 
 #[cfg(feature = "development-did-approval-fixture")]

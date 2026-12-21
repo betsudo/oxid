@@ -298,7 +298,7 @@ pub(super) fn AccountSyncCard(
                                 )
                                 .await;
                                 realm_lifecycle_wake.set(
-                                    realm_lifecycle_wake().realm_changed(),
+                                    realm_lifecycle_wake().refresh_requested(),
                                 );
                                 match result {
                                     Ok(Ok(updated)) => {

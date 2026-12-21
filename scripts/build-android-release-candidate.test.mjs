@@ -23,7 +23,12 @@ const rustOverrides = [
 function cleanEnvironment(overrides = {}) {
   const environment = { ...process.env };
   for (const variable of rustOverrides) delete environment[variable];
-  delete environment.OXID_MOBILE_PORTAL_PROFILE;
+  for (const variable of [
+    "OXID_MOBILE_PORTAL_PROFILE", "OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS",
+    "OXID_ANDROID_DEMO_DIOXUS_BIN", "OXID_ANDROID_DEMO_DIOXUS_SHA256",
+    "OXID_ANDROID_DEMO_DID_DIR", "OXID_ANDROID_DEMO_DID_MANIFEST_SHA256",
+    "OXID_PRIVATE_PREPROD_PROJECT_ID_FILE", "CI",
+  ]) delete environment[variable];
   return { ...environment, ...overrides };
 }
 
@@ -68,13 +73,13 @@ test("release-candidate build is arm64-only, statically verified, and device-fre
   assert.match(script, /sed -n "s\/\^package: \.\*compileSdkVersion='/);
   assert.match(script, /APK package is not io\.medianox\.oxid/);
   assert.match(script, /APK native ABI set is not exactly arm64-v8a/);
-  assert.match(script, /mapfile -t apk_abis/);
+  assert.match(script, /while IFS= read -r abi; do/);
   assert.match(script, /apk:\{package:\$apkPackage,abis:\$apkAbis,/);
   assert.match(script, /APK application compileSdk is not \$application_compile_sdk/);
   assert.match(script, /APK minSdk is not 23/);
   assert.match(script, /APK targetSdk is not 35/);
   assert.match(script, /platforms:\{application:\{api:\$applicationCompileSdk,revision:\$applicationSdkPlatformRevision\},nativePlugin:\{api:\$pluginCompileSdk,revision:\$pluginSdkPlatformRevision\}\}/);
-  assert.match(script, /artifact:\{name:"oxid-app-arm64-v8a-release\.apk",sha256:\$artifactSha256,bytes:\$artifactBytes,abis:\$apkAbis\}/);
+  assert.match(script, /artifact:\{name:\$artifactName,sha256:\$artifactSha256,bytes:\$artifactBytes,abis:\$apkAbis\}/);
   const permanentFlags = "-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384";
   assert.match(script, new RegExp(`linker_flags="${permanentFlags}"`));
   assert.equal((script.match(/build "\$linker_flags"/g) ?? []).length, 1);
@@ -94,13 +99,13 @@ test("release-candidate build is arm64-only, statically verified, and device-fre
   assert.match(script, /^  RUSTC_WORKSPACE_WRAPPER= \\$/m);
   assert.match(script, /PATH="\$rust_toolchain_bin:\$java_home\/bin:/);
   assert.match(script, /java:\$java,javaMajor:\$javaMajor/);
-  assert.match(script, /rustProfile "android-release"/);
+  assert.match(script, /rust_profile="android-release"/);
   assert.match(script, /gradleVariant "debug"/);
   assert.match(script, /signing "generated-debug"/);
   assert.match(script, /com\\\.android\\\.tools\\\.build:gradle:/);
   assert.match(script, /inspectionBuildTools:\$inspectionBuildTools/);
   assert.match(script, /androidGradlePlugin:\$androidGradlePlugin,buildToolsSelection:\$packagingBuildToolsSelection/);
-  assert.match(script, /dioxus:\{release:true,rustProfile:\$rustProfile\}/);
+  assert.match(script, /dioxus:\{release:\$dioxusRelease,rustProfile:\$rustProfile,cliSha256:\$dioxusSha256\}/);
   assert.match(script, /androidWrapper:\{gradleVariant:\$gradleVariant,signing:\$signing,androidGradlePlugin:\$androidGradlePlugin,buildToolsSelection:\$packagingBuildToolsSelection\}/);
   assert.match(script, /chmod 600 "\$receipt\.tmp"/);
   assert.doesNotMatch(script, /^\s*adb\s|OXID_ANDROID_DEVICE|OXID_ANDROID_AVD|am start/m);
@@ -181,6 +186,15 @@ test("Public Portal candidates require exact pinned inputs and keep their output
     const matches = await execute();
     assert.equal(matches.code, 1);
     assert.match(matches.stderr, /source worktree is not clean/);
+    const dynamic = await execute({ OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS: "1" });
+    assert.equal(dynamic.code, 1);
+    assert.match(dynamic.stderr, network === "preprod"
+      ? /source worktree is not clean/ : /dynamic issuer testing requires a local PreProd build/);
+    const ciDynamic = await execute({ OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS: "1", CI: "true" });
+    assert.match(ciDynamic.stderr, /dynamic issuer testing requires a local PreProd build/);
+    const unpinnedLocalTool = await execute({ OXID_ANDROID_DEMO_DIOXUS_BIN: input });
+    assert.match(unpinnedLocalTool.stderr, /cached demo inputs require the private PreProd demo profile/);
+
   }
   const unsupported = await run("bash", [scriptPath], temporaryRoot, cleanEnvironment({
     OXID_MOBILE_PORTAL_PROFILE: "mainnet",
