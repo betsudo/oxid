@@ -32,7 +32,7 @@ before migrating later work.
 | `dioxus-wallet/src/logs.rs`, `telemetry_panel.rs`, `proc_stats.rs`, and worker boundaries | Persistent tracing, free-form fields, HTTP/operation/process measurements, and background worker visibility | `diagnostics/application`, `adapters/diagnostics-memory`, composed closed-code sinks, headless snapshot/reset, and the Dioxus Diagnostics page | ADR-0080 reimplements only bounded payload-free runtime health and worker recovery; issue #276 adds a newest-first Dioxus event view with Warning/Error filters, closed-label search, and confirmed process-local clearing. Storage, upload, tracing strings, endpoints, arbitrary fields, timestamps, process statistics, and benchmark telemetry remain excluded |
 | capability/worker visibility adjacent to the prototype diagnostics tabs | Useful development discovery was mixed with unsafe log and benchmark surfaces | `capabilities/application`, headless `system.capabilities`, and the opt-in standalone Dioxus developer profile | ADR-0095 keeps only closed public composition facts, corrects confirmation declarations, reports timing as `not_collected`, and proves the normal release excludes the developer marker; ADR-0096 adds a separate compile-time demo drawer that serializes safe setup and stops every protocol fixture at unchanged review |
 | `prover-core` | Local/HTTP proof execution and benchmark paths | Midnight proving adapter | Private local DUST proving implemented with an authenticated bounded cache; remote proving retained for explicit development |
-| benchmark crates and fixtures | Mobile proving measurements and test circuits | Intentionally excluded from Oxid; retain in `midnight-ledger`, preferably extract to `midnight-zk` | Issue #275 records a historical Oxid port that is now transitional and tracked for removal by #527. Synthetic benchmark ownership is distinct from focused Oxid conformance and smoke evidence for real wallet proving paths. |
+| benchmark crates and fixtures | Mobile proving measurements and test circuits | Retain Oxid’s opt-in development benchmark. General-purpose proving libraries and fixtures stay with `midnight-ledger` or `midnight-zk`. | Issue #275 records the Oxid port. Product-bound conformance and smoke evidence remain separate. |
 | Android/iOS projects | WebView hosts, permissions, QR bridges | `apps/oxid` platform hosts plus the shared `adapters/mobile-native-plugin` | Dioxus-generated hosts build and launch explicit development or native-custody standalone composition; the single static Swift/Kotlin plugin packages QR, links, typed clipboard/share, device custody, bounded backup documents, and one boolean screen-privacy operation (`FLAG_SECURE`/iOS background overlay); Android JNI failures clear pending Java exceptions without exposing details, and an emulator throw-then-full-wallet regression covers continued bridge use; disposable iOS Simulator and Android emulator flows verify complete native export/reset/import/recovery round trips through their system document pickers; Samsung SM-S928B / Android 16 physical evidence proves QR success/cancel/timeout, post-return liveness, consent isolation, warm/cold custom schemes, numeric `FLAG_SECURE`, protected tailnet account sync, durable public binding, honest process-local restart state, and real-touch Scan/activation separation; ADR-0097 adds a development-only MagicDNS/TLS physical-phone launcher without copying the prototype's personal endpoint, while physical iOS, multi-vendor screenshot behavior, universal links, funded live transactions, and resource baselines remain deferred |
 
 ## M0 migration decisions
@@ -51,28 +51,21 @@ before migrating later work.
   and mutable fork branches with the official GitHub sources and full commit
   pins defined in [the Midnight Git source policy](../dependencies/midnight-git-sources.md).
 
-## Development proof benchmark — superseded boundary
+## Development proof benchmark
 
-The product decision recorded while reviewing
-[#288](https://github.com/MediaNoxLabs/oxid/issues/288) supersedes the earlier
-migration direction: the synthetic development proof benchmark is not an Oxid
-wallet capability. Its acceptable current home is `midnight-ledger`; the
-preferred reusable home is `midnight-zk`, which owns proving behavior and
-performance concerns.
+Oxid retains the synthetic proof benchmark delivered in
+[#275](https://github.com/betsudo/oxid/issues/275) for development and demos of
+the embedded prover. Enable it explicitly with the application’s
+`developer-proof-benchmark` feature. Ordinary production and release profiles
+compile out the benchmark worker and UI, including its route and controls.
+The feature isolation audit and retention review remain on hold in
+[#527](https://github.com/betsudo/oxid/issues/527).
 
-The opt-in Oxid implementation delivered by
-[#275](https://github.com/MediaNoxLabs/oxid/issues/275) is transitional
-duplication and is tracked for removal by
-[#527](https://github.com/MediaNoxLabs/oxid/issues/527). Oxid must not add more
-benchmark UI, launcher, physical-device, or CI surface while that removal is
-pending.
-
-This exclusion does not remove focused proving evidence tied to wallet product
-behavior. DUST transfers, OpenID4VP presentations, Passport Vault operations,
-artifact authentication, and verifier integration retain bounded conformance
-and smoke tests in Oxid. General-purpose circuit scaling, SRS experiments,
-high-k resource characterization, and synthetic benchmark presentation belong
-upstream.
+DUST transfers, OpenID4VP presentations, Passport Vault operations,
+artifact authentication, and verifier integration retain separate bounded
+conformance and smoke tests. Synthetic benchmark measurements describe the
+selected benchmark fixture. General-purpose circuit scaling, SRS research,
+and reusable benchmark fixtures belong upstream.
 
 ## First post-M0 slice: wallet presentation shell
 
