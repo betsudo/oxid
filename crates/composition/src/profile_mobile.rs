@@ -367,8 +367,75 @@ pub fn compose_mobile_public_genesis_standalone_from_routes(
         node_websocket_url,
         proof_server_url,
     )?;
-    compose_public_genesis_standalone(config)
-        .ok_or(HeadlessCompositionError::PublicStandaloneGenesisRequiresUndeployed)
+    let (config, proof_service) = app_standalone_proving(config)?;
+    let mut services = compose_public_genesis_standalone(config)
+        .ok_or(HeadlessCompositionError::PublicStandaloneGenesisRequiresUndeployed)?;
+    services.proof_service_settings = Some(proof_service);
+    Ok(services)
+}
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "standalone-development", feature = "desktop-portal-test")
+))]
+pub(super) fn app_standalone_proving(
+    config: MidnightStandaloneConfig,
+) -> Result<
+    (
+        MidnightStandaloneConfig,
+        Arc<oxid_adapter_midnight::MidnightProofService>,
+    ),
+    HeadlessCompositionError,
+> {
+    let profiles = JsonWalletProfileRepository::at_default_location();
+    let private = profiles
+        .configured_path()
+        .and_then(std::path::Path::parent)
+        .ok_or(
+            HeadlessCompositionError::InvalidMidnightLocalProvingConfiguration(
+                oxid_adapter_midnight::MidnightLocalProvingConfigError::InvalidCacheDirectory,
+            ),
+        )?
+        .join("private");
+    app_standalone_proving_at(config, &private)
+}
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "standalone-development", feature = "desktop-portal-test")
+))]
+fn app_standalone_proving_at(
+    config: MidnightStandaloneConfig,
+    private: &std::path::Path,
+) -> Result<
+    (
+        MidnightStandaloneConfig,
+        Arc<oxid_adapter_midnight::MidnightProofService>,
+    ),
+    HeadlessCompositionError,
+> {
+    use oxid_adapter_midnight::{
+        MidnightLocalProvingConfig, MidnightProofService, MidnightProvingMode,
+    };
+
+    let (cache, reviewed_endpoint) = match config.proving() {
+        MidnightProvingMode::Local(cache) => (cache, None),
+        MidnightProvingMode::Remote { proof_server_url } => (
+            MidnightLocalProvingConfig::new(private.join("proof-cache"))
+                .map_err(HeadlessCompositionError::InvalidMidnightLocalProvingConfiguration)?,
+            cfg!(debug_assertions).then_some(proof_server_url),
+        ),
+    };
+    let preference = format!(
+        "{}-proof-service.preference",
+        config.indexer().network_id().as_str()
+    );
+    let service = Arc::new(MidnightProofService::new(
+        cache,
+        private.join(preference),
+        reviewed_endpoint.as_deref(),
+    ));
+    Ok((config.with_proof_service(service.clone()), service))
 }
 
 /// Wires public standalone genesis to immutable loopback routes and exposes a
@@ -524,11 +591,13 @@ pub fn compose_mobile_public_genesis_portal_standalone_from_routes(
     let portal =
         PortalIdentityConfiguration::from_bytes(deployment_manifest, deployment_manifest_sha256)
             .map_err(|_| HeadlessCompositionError::InvalidPortalConfiguration)?;
-    let services = compose_mobile_public_genesis_portal_from_config(
+    let (config, proof_service) = app_standalone_proving(config)?;
+    let mut services = compose_mobile_public_genesis_portal_from_config(
         config,
         portal,
         CredentialPresentationComposition::Standalone,
     )?;
+    services.proof_service_settings = Some(proof_service);
     #[cfg(feature = "standalone-readiness")]
     return with_standalone_deployment_profile(
         services,
@@ -571,11 +640,13 @@ pub fn compose_mobile_public_genesis_portal_tailnet_from_routes(
         public_origin,
     )
     .map_err(|_| HeadlessCompositionError::InvalidPortalConfiguration)?;
-    let services = compose_mobile_public_genesis_portal_from_config(
+    let (config, proof_service) = app_standalone_proving(config)?;
+    let mut services = compose_mobile_public_genesis_portal_from_config(
         config,
         portal,
         CredentialPresentationComposition::Standalone,
     )?;
+    services.proof_service_settings = Some(proof_service);
     #[cfg(feature = "standalone-readiness")]
     return with_standalone_deployment_profile(
         services,
@@ -613,6 +684,13 @@ fn with_standalone_deployment_profile(
         ssi_url,
     )
     .map_err(|_| HeadlessCompositionError::InvalidStandaloneDeploymentProfile)?;
+    let readiness = if let Some(settings) = services.proof_service_settings() {
+        readiness.with_external_prover_selection(move || {
+            settings.preference().mode == oxid_platform_ports::ProofServiceMode::External
+        })
+    } else {
+        readiness
+    };
     Ok(
         services.with_deployment_profile(Arc::new(DeploymentProfileService::new(
             profile,

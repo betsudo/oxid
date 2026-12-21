@@ -125,16 +125,17 @@ pub fn compose_embedded_public_portal(
     let config = production_midnight_config(&profile)?
         .with_public_access(access.clone())
         .map_err(|_| StartupError::InvalidMidnightProfile)?;
+    let (application, config) =
+        super::public_portal::compose_signed_public_portal(&profile, config, portal)?;
     let connection = PublicPortalConnection {
         access,
-        config: config.clone(),
+        config,
         genesis: *profile.midnight().genesis_hash(),
         expires_at: profile.valid_until_seconds(),
         #[cfg(feature = "preprod-portal")]
         bundled_project_id,
         refresh: std::sync::Mutex::new(()),
     };
-    let application = super::public_portal::compose_signed_public_portal(&profile, config, portal)?;
     Ok((application, connection))
 }
 

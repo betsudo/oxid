@@ -254,11 +254,14 @@ fn ActiveWallet(wallet: ReadyWallet) -> Element {
         let _ = set_access;
         None
     };
+    // A Settings or manual refresh advances the observation even if a check
+    // is already running. Its completion will service the newer epoch.
+    let request_refresh = use_callback(move |()| refresh_after_lifecycle(epoch));
     use_context_provider(|| NetworkCompatibilityUi {
         network: NETWORK,
         report,
         checking,
-        on_refresh: refresh,
+        on_refresh: request_refresh,
         on_set_access,
     });
     rsx! {

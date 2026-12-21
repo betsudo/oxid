@@ -108,7 +108,7 @@ impl PublicNetworkAccess {
 
     pub(crate) fn write_runtime(&self) -> Result<u32, WalletTransactionPortError> {
         let report = self.report();
-        if report.write_block().is_some() {
+        if !report.transactions.ready() {
             return Err(WalletTransactionPortError::Unavailable);
         }
         report
@@ -176,18 +176,40 @@ impl PublicNetworkAccess {
             );
         }
         let credential = credential.map(Arc::new);
+        let proving = config.proving();
         let (mut report, proof) = tokio::join!(
             observe_chain(config, genesis, credential.as_deref()),
-            timeout(REQUEST_BUDGET, config.observe_public_prover()),
+            timeout(
+                REQUEST_BUDGET,
+                MidnightStandaloneConfig::observe_public_prover(&proving)
+            ),
         );
-        report.proof_api = proof.ok().flatten();
-        report.prover = match report.proof_api {
-            Some(version) if version == PROOF_SERVER_VERSION => Check::Ready,
-            Some(_) => Check::Incompatible,
-            None => Check::Unavailable,
-        };
+        record_prover_observation(
+            &mut report,
+            &proving,
+            &config.proving(),
+            proof.ok().flatten(),
+        );
         self.publish(report, credential)
     }
+}
+
+fn record_prover_observation(
+    report: &mut NetworkCompatibility,
+    checked: &crate::MidnightProvingMode,
+    selected: &crate::MidnightProvingMode,
+    version: Option<ApiVersion>,
+) {
+    use crate::MidnightProvingMode;
+
+    report.proof_api = (checked == selected).then_some(version).flatten();
+    report.prover = match (selected, report.proof_api) {
+        (MidnightProvingMode::Local(_), _) => Check::OnDevice,
+        (_, _) if checked != selected => Check::Checking,
+        (_, Some(version)) if version == PROOF_SERVER_VERSION => Check::Ready,
+        (_, Some(_)) => Check::Incompatible,
+        (_, None) => Check::Unavailable,
+    };
 }
 
 impl Admission {
@@ -382,14 +404,51 @@ mod tests {
         assert!(access.credential_for(PublicService::Node).is_ok());
         assert!(access.credential_for(PublicService::IndexerStream).is_ok());
         assert!(access.replay_allowed());
-        assert!(access.write_runtime().is_err());
+        assert_eq!(access.write_runtime(), Ok(2_001_300));
         access.publish(
             NetworkCompatibility {
-                prover: Check::Ready,
+                transactions: Check::Unavailable,
+                prover: Check::OnDevice,
                 ..report
             },
             None,
         );
+        assert!(access.write_runtime().is_err());
+    }
+
+    #[test]
+    fn late_remote_check_cannot_replace_the_newly_selected_prover_status() {
+        use crate::{MidnightLocalProvingConfig, MidnightProvingMode};
+
+        let local = MidnightProvingMode::Local(
+            MidnightLocalProvingConfig::new(std::env::temp_dir().join("proof-mode-test")).unwrap(),
+        );
+        let old_remote = MidnightProvingMode::Remote {
+            proof_server_url: "https://old.invalid".to_owned(),
+        };
+        let new_remote = MidnightProvingMode::Remote {
+            proof_server_url: "https://new.invalid".to_owned(),
+        };
+        let mut report = NetworkCompatibility {
+            transactions: Check::Ready,
+            runtime_spec: Some(2_001_300),
+            ..NetworkCompatibility::default()
+        };
+        record_prover_observation(&mut report, &old_remote, &local, None);
+        assert_eq!(report.prover, Check::OnDevice);
+        assert_eq!(report.proof_api, None);
+        record_prover_observation(
+            &mut report,
+            &old_remote,
+            &new_remote,
+            Some(PROOF_SERVER_VERSION),
+        );
+        assert_eq!(report.prover, Check::Checking);
+        assert_eq!(report.proof_api, None);
+        record_prover_observation(&mut report, &new_remote, &new_remote, None);
+        assert_eq!(report.prover, Check::Unavailable);
+        let access = PublicNetworkAccess::default();
+        access.publish(report, None);
         assert_eq!(access.write_runtime(), Ok(2_001_300));
     }
 
@@ -424,7 +483,12 @@ mod tests {
         assert!(report.transactions.ready(), "{report:?}");
         assert!(access.replay_allowed());
         assert_eq!(report.prover, Check::Unavailable);
-        assert!(access.write_runtime().is_err());
+        assert_eq!(
+            access.write_runtime(),
+            report
+                .runtime_spec
+                .ok_or(WalletTransactionPortError::Unavailable)
+        );
     }
 
     #[test]

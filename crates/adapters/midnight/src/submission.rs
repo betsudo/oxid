@@ -203,6 +203,7 @@ pub struct MidnightStandaloneConfig {
     indexer_http_url: String,
     node_websocket_url: String,
     proving: MidnightProvingMode,
+    proof_service: Option<Arc<crate::MidnightProofService>>,
 }
 
 /// Selected proof boundary for an explicitly configured standalone wallet.
@@ -247,6 +248,7 @@ impl MidnightStandaloneConfig {
             indexer_http_url,
             node_websocket_url,
             proving: MidnightProvingMode::Remote { proof_server_url },
+            proof_service: None,
         })
     }
 
@@ -276,6 +278,7 @@ impl MidnightStandaloneConfig {
             indexer_http_url,
             node_websocket_url,
             proving: MidnightProvingMode::Remote { proof_server_url },
+            proof_service: None,
         })
     }
 
@@ -302,7 +305,14 @@ impl MidnightStandaloneConfig {
             indexer_http_url,
             node_websocket_url,
             proving: MidnightProvingMode::Local(local_proving),
+            proof_service: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_proof_service(mut self, service: Arc<crate::MidnightProofService>) -> Self {
+        self.proof_service = Some(service);
+        self
     }
 
     /// Installs one PreProd credential atomically for the exact configured node and indexer cohort.
@@ -380,10 +390,10 @@ impl MidnightStandaloneConfig {
     /// Verify the exact prover paired with this app's Ledger 9 dependency.
     /// This sends only an unauthenticated version request, without witnesses.
     pub async fn verify_public_proof_server(&self) -> Result<(), MidnightProofServerVersionError> {
-        let MidnightProvingMode::Remote { proof_server_url } = &self.proving else {
+        let MidnightProvingMode::Remote { proof_server_url } = self.proving() else {
             return Err(MidnightProofServerVersionError::Unavailable);
         };
-        let endpoint = Url::parse(proof_server_url)
+        let endpoint = Url::parse(&proof_server_url)
             .map_err(|_| MidnightProofServerVersionError::Unavailable)?;
         if endpoint.scheme() != "https" {
             return Err(MidnightProofServerVersionError::Unavailable);
@@ -391,8 +401,10 @@ impl MidnightStandaloneConfig {
         verify_ledger9_proof_server_version(&endpoint).await
     }
 
-    pub(crate) async fn observe_public_prover(&self) -> Option<oxid_platform_ports::ApiVersion> {
-        let MidnightProvingMode::Remote { proof_server_url } = &self.proving else {
+    pub(crate) async fn observe_public_prover(
+        proving: &MidnightProvingMode,
+    ) -> Option<oxid_platform_ports::ApiVersion> {
+        let MidnightProvingMode::Remote { proof_server_url } = proving else {
             return None;
         };
         let endpoint = Url::parse(proof_server_url).ok()?;
@@ -464,8 +476,10 @@ impl MidnightStandaloneConfig {
     }
 
     #[must_use]
-    pub const fn proving(&self) -> &MidnightProvingMode {
-        &self.proving
+    pub fn proving(&self) -> MidnightProvingMode {
+        self.proof_service
+            .as_ref()
+            .map_or_else(|| self.proving.clone(), |service| service.selected())
     }
 }
 
@@ -802,16 +816,16 @@ where
         request: MidnightCompletionRequest,
         dust_seed: &[u8; 32],
     ) -> Result<MidnightCompletionOutcome, WalletTransactionPortError> {
-        let _local_proving_permit =
-            if matches!(self.config.proving(), MidnightProvingMode::Local(_)) {
-                Some(
-                    self.local_proving_gate
-                        .lock()
-                        .map_err(|_| WalletTransactionPortError::Unavailable)?,
-                )
-            } else {
-                None
-            };
+        let proving = self.config.proving();
+        let _local_proving_permit = if matches!(proving, MidnightProvingMode::Local(_)) {
+            Some(
+                self.local_proving_gate
+                    .lock()
+                    .map_err(|_| WalletTransactionPortError::Unavailable)?,
+            )
+        } else {
+            None
+        };
         let dust_key = DustSecretKey::derive_secret_key(dust_seed);
         let route = self.config.indexer.websocket_route();
         let keys = DustReplayKeys::new(&dust_key, route.mixed_eras().then_some(dust_seed));
@@ -823,6 +837,7 @@ where
                 self.dust_checkpoints.as_ref(),
                 self.clock.as_ref(),
                 &self.options,
+                &proving,
             )
             .await
         })
@@ -836,6 +851,7 @@ async fn complete_live<C>(
     checkpoints: &dyn MidnightDustCheckpointStore,
     clock: &C,
     options: &MidnightStandaloneSubmissionOptions,
+    proving: &MidnightProvingMode,
 ) -> Result<MidnightCompletionOutcome, WalletTransactionPortError>
 where
     C: ClockPort,
@@ -843,6 +859,16 @@ where
     let cancellation = request.cancellation_token();
     ensure_submission_active(&cancellation)?;
     let admitted_runtime = config.write_runtime()?;
+    if (config.proof_service.is_some() || config.indexer.public_access.is_some())
+        && let MidnightProvingMode::Remote { proof_server_url } = proving
+    {
+        let endpoint =
+            Url::parse(proof_server_url).map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+        verify_ledger9_proof_server_version(&endpoint)
+            .await
+            .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+        ensure_submission_active(&cancellation)?;
+    }
     let chain_tip = fetch_chain_tip(config.indexer_http_route()).await?;
     ensure_submission_active(&cancellation)?;
     let dust_public_key = DustPublicKey::from(keys.current.clone());
@@ -922,11 +948,12 @@ where
             required_fee,
         )?;
         let cost_model = &chain_tip.parameters.cost_model.runtime_cost_model;
-        let sealed = match config.proving() {
+        let sealed = match proving {
             MidnightProvingMode::Local(local_config) => {
                 let outcome = local_proving::prove_transaction(
                     balanced,
                     local_config,
+                    options.remote_proving_material.clone(),
                     cost_model,
                     &cancellation,
                 )
@@ -1922,7 +1949,7 @@ impl HttpDustProvingProvider {
     }
 }
 
-async fn verify_ledger9_proof_server_version(
+pub(super) async fn verify_ledger9_proof_server_version(
     endpoint: &Url,
 ) -> Result<(), MidnightProofServerVersionError> {
     use MidnightProofServerVersionError::IncompatibleVersion;
@@ -2205,7 +2232,7 @@ fn decode_bounded_hex(
     hex::decode(value).map_err(|_| WalletTransactionPortError::InvalidChainState)
 }
 
-fn validate_http_url(value: &str, proof_endpoint: bool) -> Result<String, ()> {
+pub(super) fn validate_http_url(value: &str, proof_endpoint: bool) -> Result<String, ()> {
     if value.is_empty() || value.chars().count() > MAX_ENDPOINT_CHARACTERS {
         return Err(());
     }

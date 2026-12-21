@@ -49,6 +49,7 @@ pub struct StandaloneDeploymentReadiness {
     indexer_http: Url,
     node_websocket: Url,
     proof_server: Url,
+    external_prover_selected: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
     ssi: Option<Url>,
 }
 
@@ -97,8 +98,18 @@ impl StandaloneDeploymentReadiness {
             indexer_http,
             node_websocket,
             proof_server,
+            external_prover_selected: None,
             ssi,
         })
+    }
+
+    #[must_use]
+    pub fn with_external_prover_selection(
+        mut self,
+        selected: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.external_prover_selected = Some(std::sync::Arc::new(selected));
+        self
     }
 
     async fn inspect_on_runtime(&self) -> DeploymentServiceSnapshot {
@@ -123,7 +134,17 @@ impl StandaloneDeploymentReadiness {
             self.indexer_websocket.clone(),
         );
         let node = probe_websocket(self.node_websocket.clone());
-        let prover = probe_http(client.clone(), self.proof_server.clone());
+        let prover_client = client.clone();
+        let prover = async {
+            if self
+                .external_prover_selected
+                .as_ref()
+                .is_some_and(|selected| !selected())
+            {
+                return DeploymentServiceReadiness::OnDevice;
+            }
+            probe_http(prover_client, self.proof_server.clone()).await
+        };
         let ssi = async {
             match self.ssi.clone() {
                 Some(endpoint) => probe_http(client, endpoint).await,

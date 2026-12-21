@@ -91,6 +91,25 @@ trust boundary would invalidate the test.
 
 ## Consequences
 
+- Oxid app builds with live wallet submission use in-process proving by
+  default. An endpoint supplied by a signed deployment or a standalone build
+  is an option for eligible development builds. It does not select remote
+  proving. Release builds retain the on-device boundary.
+- Settings → Proof service records the choice for the active deployment.
+  External selection requires approval of the reviewed HTTPS origin (or
+  standalone development loopback) and a compatible version response. It is
+  bound to the complete endpoint and does not carry across a route or network
+  change. Each admitted proof job keeps
+  its original choice. Failed external checks never trigger local fallback,
+  and failed local proofs never send witness material to an external service.
+- Network diagnostics identify on-device proving without probing the
+  deployment's external endpoint. On-device selection does not certify that
+  the public proving artifacts are present or that a particular proof will fit
+  on the device. Wallet reads and synchronization use their own network checks.
+- Ledger 9 local submission dispatches built-in V2 and authenticated DID V3
+  artifacts to their corresponding pinned prover APIs. The worker fetches only
+  allowlisted, size-bounded public parameters and verifies them before proving.
+
 - Private DUST witnesses can remain on the device in the complete standalone
   transaction flow.
 - Remote proving remains available for explicit development but can no longer

@@ -44,8 +44,8 @@ mod native {
     use oxid_adapter_backup_complete::FileRecoveryJournal;
     use oxid_adapter_did_midnight::StandaloneDidLifecycle;
     use oxid_adapter_midnight::{
-        MidnightAccountCheckpointConfig, MidnightDustCheckpointConfig,
-        MidnightShieldedCheckpointConfig, MidnightSubmissionJournalConfig,
+        MidnightAccountCheckpointConfig, MidnightDustCheckpointConfig, MidnightLocalProvingConfig,
+        MidnightProofService, MidnightShieldedCheckpointConfig, MidnightSubmissionJournalConfig,
         protected_standalone_midnight_wallet_with_checkpoint_options_and_proving_material,
     };
     use oxid_adapter_platform_system::{OsRandom, SystemClock};
@@ -85,7 +85,7 @@ mod native {
         profile: &AuthenticatedDeploymentProfile,
         config: MidnightStandaloneConfig,
         portal: PortalIdentityConfiguration,
-    ) -> Result<ApplicationServices, CompositionError> {
+    ) -> Result<(ApplicationServices, MidnightStandaloneConfig), CompositionError> {
         let network = MidnightNetwork::parse(profile.midnight().network_id())
             .filter(|network| {
                 matches!(network, MidnightNetwork::Preview | MidnightNetwork::Preprod)
@@ -109,6 +109,19 @@ mod native {
             state_root.join("wallet-profiles.json"),
         ));
         let private = state_root.join("private");
+        let local_proving = MidnightLocalProvingConfig::new(private.join("proof-cache"))
+            .map_err(|_| CompositionError::PlatformStorageUnavailable)?;
+        // ADR-0028 permits explicit remote proving for development. Only the
+        // signed profile can supply the endpoint, and a separate user selection
+        // is required even when the endpoint is present in the profile.
+        let reviewed_endpoint =
+            cfg!(debug_assertions).then(|| profile.midnight().proof_server_url());
+        let proof_service = Arc::new(MidnightProofService::new(
+            local_proving,
+            private.join("proof-service.preference"),
+            reviewed_endpoint,
+        ));
+        let config = config.with_proof_service(proof_service.clone());
         let account = private.join("midnight-account-checkpoints.json");
         let dust = private.join("midnight-dust-checkpoints.bin");
         let shielded = private.join("midnight-shielded-checkpoints.bin");
@@ -125,8 +138,7 @@ mod native {
             FileRecoveryJournal::new(private.join("complete-wallet-recovery.json"))
                 .map_err(|_| CompositionError::PlatformStorageUnavailable)?;
 
-        let proving_material = native_did_proving_material()
-            .ok_or(CompositionError::NativeDidDeploymentUnavailable)?;
+        let proving_material = native_did_proving_material();
         let clock = Arc::new(SystemClock);
         let security = Arc::new(MobileWalletSecurity::native(
             Arc::clone(&clock),
@@ -150,7 +162,7 @@ mod native {
                 Some(dust),
                 Some(shielded),
                 Some(submissions),
-                Some(proving_material),
+                proving_material,
                 Arc::clone(&clock),
                 Arc::clone(&security),
             )
@@ -229,7 +241,7 @@ mod native {
             Some(approvals),
             None,
         );
-        services.deploy_did = native_did_deployment(
+        if let Some(deploy_did) = native_did_deployment(
             &config,
             Arc::clone(&security),
             Arc::clone(&midnight),
@@ -238,14 +250,17 @@ mod native {
                 private.join("did-deployments.json"),
             )),
             services.diagnostic_events(),
-        )
-        .ok_or(CompositionError::NativeDidDeploymentUnavailable)?;
-        Ok(with_native_wallet_onboarding(
+        ) {
+            services.deploy_did = deploy_did;
+        }
+        services.proof_service_settings = Some(proof_service);
+        let application = with_native_wallet_onboarding(
             services,
             profiles,
             security,
             midnight,
             network.as_str().to_owned(),
-        ))
+        );
+        Ok((application, config))
     }
 }
