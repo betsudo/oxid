@@ -97,7 +97,6 @@ oxid-passport-vault-application.workspace = true
 oxid-platform-ports.workspace = true
 oxid-protocol-application.workspace = true
 oxid-wallet-application.workspace = true
-oxid-wallet-domain.workspace = true
 midnight-transient-crypto.workspace = true
 oxid-capabilities-application.workspace = true
 futures.workspace = true
@@ -117,6 +116,7 @@ oxid-identity-domain.workspace = true
 oxid-identity-application = { workspace = true, features = ["development-approval"] }
 oxid-protocol-domain.workspace = true
 oxid-foundation.workspace = true
+oxid-wallet-domain.workspace = true
 futures.workspace = true
 hex.workspace = true
 midnight-base-crypto.workspace = true

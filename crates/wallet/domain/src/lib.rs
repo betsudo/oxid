@@ -253,6 +253,17 @@ impl WalletSecurityStatus {
     }
 
     #[must_use]
+    pub const fn has_initialized_native_custody(self) -> bool {
+        matches!(
+            self.state,
+            WalletProtectionState::Locked | WalletProtectionState::Unlocked
+        ) && matches!(
+            self.protection,
+            WalletProtectionClass::HardwareBacked | WalletProtectionClass::OperatingSystem
+        )
+    }
+
+    #[must_use]
     pub const fn user_presence_required(self) -> bool {
         self.user_presence_required
     }

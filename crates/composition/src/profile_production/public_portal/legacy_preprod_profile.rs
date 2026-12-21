@@ -8,7 +8,6 @@ use oxid_wallet_application::{
     WalletProfileAssociationRepository, WalletProfileAssociations, WalletProfileRepository,
     WalletProfileRepositoryError, WalletProtectionPort,
 };
-use oxid_wallet_domain::{WalletProtectionClass, WalletProtectionState};
 
 // Genesis authenticated by the original signed preprod-observation deployment.
 // A different signed realm has no claim on the legacy public metadata.
@@ -63,13 +62,7 @@ pub(super) fn link_existing_profile(
     let status = protection
         .status(profile.id())
         .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
-    if !matches!(
-        status.state(),
-        WalletProtectionState::Locked | WalletProtectionState::Unlocked
-    ) || !matches!(
-        status.protection(),
-        WalletProtectionClass::HardwareBacked | WalletProtectionClass::OperatingSystem
-    ) {
+    if !status.has_initialized_native_custody() {
         return Ok(false);
     }
 
@@ -96,7 +89,8 @@ mod tests {
     use oxid_foundation::UnixTimestampMillis;
     use oxid_wallet_application::{WalletAccountAssociation, WalletSecurityPortError};
     use oxid_wallet_domain::{
-        ChainNetworkId, ProfileName, WalletProfile, WalletProfileId, WalletSecurityStatus,
+        ChainNetworkId, ProfileName, WalletProfile, WalletProfileId, WalletProtectionClass,
+        WalletProtectionState, WalletSecurityStatus,
     };
 
     use super::*;
