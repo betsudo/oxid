@@ -57,9 +57,12 @@ styling, controls, and aggregate component state may be incrementally
 redesigned or removed only with replacement or exclusion evidence; issue #528
 tracks that classification and cleanup.
 
-The general-purpose synthetic proof benchmark is explicitly outside the Oxid
-wallet boundary. Issue #527 tracks removal of the transitional port while
-product-bound proving conformance and smoke evidence remains in Oxid.
+Oxid retains its synthetic proof benchmark as optional development and demo
+tooling through `developer-proof-benchmark`. Ordinary production and release
+profiles compile out the benchmark feature, worker, route, and controls.
+Wallet proving still uses separate product-bound conformance and smoke
+evidence. Issue #527 is on hold for the feature isolation audit and retention
+review.
 
 ## Consequences
 
