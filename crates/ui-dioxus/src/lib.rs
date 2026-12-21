@@ -41,7 +41,7 @@ mod secret_mode;
 mod selected_realm_sync;
 mod send_recipient;
 mod settings_pages;
-use settings_pages::{SettingsAbout, SettingsTasks};
+use settings_pages::{SettingsAbout, SettingsSection, SettingsTasks};
 mod wallet_onboarding;
 mod wallet_realm_lifecycle;
 mod wallet_realm_sync_services;
@@ -314,6 +314,7 @@ where
 /// Incoming capabilities made available to Dioxus by the composition root.
 #[derive(Clone)]
 pub struct WalletUiServices {
+    proof_service_settings: Option<Arc<dyn oxid_platform_ports::ProofServiceSettingsPort>>,
     #[cfg(target_os = "android")]
     android_platform_initializer:
         Option<Arc<dyn Fn() -> AndroidPlatformInitialization + Send + Sync + 'static>>,
@@ -1016,6 +1017,15 @@ impl WalletTransactionUiServices {
 
 impl WalletUiServices {
     #[must_use]
+    pub fn with_proof_service_settings(
+        mut self,
+        settings: Option<Arc<dyn oxid_platform_ports::ProofServiceSettingsPort>>,
+    ) -> Self {
+        self.proof_service_settings = settings;
+        self
+    }
+
+    #[must_use]
     pub fn new(
         profiles: WalletProfileUiServices,
         security: WalletSecurityUiServices,
@@ -1035,6 +1045,7 @@ impl WalletUiServices {
         let authentication = identity.authentication;
         let ingress = identity.ingress;
         Self {
+            proof_service_settings: None,
             #[cfg(target_os = "android")]
             android_platform_initializer: None,
             #[cfg(feature = "standalone-deployment-profile")]
@@ -1684,29 +1695,6 @@ const PRIMARY_DESTINATIONS: [PrimaryDestination; 4] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SettingsSection {
-    Hub,
-    Security,
-    Backup,
-    Recovery,
-    Preferences,
-    About,
-}
-
-impl SettingsSection {
-    const fn route(self) -> Route {
-        match self {
-            Self::Hub => Route::Settings,
-            Self::Security => Route::Security,
-            Self::Backup => Route::Backup,
-            Self::Recovery => Route::Recovery,
-            Self::Preferences => Route::Preferences,
-            Self::About => Route::About,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     Home,
     Receive,
@@ -1728,6 +1716,7 @@ enum Route {
     BackupRecovery,
     Diagnostics,
     NetworkCompatibility,
+    ProofService,
     #[cfg(feature = "ui-profile-dev")]
     Developer,
     #[cfg(feature = "ui-profile-dev")]
@@ -1762,6 +1751,7 @@ impl Route {
             Self::BackupRecovery => "Backup & recovery",
             Self::Diagnostics => "Diagnostics",
             Self::NetworkCompatibility => "Network compatibility",
+            Self::ProofService => "Proof service",
             #[cfg(feature = "ui-profile-dev")]
             Self::Developer => "Developer tools",
             #[cfg(feature = "ui-profile-dev")]
@@ -1796,6 +1786,7 @@ impl Route {
             | Self::BackupRecovery
             | Self::Diagnostics
             | Self::NetworkCompatibility
+            | Self::ProofService
             | Self::Profile => None,
             #[cfg(feature = "ui-profile-dev")]
             Self::Developer
@@ -3921,6 +3912,7 @@ fn WalletApp() -> Element {
                     },
                     Route::Diagnostics => rsx! { DiagnosticsPage { active_profile: active_profile.clone() } },
                     Route::NetworkCompatibility => rsx! { NetworkCompatibilityPage {} },
+                    Route::ProofService => rsx! { settings_pages::ProofServicePage {} },
                     #[cfg(feature = "ui-profile-dev")]
                     Route::Developer => rsx! {
                         DeveloperToolsHub {
@@ -3998,6 +3990,7 @@ fn WalletApp() -> Element {
                             on_open_profile: move |_| navigation.write().push(Route::Profile),
                             on_open_diagnostics: move |_| navigation.write().push(Route::Diagnostics),
                             on_open_network_compatibility: move |_| navigation.write().push(Route::NetworkCompatibility),
+                            on_open_proof_service: move |_| navigation.write().push(Route::ProofService),
                             on_open_developer: move |_| {
                                 #[cfg(feature = "ui-profile-dev")]
                                 navigation.write().push(Route::Developer);
@@ -8799,6 +8792,7 @@ fn SettingsPage(
     on_open_profile: EventHandler<MouseEvent>,
     on_open_diagnostics: EventHandler<MouseEvent>,
     on_open_network_compatibility: EventHandler<MouseEvent>,
+    on_open_proof_service: EventHandler<MouseEvent>,
     on_open_developer: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
@@ -9329,6 +9323,7 @@ fn SettingsPage(
             if section == SettingsSection::Hub {
                 SettingsTasks {
                     on_open_section, on_open_diagnostics, on_open_network_compatibility, on_open_developer,
+                    on_open_proof_service,
                 }
             }
             if section == SettingsSection::Preferences {

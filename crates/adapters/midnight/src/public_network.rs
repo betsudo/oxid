@@ -176,14 +176,19 @@ impl PublicNetworkAccess {
             );
         }
         let credential = credential.map(Arc::new);
+        let proving = config.proving();
         let (mut report, proof) = tokio::join!(
             observe_chain(config, genesis, credential.as_deref()),
-            timeout(REQUEST_BUDGET, config.observe_public_prover()),
+            timeout(
+                REQUEST_BUDGET,
+                MidnightStandaloneConfig::observe_public_prover(&proving)
+            ),
         );
         report.proof_api = proof.ok().flatten();
         report.prover = match report.proof_api {
             Some(version) if version == PROOF_SERVER_VERSION => Check::Ready,
             Some(_) => Check::Incompatible,
+            None if matches!(proving, crate::MidnightProvingMode::Local(_)) => Check::OnDevice,
             None => Check::Unavailable,
         };
         self.publish(report, credential)

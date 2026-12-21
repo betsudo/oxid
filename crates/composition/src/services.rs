@@ -82,6 +82,8 @@ use oxid_wallet_application::{
 /// Application capabilities shared by every incoming adapter.
 #[derive(Clone)]
 pub struct ApplicationServices {
+    pub(super) proof_service_settings:
+        Option<Arc<dyn oxid_platform_ports::ProofServiceSettingsPort>>,
     pub(super) deployment_profile: Option<Arc<dyn GetDeploymentProfileUseCase>>,
     pub(super) diagnostic_events: Arc<dyn DiagnosticEventSinkPort>,
     pub(super) get_diagnostic_snapshot: Arc<dyn GetDiagnosticSnapshotUseCase>,
@@ -312,6 +314,12 @@ impl WalletRootRecoveryCapability {
 mod tests;
 
 impl ApplicationServices {
+    #[must_use]
+    pub fn proof_service_settings(
+        &self,
+    ) -> Option<Arc<dyn oxid_platform_ports::ProofServiceSettingsPort>> {
+        self.proof_service_settings.clone()
+    }
     /// Returns the bounded standalone deployment projection only when an
     /// explicit local or Tailnet development profile composed it.
     #[must_use]

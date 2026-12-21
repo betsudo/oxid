@@ -63,6 +63,7 @@ impl StandaloneDeploymentProfile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeploymentServiceReadiness {
     Ready,
+    OnDevice,
     Unavailable,
     NotConfigured,
 }
@@ -72,6 +73,7 @@ impl DeploymentServiceReadiness {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ready => "ready",
+            Self::OnDevice => "on_device",
             Self::Unavailable => "unavailable",
             Self::NotConfigured => "not_configured",
         }

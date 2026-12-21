@@ -9,6 +9,38 @@ use oxid_foundation::UnixTimestampMillis;
 mod compatibility;
 pub use compatibility::{ApiVersion, ComponentVersions, NetworkCheck, NetworkCompatibility};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProofServiceMode {
+    #[default]
+    OnDevice,
+    External,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProofServicePreference {
+    pub mode: ProofServiceMode,
+    /// The approved service origin for the active deployment, if offered.
+    pub reviewed_origin: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofServiceSettingsError {
+    ExternalNotAllowed,
+    ExternalUnavailable,
+    ExternalIncompatible,
+    StorageUnavailable,
+}
+
+/// Local Settings capability. Changing the preference may use storage and a
+/// network compatibility probe, and must run off the UI thread.
+pub trait ProofServiceSettingsPort: Send + Sync {
+    fn preference(&self) -> ProofServicePreference;
+    fn select(
+        &self,
+        mode: ProofServiceMode,
+    ) -> Result<ProofServicePreference, ProofServiceSettingsError>;
+}
+
 /// Deterministic SHA-256 hashing. Implementations must hash the exact supplied
 /// bytes, without normalization, persistence, logging, or domain substitution.
 pub trait Sha256Port: Send + Sync {

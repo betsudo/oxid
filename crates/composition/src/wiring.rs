@@ -1568,6 +1568,7 @@ where
     > = passport_vault_contract_calls;
 
     ApplicationServices {
+        proof_service_settings: None,
         deployment_profile: None,
         diagnostic_events,
         get_diagnostic_snapshot,

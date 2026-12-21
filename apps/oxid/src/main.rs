@@ -741,7 +741,8 @@ fn wallet_ui(
             application.clear_diagnostics(),
         ),
         application.screen_privacy(),
-    );
+    )
+    .with_proof_service_settings(application.proof_service_settings());
     #[cfg(any(feature = "standalone-local", feature = "standalone-tailnet"))]
     let ui = ui.with_deployment_profile(
         application

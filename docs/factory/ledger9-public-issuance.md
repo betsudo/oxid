@@ -148,6 +148,12 @@ inputs before accessing the credential. The background startup worker
 requires the node genesis, the indexed block hash, and the GraphQL
 WebSocket acknowledgement to agree with the configured routes.
 
+In **Settings → Proof service**, **On-device** is the default. A signed proof
+server URL does not activate external proving. Eligible development builds
+offer the reviewed endpoint after an explicit selection and a version check.
+Switch back to **On-device** to keep subsequent proof jobs local. A proof
+already in progress keeps the choice it started with.
+
 The build links a simulator-only Keychain identity into the simulator
 executable. Physical iOS builds use their provisioned application identifier
 and Keychain access group. [Apple Keychain entitlement guidance](https://developer.apple.com/documentation/security/errsecmissingentitlement)

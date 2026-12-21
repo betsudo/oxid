@@ -63,12 +63,16 @@ pub use local_proving::{
 #[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
 pub use local_proving::{MidnightLocalProvingFixtureReport, run_local_proving_fixture};
 #[cfg(not(target_arch = "wasm32"))]
+mod proof_service;
+#[cfg(not(target_arch = "wasm32"))]
 pub use preprod_transport::{
     MidnightPreprodCredential, MidnightPreprodPreflightError, MidnightPublicChainPreflightError,
     preflight_blockfrost_preprod,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
 pub use proof_benchmark::{MidnightProofBenchmark, MidnightProofBenchmarkConfig};
+#[cfg(not(target_arch = "wasm32"))]
+pub use proof_service::MidnightProofService;
 #[cfg(not(target_arch = "wasm32"))]
 pub use public_network::PublicNetworkAccess;
 #[cfg(not(target_arch = "wasm32"))]

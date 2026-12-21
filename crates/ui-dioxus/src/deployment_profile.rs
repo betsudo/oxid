@@ -120,9 +120,9 @@ fn readiness_row(label: &'static str, readiness: DeploymentServiceReadiness) -> 
 const fn readiness_dot_class(readiness: DeploymentServiceReadiness) -> &'static str {
     match readiness {
         DeploymentServiceReadiness::Ready => "capability-dot ready",
-        DeploymentServiceReadiness::Unavailable | DeploymentServiceReadiness::NotConfigured => {
-            "capability-dot queued"
-        }
+        DeploymentServiceReadiness::OnDevice
+        | DeploymentServiceReadiness::Unavailable
+        | DeploymentServiceReadiness::NotConfigured => "capability-dot queued",
     }
 }
 
