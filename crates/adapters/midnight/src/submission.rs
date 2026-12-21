@@ -859,7 +859,7 @@ where
     let cancellation = request.cancellation_token();
     ensure_submission_active(&cancellation)?;
     let admitted_runtime = config.write_runtime()?;
-    if config.proof_service.is_some()
+    if (config.proof_service.is_some() || config.indexer.public_access.is_some())
         && let MidnightProvingMode::Remote { proof_server_url } = proving
     {
         let endpoint =
