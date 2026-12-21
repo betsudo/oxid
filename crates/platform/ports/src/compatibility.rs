@@ -7,6 +7,7 @@ pub enum NetworkCheck {
     #[default]
     Checking,
     Ready,
+    OnDevice,
     Unavailable,
     WrongNetwork,
     IndexerBehind,
@@ -20,6 +21,7 @@ impl NetworkCheck {
         match self {
             Self::Checking => "Checking",
             Self::Ready => "Ready",
+            Self::OnDevice => "On-device",
             Self::Unavailable => "Unavailable",
             Self::WrongNetwork => "Wrong network",
             Self::IndexerBehind => "Indexer catching up",
@@ -90,7 +92,7 @@ impl NetworkCompatibility {
     pub const fn write_block(self) -> Option<NetworkCheck> {
         if !self.transactions.ready() {
             Some(self.transactions)
-        } else if !self.prover.ready() {
+        } else if !matches!(self.prover, NetworkCheck::Ready | NetworkCheck::OnDevice) {
             Some(self.prover)
         } else {
             None
@@ -139,6 +141,18 @@ pub struct ComponentVersions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_device_proving_does_not_require_a_remote_api_or_bypass_chain_admission() {
+        let mut report = NetworkCompatibility {
+            transactions: NetworkCheck::Ready,
+            prover: NetworkCheck::OnDevice,
+            ..NetworkCompatibility::default()
+        };
+        assert_eq!(report.write_block(), None);
+        report.transactions = NetworkCheck::Unavailable;
+        assert_eq!(report.write_block(), Some(NetworkCheck::Unavailable));
+    }
 
     #[test]
     fn copy_diagnostics_exports_fixed_fields_and_numeric_observations() {

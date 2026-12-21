@@ -426,7 +426,7 @@ fn main() {
         not(feature = "desktop-portal-test"),
         not(target_arch = "wasm32")
     ))]
-    let application = oxid_composition::compose_headless_from_environment()
+    let application = oxid_composition::compose_development_standalone_app_from_environment()
         .unwrap_or_else(|error| panic!("standalone wallet configuration is invalid: {error}"));
     #[cfg(all(
         feature = "standalone-development",
@@ -741,7 +741,8 @@ fn wallet_ui(
             application.clear_diagnostics(),
         ),
         application.screen_privacy(),
-    );
+    )
+    .with_proof_service_settings(application.proof_service_settings());
     #[cfg(any(feature = "standalone-local", feature = "standalone-tailnet"))]
     let ui = ui.with_deployment_profile(
         application

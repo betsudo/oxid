@@ -42,3 +42,39 @@ fn mobile_development_routes_accept_the_reviewed_loopback_stack() {
         .expect("reviewed localhost standalone routes compose without network I/O"),
     );
 }
+
+#[cfg(feature = "standalone-development")]
+#[test]
+fn app_environment_proof_settings_require_consent_for_a_legacy_endpoint() {
+    use oxid_adapter_midnight::{MidnightProvingMode, MidnightStandaloneConfig};
+    use oxid_platform_ports::{ProofServiceMode, ProofServiceSettingsPort as _};
+
+    let legacy = MidnightStandaloneConfig::new_without_unshielded_address(
+        "undeployed",
+        "ws://127.0.0.1:8088/api/v4/graphql/ws",
+        "http://127.0.0.1:8088/api/v4/graphql",
+        "ws://127.0.0.1:9944",
+        "http://127.0.0.1:6300",
+    )
+    .expect("legacy standalone configuration");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let private = std::env::temp_dir().join(format!("oxid-proof-mode-{unique}"));
+    let (app, settings) = super::app_standalone_proving_at(legacy.clone(), &private).unwrap();
+    assert!(matches!(
+        legacy.proving(),
+        MidnightProvingMode::Remote { .. }
+    ));
+    assert!(matches!(app.proving(), MidnightProvingMode::Local(_)));
+    assert_eq!(settings.preference().mode, ProofServiceMode::OnDevice);
+    assert_eq!(
+        settings.preference().reviewed_origin.as_deref(),
+        cfg!(debug_assertions).then_some("http://127.0.0.1:6300")
+    );
+    assert!(
+        !private.exists(),
+        "initial composition never writes a preference"
+    );
+}

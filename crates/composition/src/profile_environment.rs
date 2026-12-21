@@ -91,6 +91,17 @@ pub fn compose_headless_from_environment() -> Result<ApplicationServices, Headle
     compose_headless_from_environment_with_policy(HeadlessEnvironmentPolicy::General)
 }
 
+/// Environment-backed Dioxus builds start on-device even when the legacy
+/// configuration includes a reviewed external endpoint.
+#[cfg(all(not(target_arch = "wasm32"), feature = "standalone-development"))]
+pub fn compose_development_standalone_app_from_environment()
+-> Result<ApplicationServices, HeadlessCompositionError> {
+    assemble_headless_environment(
+        load_headless_environment_plan(HeadlessEnvironmentPolicy::General)?,
+        Some(super::profile_mobile::app_standalone_proving),
+    )
+}
+
 /// Selects the ordinary headless environment composition while admitting one
 /// exact Portal-plus-local-standalone bundle for the native `oxid-headless`
 /// process. Other incoming adapters retain [`compose_headless_from_environment`].
@@ -174,8 +185,9 @@ pub fn compose_native_headless_process_with_development_movement_approval_from_e
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop-portal-test"))]
 pub fn compose_native_desktop_test_from_environment()
 -> Result<ApplicationServices, HeadlessCompositionError> {
-    let mut services = compose_headless_from_environment_with_policy(
-        HeadlessEnvironmentPolicy::NativeHeadlessProcess,
+    let mut services = assemble_headless_environment(
+        load_headless_environment_plan(HeadlessEnvironmentPolicy::NativeHeadlessProcess)?,
+        Some(super::profile_mobile::app_standalone_proving),
     )?;
     services.qr_scanner = Arc::new(DesktopPortalTestQrScanner::default());
     Ok(services)
@@ -185,12 +197,24 @@ pub fn compose_native_desktop_test_from_environment()
 pub(super) fn compose_headless_from_environment_with_policy(
     policy: HeadlessEnvironmentPolicy,
 ) -> Result<ApplicationServices, HeadlessCompositionError> {
-    assemble_headless_environment(load_headless_environment_plan(policy)?)
+    assemble_headless_environment(load_headless_environment_plan(policy)?, None)
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+type AppProvingComposition = fn(
+    oxid_adapter_midnight::MidnightStandaloneConfig,
+) -> Result<
+    (
+        oxid_adapter_midnight::MidnightStandaloneConfig,
+        Arc<oxid_adapter_midnight::MidnightProofService>,
+    ),
+    HeadlessCompositionError,
+>;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn assemble_headless_environment(
     plan: HeadlessEnvironmentPlan,
+    app_proving: Option<AppProvingComposition>,
 ) -> Result<ApplicationServices, HeadlessCompositionError> {
     match plan.midnight_config {
         Some(HeadlessMidnightConfig::Indexer(config))
@@ -206,17 +230,29 @@ fn assemble_headless_environment(
             )
         }
         Some(HeadlessMidnightConfig::Standalone(config)) => {
+            let (config, proof_service) = match app_proving {
+                Some(configure) => {
+                    let (config, settings) = configure(config)?;
+                    (
+                        config,
+                        Some(settings as Arc<dyn oxid_platform_ports::ProofServiceSettingsPort>),
+                    )
+                }
+                None => (config, None),
+            };
             #[cfg(all(not(target_os = "ios"), not(target_os = "android")))]
             if let Some(portal) = plan.portal {
                 // This bounded branch changes only the Midnight and Portal adapters.
                 // The shared headless profile, DID, and encrypted credential repository
                 // constructors still resolve their validated environment paths; every
                 // vault/checkpoint/journal override was rejected while loading the plan.
-                return Ok(compose_development_portal_from_config(
+                let mut services = compose_development_portal_from_config(
                     config,
                     portal,
                     plan.credential_presentation,
-                ));
+                );
+                services.proof_service_settings = proof_service;
+                return Ok(services);
             }
             let passport_vault_source = plan
                 .passport_vault_deployment_height
@@ -230,7 +266,7 @@ fn assemble_headless_environment(
                 })
                 .transpose()
                 .map_err(HeadlessCompositionError::InvalidPassportVaultHistoryConfiguration)?;
-            let services = compose_headless_standalone_with_checkpoint_options_and_presentation(
+            let mut services = compose_headless_standalone_with_checkpoint_options_and_presentation(
                 config,
                 plan.checkpoints,
                 plan.dust_checkpoints,
@@ -238,6 +274,7 @@ fn assemble_headless_environment(
                 plan.submission_journal,
                 plan.credential_presentation,
             );
+            services.proof_service_settings = proof_service;
             let Some(source) = passport_vault_source else {
                 return Ok(services);
             };
