@@ -114,6 +114,8 @@ baseline_rise_repo="$fixture_root/baseline-rise"
 init_fixture "$baseline_rise_repo"
 git -C "$baseline_rise_repo" -c user.name=fixture -c user.email=fixture@example.test commit -qm baseline
 prior_head="$(git -C "$baseline_rise_repo" rev-parse HEAD)"
+git -C "$baseline_rise_repo" update-ref refs/remotes/origin/main "$prior_head"
+GITHUB_BASE_REF=main run_checker "$baseline_rise_repo" >/dev/null
 printf 'one\ntwo\nthree\n' >"$baseline_rise_repo/fixture/src/lib.rs"
 jq '
   .crates[0].facadeMaximumPhysicalLines = 5 |
@@ -127,6 +129,7 @@ git -C "$baseline_rise_repo" update-ref refs/remotes/origin/milestone-0.2.0 "$pr
 git -C "$baseline_rise_repo" update-ref refs/remotes/origin/fix/issue-757 "$(git -C "$baseline_rise_repo" rev-parse HEAD)"
 git -C "$baseline_rise_repo" branch --set-upstream-to=origin/fix/issue-757 >/dev/null
 expect_failure "$baseline_rise_repo" "a façade maximum increased from the comparison revision; use a temporary exception instead of raising the ratchet"
+GITHUB_BASE_REF=main expect_failure "$baseline_rise_repo" "a façade maximum increased from the comparison revision; use a temporary exception instead of raising the ratchet"
 
 missing_protected_ref_repo="$fixture_root/missing-protected-ref"
 init_fixture "$missing_protected_ref_repo"
@@ -138,6 +141,7 @@ fi
   echo "Pull-request checker rejected missing protected ref for an unexpected reason: $output" >&2
   exit 1
 }
+GITHUB_BASE_REF=main expect_failure "$missing_protected_ref_repo" "protected delivery ref 'refs/remotes/origin/main' is unavailable"
 
 stale_exception_repo="$fixture_root/stale-exception"
 init_fixture "$stale_exception_repo"
