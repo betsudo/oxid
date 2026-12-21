@@ -100,7 +100,8 @@ test("Local iOS Portal launcher and diagnostic cache include the reviewed manife
     readFile(path.join(root, "scripts", "test-ios-portal-exact-sequence-simulator.sh"), "utf8"),
   ]);
   assert.match(launcher, /mobile_features="\$mobile_features,standalone-portal"\s+portal_artifact_binding="\|portal_manifest=\$portal_manifest_sha256"/);
-  assert.match(launcher, /artifact_configuration="[^"\n]*\$portal_artifact_binding"/);
+  assert.match(launcher, /demo_cache_binding="\|demo_cache=\$demo_dx_digest\/\$demo_did_digest"/);
+  assert.match(launcher, /artifact_configuration="[^"\n]*\$portal_artifact_binding\$demo_cache_binding"/);
   assert.match(diagnostic, /diagnostic_artifact_configuration\(\) \{[^}]*\|portal_manifest=\$manifest_sha"/);
 });
 

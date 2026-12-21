@@ -159,6 +159,99 @@ mod tests {
     const MANIFEST: &[u8] = include_bytes!("../../tests/fixtures/preview-portal/portal.json");
     const NOW: u64 = 1_800_000_000;
 
+    #[cfg(all(feature = "development-dynamic-preprod-issuers", debug_assertions))]
+    #[test]
+    #[ignore = "read-only live test requiring the owner-reviewed signed PreProd build inputs"]
+    fn preprod_hosted_offer_preview_is_read_only() {
+        use std::{fs, path::PathBuf, sync::Arc, time::SystemTime};
+
+        use oxid_protocol_application::{
+            CredentialHolderProofPort, CredentialIssuanceProtocolPort, HolderProofFuture,
+            HolderProofRequest, IssuanceProtocolError, PrepareIssuanceRequest,
+        };
+
+        use oxid_protocol_domain::ProtocolProfileId;
+
+        use crate::portal::PortalPrivateMaterialDecoder;
+
+        struct PreviewOnly;
+        impl CredentialHolderProofPort for PreviewOnly {
+            fn create<'a>(&'a self, _: HolderProofRequest<'a>) -> HolderProofFuture<'a> {
+                panic!("an offer preview must not create a holder proof")
+            }
+        }
+
+        // This placeholder is deliberately not a valid grant. Only the two
+        // public metadata endpoints are requested; no issue call is made.
+        const PROBE_OFFER: &str = concat!(
+            "openid-credential-offer://?credential_offer=",
+            "%7B%22credential_issuer%22%3A%22https%3A%2F%2F",
+            "lace-id-issuer-preprod.patlo.dev%22%2C%22credential_configuration_ids",
+            "%22%3A%5B%22digital_passport_v1%22%5D%2C%22grants%22%3A%7B%22urn%3Aietf",
+            "%3Aparams%3Aoauth%3Agrant-type%3Apre-authorized_code%22%3A%7B",
+            "%22pre-authorized_code%22%3A%22metadata-probe-placeholder%22%7D%7D%7D",
+        );
+        let root = std::env::var_os("OXID_PREPROD_PREVIEW_INPUTS")
+            .map(PathBuf::from)
+            .expect("exact signed PreProd build input directory");
+        let read = |file| fs::read(root.join(file)).expect("read one signed build input");
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock")
+            .as_secs();
+        let (_, portal) = admit_public_inputs(
+            &read("trust-root.json"),
+            &read("signed-profile.json"),
+            &read("portal-manifest.json"),
+            now,
+            "preprod",
+        )
+        .expect("authenticate the same PreProd inputs as the mobile build");
+
+        let app = crate::compose_in_memory();
+        let build = |factory: oxid_adapter_openid4vci::PortalOid4vciClientFactory| {
+            factory.build(
+                Arc::new(PreviewOnly),
+                app.get_did_record(),
+                Arc::new(PortalPrivateMaterialDecoder),
+            )
+        };
+        let request = || PrepareIssuanceRequest {
+            profile_id: ProtocolProfileId::parse("profile_metadata_probe").unwrap(),
+            offer: PROBE_OFFER.to_owned(),
+        };
+        let bound = build(portal.client_factory.clone());
+        assert_eq!(
+            futures::executor::block_on(bound.prepare(request())),
+            Err(IssuanceProtocolError::IssuerNotConfigured),
+            "the ordinary signed issuer policy still refuses an unbound issuer",
+        );
+
+        let client = build(
+            portal
+                .client_factory
+                .with_development_dynamic_preprod_issuers()
+                .unwrap(),
+        );
+        let prepared = futures::executor::block_on(client.prepare(request()))
+            .unwrap_or_else(|error| panic!("hosted issuer metadata refused: {}", error.code()));
+        assert_eq!(
+            prepared.preview.issuer(),
+            "https://lace-id-issuer-preprod.patlo.dev"
+        );
+        assert_eq!(
+            prepared.preview.configuration_ids(),
+            ["digital_passport_v1"]
+        );
+        assert!(
+            prepared
+                .preview
+                .display_names()
+                .iter()
+                .all(|name| !name.is_empty())
+        );
+    }
+
     #[test]
     fn preview_startup_admits_reviewed_deployment_before_live_authentication() {
         let (profile, portal) = admit_public_inputs(TRUST, PROFILE, MANIFEST, NOW, "preview")

@@ -161,6 +161,24 @@ try {
     if (!(await evaluate(noImportedRequestExpression()))) {
       throw new Error(`${mode} imported or classified a request`);
     }
+    if (mode === "assert-cancelled" || mode === "assert-timeout") {
+      await waitFor(
+        "document.querySelector('#nav-scan')?.disabled === false",
+        "scan slot released after returning from the system scanner",
+      );
+      for (const destination of ["Wallet", "Documents"]) {
+        await click(destination);
+        await waitFor(
+          `[...document.querySelectorAll('nav.bottom-nav button[aria-current="page"]')]
+            .some((button) => button.textContent.trim() === ${JSON.stringify(destination)})`,
+          `${destination} navigation after returning from the system scanner`,
+          5000,
+        );
+      }
+      if (!(await evaluate(noImportedRequestExpression()))) {
+        throw new Error(`${mode} imported a late result after navigation`);
+      }
+    }
   }
   process.stdout.write(`${JSON.stringify({ mode, passed: true })}\n`);
 } finally {

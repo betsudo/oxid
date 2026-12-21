@@ -6,12 +6,13 @@ name: DID inventory and public identifier copy
 - tapOn: "Documents"
 - scrollUntilVisible:
     element:
-      text: "Manage identities"
+      id: "identity-tab"
     direction: DOWN
     speed: 40
     timeout: 20000
     centerElement: true
-- tapOn: "Manage identities"
+- tapOn:
+    id: "identity-tab"
 - scrollUntilVisible:
     element:
       text: "Create a DID"

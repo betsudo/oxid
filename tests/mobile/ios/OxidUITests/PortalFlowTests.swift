@@ -357,7 +357,7 @@ final class PortalFlowTests: XCTestCase {
     @MainActor
     private func openIdentities(in application: XCUIApplication) {
         application.buttons["Documents"].tap()
-        let manage = application.buttons["Manage identities"]
+        let manage = application.buttons["Identity"]
         XCTAssertTrue(manage.waitForExistence(timeout: 10))
         scrollTo(manage, in: application)
         manage.tap()

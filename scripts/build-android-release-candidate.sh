@@ -19,9 +19,6 @@ application_compile_sdk="34"
 plugin_compile_sdk="35"
 candidate_directory="$repository_root/target/android-release-candidate"
 lock_directory="$candidate_directory/.build.lock"
-raw_artifact="$repository_root/target/dx/oxid-app/release/android/app/app/build/outputs/apk/debug/app-debug.apk"
-gradle_build_file="$repository_root/target/dx/oxid-app/release/android/app/build.gradle.kts"
-gradle_wrapper_properties="$repository_root/target/dx/oxid-app/release/android/app/gradle/wrapper/gradle-wrapper.properties"
 
 fail() {
   echo "android release candidate: $*" >&2
@@ -36,6 +33,11 @@ validate_portal_input() {
 }
 
 portal_profile="${OXID_MOBILE_PORTAL_PROFILE:-unavailable}"
+dynamic_issuers="${OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS:-0}"
+dioxus_release=true
+rust_profile="android-release"
+dioxus_mode="release"
+release_args=(--release)
 mobile_features="mobile,standalone-development"
 artifact_directory="$candidate_directory"
 receipt_schema="oxid-android-release-candidate-receipt-v1"
@@ -68,8 +70,36 @@ if [ -n "${OXID_PRIVATE_PREPROD_PROJECT_ID_FILE+x}" ]; then
   artifact_directory="$candidate_directory/preprod-private"
   receipt_schema="oxid-android-preprod-private-receipt-v1"
 fi
+case "$dynamic_issuers" in
+  0) ;;
+  1)
+    [ "$portal_profile" = preprod ] && [ -z "${CI+x}" ] \
+      || fail "dynamic issuer testing requires a local PreProd build"
+    mobile_features="$mobile_features,development-dynamic-preprod-issuers"
+    dioxus_release=false
+    rust_profile="android-dev"
+    release_args=()
+    dioxus_mode="debug"
+    artifact_directory="$candidate_directory/preprod-demo"
+    receipt_schema="oxid-android-preprod-demo-receipt-v1"
+    ;;
+  *) fail "OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS must be 0 or 1" ;;
+esac
+for input in OXID_ANDROID_DEMO_DIOXUS_BIN OXID_ANDROID_DEMO_DIOXUS_SHA256 \
+    OXID_ANDROID_DEMO_DID_DIR OXID_ANDROID_DEMO_DID_MANIFEST_SHA256; do
+  if [[ -n "${!input+x}" ]] && [ "$dynamic_issuers" != 1 ]; then
+    fail "cached demo inputs require the private PreProd demo profile"
+  fi
+done
 artifact="$artifact_directory/oxid-app-arm64-v8a-release.apk"
+if [ "$dynamic_issuers" = 1 ]; then
+  artifact="$artifact_directory/oxid-app-arm64-v8a-demo.apk"
+fi
 receipt="$artifact_directory/receipt.json"
+app_dir="$repository_root/target/dx/oxid-app/$dioxus_mode/android/app"
+raw_artifact="$app_dir/app/build/outputs/apk/debug/app-debug.apk"
+gradle_build_file="$app_dir/build.gradle.kts"
+gradle_wrapper_properties="$app_dir/gradle/wrapper/gradle-wrapper.properties"
 
 # Cargo honors these ambient settings ahead of the certified rustup toolchain
 # and fixed linker flags, so their presence makes the build non-hermetic.
@@ -149,12 +179,23 @@ java_version="$("$java_home/bin/java" -version 2>&1 | head -n 1)"
 java_major="$OXID_ANDROID_JAVA_MAJOR"
 
 rustup target add aarch64-linux-android
-dioxus_output="$(nix build .#dioxus-cli --no-link --print-out-paths)"
-dioxus_cli="$dioxus_output/bin/dx"
-[ -x "$dioxus_cli" ] || fail "Nix dioxus-cli output has no dx executable"
+if [ -n "${OXID_ANDROID_DEMO_DIOXUS_BIN:-}${OXID_ANDROID_DEMO_DIOXUS_SHA256:-}" ]; then
+  dioxus_cli="${OXID_ANDROID_DEMO_DIOXUS_BIN:-}"
+  validate_portal_input "Dioxus CLI" "$dioxus_cli" "${OXID_ANDROID_DEMO_DIOXUS_SHA256:-}"
+else
+  dioxus_output="$(nix build .#dioxus-cli --no-link --print-out-paths)"
+  dioxus_cli="$dioxus_output/bin/dx"
+fi
+[ -x "$dioxus_cli" ] || fail "selected Dioxus CLI is not executable"
 
 if [ "$portal_profile" != unavailable ]; then
-  did_artifacts_dir="$(nix build .#midnight-did-ledger9-zkir --no-link --print-out-paths)"
+  if [ -n "${OXID_ANDROID_DEMO_DID_DIR:-}${OXID_ANDROID_DEMO_DID_MANIFEST_SHA256:-}" ]; then
+    did_artifacts_dir="${OXID_ANDROID_DEMO_DID_DIR:?the reviewed DID artifact path is required}"
+    validate_portal_input "DID artifact manifest" "$did_artifacts_dir/manifest.json" \
+      "${OXID_ANDROID_DEMO_DID_MANIFEST_SHA256:-}"
+  else
+    did_artifacts_dir="$(nix build .#midnight-did-ledger9-zkir --no-link --print-out-paths)"
+  fi
   [ -f "$did_artifacts_dir/manifest.json" ] || fail "signed $portal_label candidate is missing the native DID artifact manifest"
   did_manifest_sha256="$(shasum -a 256 "$did_artifacts_dir/manifest.json" | awk '{print $1}')"
   export OXID_MIDNIGHT_DID_ARTIFACTS_DIR="$did_artifacts_dir"
@@ -170,12 +211,12 @@ build() {
   RUSTC_WRAPPER= \
   RUSTC_WORKSPACE_WRAPPER= \
   RUSTFLAGS="$rustflags" \
-  GRADLE_OPTS="-Dorg.gradle.daemon=false" \
+  GRADLE_OPTS="-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=1" \
   KOTLIN_COMPILER_EXECUTION_STRATEGY=in-process \
   PATH="$rust_toolchain_bin:$java_home/bin:$android_sdk/platform-tools:/usr/bin:$PATH" \
     "$dioxus_cli" build \
       --android \
-      --release \
+      ${release_args[@]+"${release_args[@]}"} \
       --package oxid-app \
       --no-default-features \
       --features "$mobile_features" \
@@ -186,11 +227,20 @@ build() {
 # The measured NDK r27 build requires both documented flags for 16 KiB ELF
 # LOAD alignment. Build exactly once with the permanent configuration.
 linker_flags="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
-# Both profiles use the same Dioxus output path. Require this invocation to
-# produce the APK before taking the private snapshot.
+receipt_linker_flags="$linker_flags"
+if [ "$dynamic_issuers" = 1 ]; then
+  linker_flags="$linker_flags -C link-arg=-Wl,--version-script=$repository_root/scripts/android-exports.map"
+  receipt_linker_flags="$receipt_linker_flags -C link-arg=-Wl,--version-script=scripts/android-exports.map"
+  python3 scripts/package-mobile-icons.py android-clean "$app_dir"
+fi
+# Require this invocation to produce the APK before taking the private snapshot.
 rm -f -- "$raw_artifact"
 build "$linker_flags"
-[ -f "$raw_artifact" ] || fail "Dioxus did not create the release APK"
+[ -f "$raw_artifact" ] || fail "Dioxus did not create the Android APK"
+if [ "$dynamic_issuers" = 1 ]; then
+  python3 scripts/package-mobile-icons.py android "$app_dir"
+  "$app_dir/gradlew" --project-dir "$app_dir" --no-daemon --max-workers=1 :app:assembleDebug
+fi
 
 # Snapshot the Dioxus output before any inspection. Every later check and the
 # receipt digest describe this private, deterministic copy—not mutable output.
@@ -216,7 +266,10 @@ if [ "$portal_profile" != unavailable ]; then
 fi
 apk_badging="$("$aapt" dump badging "$artifact")" || fail "could not inspect APK badging"
 apk_package="$(printf '%s\n' "$apk_badging" | awk -F"'" '/^package: / { print $2; exit }')"
-mapfile -t apk_abis < <(printf '%s\n' "$apk_badging" | awk -F"'" '/^native-code: / { for (field = 2; field <= NF; field += 2) print $field; exit }')
+apk_abis=()
+while IFS= read -r abi; do
+  apk_abis+=("$abi")
+done < <(printf '%s\n' "$apk_badging" | awk -F"'" '/^native-code: / { for (field = 2; field <= NF; field += 2) print $field; exit }')
 apk_compile_sdk="$(printf '%s\n' "$apk_badging" | sed -n "s/^package: .*compileSdkVersion='\([^']*\)'.*/\1/p" | head -n 1)"
 apk_min_sdk="$(printf '%s\n' "$apk_badging" | awk -F"'" '/^sdkVersion:/{ print $2; exit }')"
 apk_target_sdk="$(printf '%s\n' "$apk_badging" | awk -F"'" '/^targetSdkVersion:/{ print $2; exit }')"
@@ -246,6 +299,8 @@ source_worktree_is_clean \
 
 jq -n \
   --arg schema "$receipt_schema" --arg network "$portal_profile" --argjson portal "$portal_binding" \
+  --arg artifactName "${artifact##*/}" --argjson dioxusRelease "$dioxus_release" \
+  --arg dioxusSha256 "$(shasum -a 256 "$dioxus_cli" | awk '{print $1}')" \
   --arg head "$head" --arg tree "$tree" \
   --arg artifactSha256 "$artifact_sha256" --argjson artifactBytes "$artifact_bytes" \
   --arg nix "$nix_version" --arg nixpkgsRevision "$nixpkgs_revision" \
@@ -256,9 +311,9 @@ jq -n \
   --arg androidGradlePlugin "$android_gradle_plugin_version" --arg packagingBuildToolsSelection "android-gradle-plugin-default" \
   --arg apkPackage "$apk_package" --argjson apkAbis "$apk_abis_json" --arg apkCompileSdk "$apk_compile_sdk" \
   --arg apkMinSdk "$apk_min_sdk" --arg apkTargetSdk "$apk_target_sdk" \
-  --arg linkerFlags "$linker_flags" --arg rustProfile "android-release" \
+  --arg linkerFlags "$receipt_linker_flags" --arg rustProfile "$rust_profile" \
   --arg gradleVariant "debug" --arg signing "generated-debug" \
-  '{schema:$schema,source:{head:$head,tree:$tree},artifact:{name:"oxid-app-arm64-v8a-release.apk",sha256:$artifactSha256,bytes:$artifactBytes,abis:$apkAbis},tools:{nix:$nix,nixpkgsRevision:$nixpkgsRevision,rustc:$rustc,cargo:$cargo,java:$java,javaMajor:$javaMajor,gradle:$gradle,android:{platforms:{application:{api:$applicationCompileSdk,revision:$applicationSdkPlatformRevision},nativePlugin:{api:$pluginCompileSdk,revision:$pluginSdkPlatformRevision}},inspectionBuildTools:$inspectionBuildTools,ndk:$ndk}},apk:{package:$apkPackage,abis:$apkAbis,compileSdk:$apkCompileSdk,minSdk:$apkMinSdk,targetSdk:$apkTargetSdk},build:{dioxus:{release:true,rustProfile:$rustProfile},androidWrapper:{gradleVariant:$gradleVariant,signing:$signing,androidGradlePlugin:$androidGradlePlugin,buildToolsSelection:$packagingBuildToolsSelection},linkerFlags:$linkerFlags},checks:{androidVerify16k:"pass",zipalignPage16k:"pass",apkBadging:"pass"}} | if $portal == null then . else . + {($network):$portal} end' \
+  '{schema:$schema,source:{head:$head,tree:$tree},artifact:{name:$artifactName,sha256:$artifactSha256,bytes:$artifactBytes,abis:$apkAbis},tools:{nix:$nix,nixpkgsRevision:$nixpkgsRevision,rustc:$rustc,cargo:$cargo,java:$java,javaMajor:$javaMajor,gradle:$gradle,android:{platforms:{application:{api:$applicationCompileSdk,revision:$applicationSdkPlatformRevision},nativePlugin:{api:$pluginCompileSdk,revision:$pluginSdkPlatformRevision}},inspectionBuildTools:$inspectionBuildTools,ndk:$ndk}},apk:{package:$apkPackage,abis:$apkAbis,compileSdk:$apkCompileSdk,minSdk:$apkMinSdk,targetSdk:$apkTargetSdk},build:{dioxus:{release:$dioxusRelease,rustProfile:$rustProfile,cliSha256:$dioxusSha256},androidWrapper:{gradleVariant:$gradleVariant,signing:$signing,androidGradlePlugin:$androidGradlePlugin,buildToolsSelection:$packagingBuildToolsSelection},linkerFlags:$linkerFlags},checks:{androidVerify16k:"pass",zipalignPage16k:"pass",apkBadging:"pass"}} | if $portal == null then . else . + {($network):$portal} end' \
   >"$receipt.tmp"
 chmod 600 "$receipt.tmp"
 mv "$receipt.tmp" "$receipt"

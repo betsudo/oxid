@@ -87,6 +87,11 @@ test("repository-local hook installation is stable in Git-common private state",
     );
   }
   assert.equal(checkGitHooks(repository).ok, true);
+  const preCommit = spawnSync(path.join(installed.installedDir, "pre-commit"), {
+    cwd: repository,
+    encoding: "utf8",
+  });
+  assert.equal(preCommit.status, 0, preCommit.stderr);
 });
 
 test("canonical factory bundle is recognized without inventing a pre-merge dispatcher", async (t) => {

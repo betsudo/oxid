@@ -22,6 +22,24 @@ pub(super) struct IdentityScanSignals {
     pub(super) header_menu: Signal<HeaderMenu>,
 }
 
+#[cfg(any(test, target_os = "android"))]
+async fn scan_identity_qr(
+    scanner: Arc<dyn QrScannerPort>,
+) -> Result<oxid_platform_ports::ScannedQrPayload, QrScanError> {
+    // The scanner calls the native activity bridge before yielding. Keep those
+    // calls off the Dioxus executor so it can process navigation on resume.
+    run_ui_future(async move { scanner.scan().await })
+        .await
+        .map_err(|_| QrScanError::Failed)?
+}
+
+#[cfg(not(any(test, target_os = "android")))]
+async fn scan_identity_qr(
+    scanner: Arc<dyn QrScannerPort>,
+) -> Result<oxid_platform_ports::ScannedQrPayload, QrScanError> {
+    scanner.scan().await
+}
+
 pub(super) fn start_identity_scan(
     dependencies: IdentityScanDependencies,
     signals: IdentityScanSignals,
@@ -47,7 +65,7 @@ pub(super) fn start_identity_scan(
     notice.set(None);
     header_menu.set(HeaderMenu::Closed);
     spawn(async move {
-        match scanner.scan().await {
+        match scan_identity_qr(scanner).await {
             Ok(payload) => {
                 if !identity_scan_is_admitted(false, pending_request.read().is_some()) {
                     busy.set(false);
@@ -112,4 +130,64 @@ pub(super) fn start_identity_scan(
         }
         busy.set(false);
     });
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use oxid_platform_ports::QrScanFuture;
+    use std::sync::{Mutex, mpsc};
+
+    struct BlockingScanner {
+        entered: Mutex<Option<futures::channel::oneshot::Sender<()>>>,
+        resume: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl QrScannerPort for BlockingScanner {
+        fn scan(&self) -> QrScanFuture<'_> {
+            Box::pin(async {
+                self.entered
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("one scan")
+                    .send(())
+                    .expect("navigation runner receives scan entry");
+                self.resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2))
+                    .map_err(|_| QrScanError::Failed)?;
+                Err(QrScanError::Cancelled)
+            })
+        }
+    }
+
+    #[test]
+    fn resumed_navigation_runs_while_native_scanner_is_blocked() {
+        let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let scanner = Arc::new(BlockingScanner {
+            entered: Mutex::new(Some(entered_tx)),
+            resume: Mutex::new(resume_rx),
+        });
+        let navigator = async {
+            entered_rx.await.expect("scanner starts");
+            let mut routes = RouteStack::default();
+            routes.select_primary(PrimaryDestination::Wallet);
+            assert_eq!(routes.current(), Route::Wallet);
+            routes.select_primary(PrimaryDestination::Documents);
+            assert_eq!(routes.current(), Route::Documents);
+            resume_tx
+                .send(())
+                .expect("scanner still awaiting dismissal");
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("UI test executor");
+        let (scan, ()) =
+            runtime.block_on(futures::future::join(scan_identity_qr(scanner), navigator));
+        assert_eq!(scan, Err(QrScanError::Cancelled));
+    }
 }

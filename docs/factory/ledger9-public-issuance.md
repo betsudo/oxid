@@ -158,6 +158,14 @@ The build links a simulator-only Keychain identity into the simulator
 executable. Physical iOS builds use their provisioned application identifier
 and Keychain access group. [Apple Keychain entitlement guidance](https://developer.apple.com/documentation/security/errsecmissingentitlement)
 
+For the private hosted demo, use `OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS=1`
+with the same signed profile and live resolver for build and deployment.
+If the pinned Nix closure is unavailable, the private simulator lane accepts
+the reviewed `OXID_IOS_DEMO_DIOXUS_BIN` and `OXID_IOS_DEMO_DIOXUS_SHA256`,
+and `OXID_IOS_DEMO_DID_DIR` and `OXID_IOS_DEMO_DID_MANIFEST_SHA256` pairs.
+The artifact receipt binds both pins. Keep the inputs outside the checkout
+and use the same pairs when installing the signed simulator bundle.
+
 ## Build the PreProd Android APK
 
 Use the same independently reviewed PreProd trust root, signed profile and
@@ -180,6 +188,37 @@ tap **Check again**. Oxid encrypts the credential with a dedicated Android Keyst
 in the app's no-backup directory. The signed PreProd build uses a new
 genesis-scoped wallet area. Create or restore a PreProd wallet and fund it
 with test NIGHT only after the app authenticates the network and prover.
+
+### Build a private Android APK for the hosted PreProd demo
+
+For a local demo with the existing opt-in [dynamic PreProd issuer profile](../design/development-dynamic-preprod-issuers.md),
+use a signed PreProd profile and matching Portal manifest containing the approved
+live PreProd DID resolver. Set the profile expiry to cover the demo and use a
+fresh offer for each run. Keep the trust inputs and any project ID outside the
+checkout. If local provisioning is required, set `OXID_PRIVATE_PREPROD_PROJECT_ID_FILE`
+to an owner-only file containing the PreProd project ID.
+
+```bash
+OXID_MOBILE_PORTAL_PROFILE=preprod OXID_MOBILE_DYNAMIC_PREPROD_ISSUERS=1 \
+  ./bootstrap.sh -- just android-release-build
+```
+
+The private debug build is written to
+`target/android-release-candidate/preprod-demo/` with its exact-head receipt.
+The receipt records the APK, signer, signed profile, Portal manifest, native DID
+manifest and Dioxus CLI digests. The standard release candidate keeps its
+configured issuer policy. If the Nix tool closure is temporarily unavailable,
+the local demo path accepts an independently reviewed Dioxus executable
+(`OXID_ANDROID_DEMO_DIOXUS_BIN` with `OXID_ANDROID_DEMO_DIOXUS_SHA256`) and a
+matching Ledger 9 DID artifact directory (`OXID_ANDROID_DEMO_DID_DIR` with
+`OXID_ANDROID_DEMO_DID_MANIFEST_SHA256`). Use absolute paths and exact digest
+pins for both pairs.
+
+Before an in-place install, rehash the exact APK, compare its certificate with
+the installed package, and confirm the target profile's network and genesis.
+Use the same APK for upgrade and issuance qualification. Confirm the existing
+wallet, DID and credential still open after the upgrade, then run one fresh
+offer and reopen Oxid to confirm the new credential survived process restart.
 
 ## Replay wallet history across the Ledger 9 upgrade
 

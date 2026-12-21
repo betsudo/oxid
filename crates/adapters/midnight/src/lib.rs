@@ -428,6 +428,8 @@ pub struct MidnightWalletAdapter<S, D = UnavailableMidnightAccountDeriver> {
     #[cfg(not(target_arch = "wasm32"))]
     submission_reconciler: Arc<dyn transaction::MidnightSubmissionReconciler>,
     #[cfg(not(target_arch = "wasm32"))]
+    transfer_reconciliations: transaction::ActiveTransferReconciliations,
+    #[cfg(not(target_arch = "wasm32"))]
     drafts: Arc<
         Mutex<
             HashMap<
@@ -479,6 +481,8 @@ impl<S> MidnightWalletAdapter<S, UnavailableMidnightAccountDeriver> {
             #[cfg(not(target_arch = "wasm32"))]
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
             #[cfg(not(target_arch = "wasm32"))]
+            transfer_reconciliations: Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             drafts: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
             dust_registration_drafts: Arc::new(Mutex::new(HashMap::new())),
@@ -512,6 +516,8 @@ impl<S> MidnightWalletAdapter<S, UnavailableMidnightAccountDeriver> {
             ),
             #[cfg(not(target_arch = "wasm32"))]
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            #[cfg(not(target_arch = "wasm32"))]
+            transfer_reconciliations: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drafts: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
@@ -659,6 +665,8 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             #[cfg(not(target_arch = "wasm32"))]
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
             #[cfg(not(target_arch = "wasm32"))]
+            transfer_reconciliations: Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             drafts: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
             dust_registration_drafts: Arc::new(Mutex::new(HashMap::new())),
@@ -695,6 +703,8 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             #[cfg(not(target_arch = "wasm32"))]
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
             #[cfg(not(target_arch = "wasm32"))]
+            transfer_reconciliations: Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             drafts: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
             dust_registration_drafts: Arc::new(Mutex::new(HashMap::new())),
@@ -726,6 +736,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
                 submission_journal::MemoryMidnightSubmissionJournalStore::default(),
             ),
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            transfer_reconciliations: Mutex::default(),
             drafts: Arc::new(Mutex::new(HashMap::new())),
             dust_registration_drafts: Arc::new(Mutex::new(HashMap::new())),
             contract_call_submissions: Arc::new(Mutex::new(HashMap::new())),
@@ -755,6 +766,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
                 submission_journal::MemoryMidnightSubmissionJournalStore::default(),
             ),
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            transfer_reconciliations: Mutex::default(),
             drafts: Arc::new(Mutex::new(HashMap::new())),
             dust_registration_drafts: Arc::new(Mutex::new(HashMap::new())),
             contract_call_submissions: Arc::new(Mutex::new(HashMap::new())),
@@ -1127,6 +1139,7 @@ where
     fn submission_history(
         &self,
         _: &WalletProfileId,
+        _: Option<&ChainNetworkId>,
     ) -> Result<
         Vec<oxid_wallet_domain::WalletTransactionSubmissionStatus>,
         oxid_wallet_application::WalletTransactionPortError,

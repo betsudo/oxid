@@ -157,7 +157,7 @@ final class BackupFlowTests: XCTestCase {
         XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 90))
 
         application.buttons["Documents"].tap()
-        application.buttons["Manage identities"].tap()
+        application.buttons["Identity"].tap()
         let createDid = application.buttons["Create a DID"]
         XCTAssertTrue(createDid.waitForExistence(timeout: 15))
         createDid.tap()
@@ -313,7 +313,7 @@ final class BackupFlowTests: XCTestCase {
         )
 
         application.buttons["Documents"].tap()
-        application.buttons["Manage identities"].tap()
+        application.buttons["Identity"].tap()
         XCTAssertTrue(application.staticTexts["standalone-1"].waitForExistence(timeout: 30))
         XCTAssertTrue(
             application.descendants(matching: .any)["Manage this DID"]

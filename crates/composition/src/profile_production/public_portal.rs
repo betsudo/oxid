@@ -19,6 +19,15 @@ pub(super) fn public_portal_state_root(
         })
 }
 
+#[cfg(any(
+    test,
+    all(
+        feature = "preprod-portal",
+        any(target_os = "ios", target_os = "android")
+    )
+))]
+mod legacy_preprod_profile;
+
 #[cfg(all(
     feature = "public-portal",
     any(target_os = "ios", target_os = "android")
@@ -51,6 +60,8 @@ mod native {
     use oxid_identity_application::MidnightNetwork;
     use oxid_wallet_application::{ChainNetworkId, WalletApprovalService};
 
+    #[cfg(feature = "preprod-portal")]
+    use super::legacy_preprod_profile;
     use super::public_portal_state_root;
     use crate::did_deployment::{native_did_deployment, native_did_proving_material};
     use crate::identity::{
@@ -133,6 +144,15 @@ mod native {
             Arc::clone(&clock),
             Arc::new(OsRandom),
         ));
+        #[cfg(feature = "preprod-portal")]
+        legacy_preprod_profile::link_existing_profile(
+            &platform_profiles,
+            &profiles,
+            security.as_ref(),
+            network,
+            profile.midnight().genesis_hash(),
+        )
+        .map_err(|_| CompositionError::PlatformStorageUnavailable)?;
         let selected_network = ChainNetworkId::parse(network.as_str())
             .map_err(|_| CompositionError::InvalidMidnightProfile)?;
         let midnight = Arc::new(

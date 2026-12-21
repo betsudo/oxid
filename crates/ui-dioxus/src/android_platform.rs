@@ -39,6 +39,7 @@ pub fn App() -> Element {
     let services = consume_context::<WalletUiServices>();
     let initializer = services.android_platform_initializer.clone();
     let mut state = use_signal(|| AndroidPlatformState::Initializing);
+    let render_epoch = use_android_render_recovery();
 
     use_future(move || {
         let initializer = initializer.clone();
@@ -66,15 +67,45 @@ pub fn App() -> Element {
         }
     });
 
-    match state() {
-        AndroidPlatformState::Ready => rsx! { WalletApp {} },
-        AndroidPlatformState::Initializing => rsx! {
-            main { role: "status", aria_busy: "true", "Preparing secure Android networking…" }
-        },
-        AndroidPlatformState::Failed => rsx! {
-            main { role: "alert", "Secure Android networking is unavailable. Restart the app to retry." }
-        },
+    rsx! {
+        span { id: "oxid-android-render-epoch", hidden: true, "data-epoch": "{render_epoch}" }
+        match state() {
+            AndroidPlatformState::Ready => rsx! { WalletApp {} },
+            AndroidPlatformState::Initializing => rsx! {
+                main { role: "status", aria_busy: "true", "Preparing secure Android networking…" }
+            },
+            AndroidPlatformState::Failed => rsx! {
+                main { role: "alert", "Secure Android networking is unavailable. Restart the app to retry." }
+            },
+        }
     }
+}
+
+#[cfg(target_os = "android")]
+fn use_android_render_recovery() -> u64 {
+    use dioxus::mobile::{tao::event::Event, use_window, use_wry_event_handler};
+
+    let window = std::rc::Rc::downgrade(&use_window());
+    let mut epoch = use_signal(|| 0_u64);
+    let mut suspended = false;
+    use_wry_event_handler(move |event, _| match event {
+        Event::Suspended => suspended = true,
+        Event::Resumed if std::mem::take(&mut suspended) => {
+            let next = epoch.peek().wrapping_add(1);
+            epoch.set(next);
+            if let Some(window) = window.upgrade() {
+                // Use the host WebView evaluator so this probe still runs when
+                // the Dioxus runtime is waiting for a render acknowledgement.
+                let script = format!(
+                    "({})('{next}');",
+                    include_str!("android_render_recovery.js")
+                );
+                let _ = window.webview.evaluate_script(&script);
+            }
+        }
+        _ => {}
+    });
+    epoch()
 }
 
 #[cfg(test)]
