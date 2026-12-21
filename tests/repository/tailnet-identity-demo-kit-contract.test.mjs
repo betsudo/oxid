@@ -65,24 +65,50 @@ async function waitForLeaseOrExit(leasePath, supervision) {
   return { state: "timeout", elapsedMs: Date.now() - startedAt };
 }
 
+async function waitForSignalHandler(child, supervision) {
+  let timer;
+  let onReady;
+  const ready = new Promise((resolve) => {
+    onReady = (message) => resolve(message === "sigterm-handler-ready");
+    child.once("message", onReady);
+  });
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(false), LEASE_PUBLICATION_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([ready, supervision.completion.then(() => false), timeout]);
+  } finally {
+    child.off("message", onReady);
+    clearTimeout(timer);
+  }
+}
+
 test("lease fixture supervision reaps bounded failure modes with bounded diagnostics", async (t) => {
   const cases = [
     { name: "early exit", command: [process.execPath, ["-e", "process.exit(17)"]] },
     { name: "signal exit", command: [process.execPath, ["-e", "process.kill(process.pid, 'SIGTERM')"]] },
     { name: "spawn error", command: ["/oxid/definitely-missing-command", []] },
-    { name: "ignores SIGTERM", command: [process.execPath, ["-e", "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"]] },
+    {
+      name: "ignores SIGTERM",
+      waitsForHandler: true,
+      command: [process.execPath, ["-e", "process.on('SIGTERM',()=>{});process.send('sigterm-handler-ready');setInterval(()=>{},1000)"]],
+    },
   ];
   for (const fixture of cases) {
     await t.test(fixture.name, async () => {
-      const child = spawn(fixture.command[0], fixture.command[1], { stdio: ["ignore", "ignore", "pipe"] });
+      const stdio = fixture.waitsForHandler ? ["ignore", "ignore", "pipe", "ipc"] : ["ignore", "ignore", "pipe"];
+      const child = spawn(fixture.command[0], fixture.command[1], { stdio });
       const diagnostics = boundedDiagnostics(child.stderr);
       const supervision = superviseExactChild(child);
-      if (fixture.name === "ignores SIGTERM") await new Promise((resolve) => setTimeout(resolve, 100));
-      const outcome = fixture.name === "ignores SIGTERM"
-        ? await terminateExactChild(child, supervision)
-        : await supervision.completion;
-      assert.ok(outcome.kind === "spawn-error" || outcome.kind === "close");
-      if (fixture.name === "ignores SIGTERM") assert.equal(outcome.signal, "SIGKILL");
+      if (fixture.waitsForHandler) {
+        const ready = await waitForSignalHandler(child, supervision);
+        const outcome = await terminateExactChild(child, supervision);
+        assert.ok(ready, `the child did not install its SIGTERM handler: ${diagnostics()}`);
+        assert.equal(outcome.signal, "SIGKILL");
+      } else {
+        const outcome = await supervision.completion;
+        assert.ok(outcome.kind === "spawn-error" || outcome.kind === "close");
+      }
       assert.ok(Buffer.byteLength(diagnostics()) <= CHILD_DIAGNOSTIC_LIMIT_BYTES);
     });
   }
