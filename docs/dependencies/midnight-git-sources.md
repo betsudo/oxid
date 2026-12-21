@@ -14,27 +14,31 @@ schema, Rust MSRV, and shared-stack releases.
 
 | Repository | Revision | Purpose |
 | --- | --- | --- |
-| `betsudo/midnight-ledger` | `6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6` | Ledger 9.1 transaction, state, Zswap, serialization, and cryptography packages |
-| `betsudo/compact` | `5a557a47f95de61ec6a28be3e999c3fe99968f45` | Compact Rust AST/runtime ABI 54 |
-| `betsudo/midnight-zk` | `bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a` | proving implementation selected by Ledger 9 |
-| `betsudo/midnight-zkir` | `3377ad9e48741f60e0aa17010b6f23e34223d906` | ZKIR 3.2.1, schema 20 |
-| `betsudo/midnight-identity` | `7a445034ac2b5b6aa173b8fbab7147df95db5bb1` | merged Ledger 9 DID/VC release source |
+| `betsudo/midnight-ledger` | `054aaad9a514bc2716fbf19649d4831395608738` | Ledger 9.1 transaction, state, Zswap, serialization, and cryptography packages |
+| `betsudo/compact` | `3ddd2a907c53740ec1ec2dcbd535e55be34af280` | Compact Rust AST/runtime ABI 54 |
+| `betsudo/midnight-zk` | `33b39fa72b806bb398f499fcd9f761b526c9aae6` | proving implementation selected by Ledger 9 |
+| `betsudo/midnight-zkir` | `13b5770a5182eb06520ded803065190e5ede3d47` | ZKIR 3.2.1, schema 20 |
+| `betsudo/midnight-identity` | `70272468ad28c4d0040e03f918c9a4661f650af2` | pinned Ledger 9 DID/VC source |
 
 The identity revision includes the Rust/TypeScript DID parity changes from
 `betsudo/midnight-identity#122` and the indexed-address fallback from
-`betsudo/midnight-identity#120`. The pinned merge of
-`betsudo/midnight-identity#124` refreshes the Compact compiler to `0.31.223`
+`betsudo/midnight-identity#120`. The cohort also includes
+`betsudo/midnight-identity#124`, which refreshed the Compact compiler to `0.31.223`
 and the Rust backend artifact to `0.3.0`. Runtime ABI 54 and IR schema 20
 are unchanged.
+
+The immutable Identity revision is the build input. Release qualification
+also requires that the exact Identity revision be merged into Identity’s
+`develop`, as recorded by `wallet.nativeIdentity.mergeRequiredBeforeRelease`.
 
 ## Required source form
 
 Direct Midnight Git dependencies use HTTPS and a full immutable `rev`:
 
 ```toml
-midnight-ledger = { package = "midnight-ledger-v9", version = "=1.0.2", git = "https://github.com/betsudo/midnight-ledger", rev = "6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6", default-features = false }
-midnight-compact-runtime = { version = "=0.2.0", git = "https://github.com/betsudo/compact", rev = "5a557a47f95de61ec6a28be3e999c3fe99968f45", features = ["experimental-functional"] }
-midnight-zkir = { version = "=3.2.1", git = "https://github.com/betsudo/midnight-zkir", rev = "3377ad9e48741f60e0aa17010b6f23e34223d906", default-features = false }
+midnight-ledger = { package = "midnight-ledger-v9", version = "=1.0.2", git = "https://github.com/betsudo/midnight-ledger", rev = "054aaad9a514bc2716fbf19649d4831395608738", default-features = false }
+midnight-compact-runtime = { version = "=0.2.0", git = "https://github.com/betsudo/compact", rev = "3ddd2a907c53740ec1ec2dcbd535e55be34af280", features = ["experimental-functional"] }
+midnight-zkir = { version = "=3.2.1", git = "https://github.com/betsudo/midnight-zkir", rev = "13b5770a5182eb06520ded803065190e5ede3d47", default-features = false }
 ```
 
 Branches, tags, abbreviated revisions, local paths, source rewrites, and a

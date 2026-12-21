@@ -1,6 +1,6 @@
 # Midnight Ledger 9 dependency review
 
-- Status: selected for milestone 0.3.0; provider migration in progress
+- Status: Ledger 9 cohort active on `develop`
 - Reviewed: 2026-11-18
 - Tracking: issues #1191, #1192, and #1193
 - Rust: 1.99
@@ -11,11 +11,11 @@ Oxid selects one Ledger 9 cohort for its native production graph:
 
 | Component | Revision | Selected API |
 | --- | --- | --- |
-| `betsudo/midnight-ledger` | `6fbc2e3900845a858f70eebf8a0deab1d4d3c0d6` | `midnight-ledger-v9 1.0.2`, `midnight-zswap 9.0.1` |
-| `betsudo/compact` | `5a557a47f95de61ec6a28be3e999c3fe99968f45` | Rust runtime `0.2.0`, ABI 54 |
-| `betsudo/midnight-zk` | `bca8db4d9e2c1ecaa5d1db5ba7a201935b6c6c8a` | `midnight-proofs 0.8.2` |
-| `betsudo/midnight-zkir` | `3377ad9e48741f60e0aa17010b6f23e34223d906` | ZKIR `3.2.1`, schema 20 |
-| `betsudo/midnight-identity` | `7a445034ac2b5b6aa173b8fbab7147df95db5bb1` | merged DID/VC Ledger 9 release source `0.5.0` |
+| `betsudo/midnight-ledger` | `054aaad9a514bc2716fbf19649d4831395608738` | `midnight-ledger-v9 1.0.2`, `midnight-zswap 9.0.1` |
+| `betsudo/compact` | `3ddd2a907c53740ec1ec2dcbd535e55be34af280` | Rust runtime `0.2.0`, ABI 54 |
+| `betsudo/midnight-zk` | `33b39fa72b806bb398f499fcd9f761b526c9aae6` | `midnight-proofs 0.8.2` |
+| `betsudo/midnight-zkir` | `13b5770a5182eb06520ded803065190e5ede3d47` | ZKIR `3.2.1`, schema 20 |
+| `betsudo/midnight-identity` | `70272468ad28c4d0040e03f918c9a4661f650af2` | pinned DID/VC Ledger 9 source `0.5.0` |
 
 Preview and PreProd history includes events encoded before the Ledger 9
 upgrade. The adapter's optional `mixed-era-replay` feature pins the published
@@ -27,10 +27,14 @@ issuance runbook](../factory/ledger9-public-issuance.md#replay-wallet-history-ac
 
 The identity revision includes the Rust/TypeScript DID parity changes from
 `betsudo/midnight-identity#122` and the indexed-address fallback from
-`betsudo/midnight-identity#120`. The pinned merge of
-`betsudo/midnight-identity#124` refreshes the Compact compiler to `0.31.223`
+`betsudo/midnight-identity#120`. The cohort also includes
+`betsudo/midnight-identity#124`, which refreshed the Compact compiler to `0.31.223`
 and the Rust backend artifact to `0.3.0`. Runtime ABI 54 and IR schema 20
 are unchanged.
+
+The immutable Identity revision is the build input. Release qualification
+also requires that the exact Identity revision be merged into Identity’s
+`develop`, as recorded by `wallet.nativeIdentity.mergeRequiredBeforeRelease`.
 
 ## Runtime topology
 
@@ -52,9 +56,8 @@ Ledger, Compact, proving, and generated types remain inside outgoing adapters.
 Oxid domain and application ports use owned types. The Ledger 9 DID runtime
 replaces the removed Ledger 8 generated-executor API with typed
 `DidContractCall`, `Ledger9DidProvider`, `LedgerIndexerProvider`, and durable
-finality reconciliation. That provider migration is tracked separately in
-#1193; dependency pinning must not disguise the missing provider with a mock or
-out-of-band publication.
+finality reconciliation. The native provider and its qualification are recorded in #1193. Test fixtures
+and offline resolution remain separate from live publication evidence.
 
 `scripts/check-midnight-sources.sh` audits the resolved Cargo metadata. It
 admits only the five reviewed Git sources above and rejects all previously
