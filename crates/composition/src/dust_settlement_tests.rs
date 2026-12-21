@@ -1265,6 +1265,47 @@ fn stale_projection_cannot_overwrite_a_newer_submission_checkpoint_after_release
 }
 
 #[test]
+fn observing_the_same_approved_draft_does_not_park_its_submission_barrier() {
+    use oxid_wallet_application::{
+        WalletDustRegistrationSettlementAuthorizationPhase as Authorization,
+        WalletDustRegistrationSettlementState as State,
+    };
+
+    let fake = Arc::new(FakeServices::new());
+    let capability = capability(&fake);
+    let projection = block_on(capability.refresh("profile_test".to_owned())).unwrap();
+    let mut record = WalletDustRegistrationRecoveryRecord::from_projection(&projection).unwrap();
+    record.state = State::Submitting;
+    record.registration.as_mut().unwrap().authorization_phase = Authorization::Submitting;
+    let mut refreshed = record.clone();
+    refreshed.eligibility_revision += 1;
+    let store = Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
+    let persistence = RecoveryPersistence::spawn(store, Arc::new(AtomicBool::new(false))).unwrap();
+
+    persistence.enqueue(record);
+    let pinned = block_on(persistence.await_submission()).expect("initial submission persisted");
+    persistence.enqueue(refreshed);
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let waiter_persistence = persistence.clone();
+    let waiter = std::thread::spawn(move || {
+        let generation = block_on(waiter_persistence.await_submission()).unwrap();
+        let _ = sender.send(generation);
+        waiter_persistence.release_submission(generation);
+    });
+    let result = receiver.recv_timeout(Duration::from_millis(500));
+    if result.is_err() {
+        // Let a regressed waiter exit too, so the test leaves no blocked worker.
+        persistence.release_submission(pinned);
+    }
+    waiter.join().unwrap();
+    assert_eq!(
+        result.expect("same-draft refresh parked the submit waiter"),
+        pinned
+    );
+}
+
+#[test]
 fn each_submission_waiter_releases_the_generation_the_worker_pinned() {
     let fake = Arc::new(FakeServices::new());
     let capability = capability(&fake);

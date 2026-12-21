@@ -30,10 +30,20 @@ struct RecoveryPersistenceJob {
     record: WalletDustRegistrationRecoveryRecord,
 }
 
+#[derive(PartialEq, Eq)]
+struct SubmissionBarrierScope {
+    profile_id: String,
+    realm_id: String,
+    realm_generation: u64,
+    draft_id: String,
+    eligible: bool,
+}
+
 #[derive(Default)]
 struct PendingRecoveryPersistence {
     latest: Option<RecoveryPersistenceJob>,
     submission: Option<RecoveryPersistenceJob>,
+    submission_scope: Option<(SubmissionBarrierScope, u64)>,
 }
 
 struct RecoveryPersistenceState {
@@ -191,10 +201,52 @@ impl RecoveryPersistence {
             record.state,
             oxid_wallet_application::WalletDustRegistrationSettlementState::Submitting
         );
+        let scope = if submission_barrier {
+            record
+                .registration
+                .as_ref()
+                .map(|registration| SubmissionBarrierScope {
+                    profile_id: record.profile_id.clone(),
+                    realm_id: record.realm_id.clone(),
+                    realm_generation: record.generation,
+                    draft_id: registration.draft_id.clone(),
+                    eligible: record.eligible,
+                })
+        } else {
+            None
+        };
         let mut pending = match self.state.pending.lock() {
             Ok(pending) => pending,
             Err(poisoned) => return self.reject_current(poisoned.into_inner()),
         };
+        // The worker pins the durable checkpoint until its submitter releases
+        // it. An eligibility refresh for that same approval cannot replace the
+        // submission barrier with a later generation waiting behind the pin.
+        if let Some(scope) = scope.as_ref()
+            && pending
+                .submission_scope
+                .as_ref()
+                .is_some_and(|(active, generation)| {
+                    active == scope
+                        && self
+                            .state
+                            .required_submission_generation
+                            .load(Ordering::Acquire)
+                            == *generation
+                        && self
+                            .state
+                            .failed_submission_generation
+                            .load(Ordering::Acquire)
+                            < *generation
+                        && self
+                            .state
+                            .released_submission_generation
+                            .load(Ordering::Acquire)
+                            < *generation
+                })
+        {
+            return;
+        }
         let generation = self
             .state
             .next_generation
@@ -206,6 +258,7 @@ impl RecoveryPersistence {
             record,
         };
         if submission_barrier {
+            pending.submission_scope = scope.map(|scope| (scope, generation));
             self.state
                 .required_submission_generation
                 .fetch_max(generation, Ordering::AcqRel);
