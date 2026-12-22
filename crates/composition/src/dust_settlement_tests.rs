@@ -1072,6 +1072,36 @@ fn restart_reconciles_public_transaction_without_reauthorization_or_resubmission
 }
 
 #[test]
+fn restart_recovers_included_submission_with_no_settlement_transaction_id() {
+    use oxid_wallet_application::{
+        WalletDustRegistrationSettlementAuthorizationPhase as Phase,
+        WalletDustRegistrationSettlementState as State,
+    };
+
+    let fake = Arc::new(FakeServices::new());
+    let preparation = capability(&fake);
+    let review = block_on(preparation.refresh("profile_test".to_owned())).unwrap();
+    let mut record = WalletDustRegistrationRecoveryRecord::from_projection(&review).unwrap();
+    record.state = State::Submitting;
+    let registration = record.registration.as_mut().unwrap();
+    registration.authorization_phase = Phase::Submitting;
+    assert!(registration.transaction_id.is_none());
+    let store: Arc<dyn WalletDustRegistrationRecoveryStore> =
+        Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
+    store.save(record).unwrap();
+    *fake.status_state.lock().unwrap() = "included".to_owned();
+    fake.calls.lock().unwrap().clear();
+
+    let restarted = capability_with_store(&fake, store);
+    let result = block_on(restarted.refresh("profile_test".to_owned())).unwrap();
+    assert_eq!(result.state, State::Ready);
+    let calls = fake.calls.lock().unwrap();
+    assert!(calls.contains(&"status"));
+    assert!(!calls.contains(&"authorize"));
+    assert!(!calls.contains(&"submit"));
+}
+
+#[test]
 fn unavailable_recovery_store_keeps_wallet_available_but_blocks_broadcast() {
     let fake = Arc::new(FakeServices::new());
     let capability = capability_with_store(&fake, Arc::new(UnavailableRecoveryStore));

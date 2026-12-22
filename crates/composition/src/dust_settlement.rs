@@ -1547,13 +1547,8 @@ impl ComposedDustRegistrationExecutor {
     ) -> Result<WalletDustRegistrationOperationCompletion, WalletDustRegistrationExecutorFailure>
     {
         self.validate_bound(&identity)?;
-        let Some(submission_generation) = self.persistence.await_submission().await else {
-            return Err(WalletDustRegistrationExecutorFailure::Unavailable);
-        };
-        let _persistence_guard = SubmissionPersistenceGuard {
-            generation: submission_generation,
-            persistence: self.persistence.clone(),
-        };
+        // A restored approval has no in-memory signing intent. Its exact
+        // journal can be read without reserving a new broadcast checkpoint.
         if self
             .retained
             .lock()
@@ -1572,6 +1567,13 @@ impl ComposedDustRegistrationExecutor {
                 transaction_id,
             ));
         }
+        let Some(submission_generation) = self.persistence.await_submission().await else {
+            return Err(WalletDustRegistrationExecutorFailure::Unavailable);
+        };
+        let _persistence_guard = SubmissionPersistenceGuard {
+            generation: submission_generation,
+            persistence: self.persistence.clone(),
+        };
         let preview = self
             .retained
             .lock()
