@@ -1206,6 +1206,8 @@ textarea:focus-visible {
 .wallet-balance-note {
   grid-column: 2;
   min-width: 0;
+  min-block-size: 1.4em;
+  line-height: 1.4;
   text-align: end;
   overflow-wrap: anywhere;
 }

@@ -12,9 +12,7 @@ pub(super) struct WalletSyncOverview {
     pub(super) network_id: String,
     pub(super) dust_amount: Option<String>,
     pub(super) dust_label: &'static str,
-    pub(super) has_current_dust: bool,
     pub(super) shielded_night_amount: Option<String>,
-    pub(super) has_current_shielded_night: bool,
 }
 
 #[component]
@@ -51,22 +49,16 @@ pub(super) fn AccountSyncCard(
         let balances = match &*state.read() {
             AccountSyncCardState::Ready { realm, .. } => {
                 let (dust_label, _) = wallet_dust_status(realm, &dust_settlement.read());
-                let (shielded_night_amount, has_current_shielded_night) = match &realm.view.shielded
-                {
-                    WalletRealmFamilyView::Ready(status) => (
-                        observed_shielded_night_units(status)
-                            .map(|amount| ui::format_wallet_balance(amount, ui::NIGHT_DECIMALS)),
-                        status.is_complete(),
-                    ),
-                    _ => (None, false),
+                let shielded_night_amount = match &realm.view.shielded {
+                    WalletRealmFamilyView::Ready(status) => observed_shielded_night_units(status)
+                        .map(|amount| ui::format_wallet_balance(amount, ui::NIGHT_DECIMALS)),
+                    _ => None,
                 };
                 Some(WalletSyncOverview {
                     network_id: realm.identity.realm.as_str().to_owned(),
                     dust_amount: wallet_dust_observed_amount(&realm.view.dust),
                     dust_label,
-                    has_current_dust: current_dust_balance(&realm.view.dust).is_some(),
                     shielded_night_amount,
-                    has_current_shielded_night,
                 })
             }
             _ => None,
