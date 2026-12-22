@@ -21,6 +21,7 @@ pub(super) struct WalletSyncOverview {
 pub(super) fn AccountSyncCard(
     profile_id: String,
     secret_mode: SecretModeController,
+    show_status: bool,
     can_sync: bool,
     account_unavailable: bool,
     on_balances_updated: EventHandler<Option<WalletSyncOverview>>,
@@ -88,7 +89,7 @@ pub(super) fn AccountSyncCard(
 
     match state.read().clone() {
         AccountSyncCardState::Loading => rsx! {
-            article { class: "surface-card account-sync-card", role: "status", aria_busy: "true",
+            article { class: "surface-card account-sync-card", hidden: !show_status, role: "status", aria_busy: "true",
                 p { class: "card-eyebrow", "Account sync" }
                 h2 { "Loading wallet status…" }
             }
@@ -97,7 +98,7 @@ pub(super) fn AccountSyncCard(
             let retry_services = services.clone();
             let retry_profile = profile_id.clone();
             rsx! {
-                article { class: "surface-card account-sync-card", role: "alert",
+                article { class: "surface-card account-sync-card", hidden: !show_status, role: "alert",
                     div { class: "wallet-sync-row__heading",
                         div {
                             p { class: "card-eyebrow", "Account sync" }
@@ -173,7 +174,13 @@ pub(super) fn AccountSyncCard(
             let action_profile = profile_id.clone();
             let mut action_state = state;
             rsx! {
-                article { class: "surface-card account-sync-card",
+                if let Some(review) = review {
+                    dust_authorization::ProtectedDustReviewCard {
+                        key: "{projection.identity.profile.as_str()}-{projection.identity.realm.as_str()}-{projection.generation}",
+                        review,
+                    }
+                }
+                article { class: "surface-card account-sync-card", hidden: !show_status,
                     h2 { "Wallet status" }
                     div { class: "account-sync-card__rows", "data-testid": "wallet-status-facets",
                         div { class: "account-sync-card__row", "data-testid": "wallet-night-status",
@@ -192,12 +199,6 @@ pub(super) fn AccountSyncCard(
                                 aria_label: "DUST {dust_label}",
                                 "{dust_label}"
                             }
-                        }
-                    }
-                    if let Some(review) = review {
-                        dust_authorization::ProtectedDustReviewCard {
-                            key: "{projection.identity.profile.as_str()}-{projection.identity.realm.as_str()}-{projection.generation}",
-                            review,
                         }
                     }
                     if lifecycle.retry {
@@ -386,9 +387,8 @@ pub(super) fn wallet_dust_status(
             ("Add more NIGHT to enable DUST", "stalled")
         }
         Some(DustSettlement::ActionRequired) => ("Registration pending", "syncing"),
-        Some(DustSettlement::AwaitingAuthorization | DustSettlement::Submitting) => {
-            ("Registering", "syncing")
-        }
+        Some(DustSettlement::AwaitingAuthorization) => ("Review needed", "syncing"),
+        Some(DustSettlement::Submitting) => ("Registering", "syncing"),
         Some(DustSettlement::Confirming | DustSettlement::Reconciling) => {
             if settlement
                 .registration

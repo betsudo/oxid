@@ -121,6 +121,10 @@ fn wallet_status_separates_live_night_dust_balance_and_registration() {
             "Waiting for eligible NIGHT",
         ),
         (
+            WalletDustRegistrationSettlementState::AwaitingAuthorization,
+            "Review needed",
+        ),
+        (
             WalletDustRegistrationSettlementState::Submitting,
             "Registering",
         ),

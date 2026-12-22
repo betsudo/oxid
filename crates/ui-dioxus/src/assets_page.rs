@@ -582,27 +582,28 @@ pub(super) fn AssetsPage(
                     if let Some(lifecycle_label) = lifecycle_label.as_deref() {
                         small { class: "dev-lifecycle-marker", "{lifecycle_label}" }
                     }
-                    AccountSyncCard {
-                        key: "{realm_card_key}",
-                        profile_id: active_profile.id.clone(),
-                        secret_mode,
-                        can_sync: protection_unlocked,
-                        account_unavailable: unavailable,
-                        on_balances_updated: move |balances: Option<WalletSyncOverview>| {
-                            if *sync_overview.peek() != balances {
-                                sync_overview.set(balances);
-                            }
-                        },
-                        on_account_updated: move |updated_account: WalletAccountView| {
-                            if let AccountPageState::Ready {
-                                account, busy: None, ..
-                            } = &mut *state.write()
-                                && account.network_id == updated_account.network_id
-                            {
-                                **account = updated_account;
-                            }
-                        },
-                    }
+                }
+                AccountSyncCard {
+                    key: "{realm_card_key}",
+                    profile_id: active_profile.id.clone(),
+                    secret_mode,
+                    show_status: network_details_open(),
+                    can_sync: protection_unlocked,
+                    account_unavailable: unavailable,
+                    on_balances_updated: move |balances: Option<WalletSyncOverview>| {
+                        if *sync_overview.peek() != balances {
+                            sync_overview.set(balances);
+                        }
+                    },
+                    on_account_updated: move |updated_account: WalletAccountView| {
+                        if let AccountPageState::Ready {
+                            account, busy: None, ..
+                        } = &mut *state.write()
+                            && account.network_id == updated_account.network_id
+                        {
+                            **account = updated_account;
+                        }
+                    },
                 }
 
                 if custody_recovery_required {
