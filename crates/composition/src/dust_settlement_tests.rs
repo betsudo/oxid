@@ -1092,9 +1092,28 @@ fn restart_recovers_included_submission_with_no_settlement_transaction_id() {
     *fake.status_state.lock().unwrap() = "included".to_owned();
     fake.calls.lock().unwrap().clear();
 
-    let restarted = capability_with_store(&fake, store);
-    let result = block_on(restarted.refresh("profile_test".to_owned())).unwrap();
-    assert_eq!(result.state, State::Ready);
+    fake.selected.lock().unwrap().revision += 1;
+    let restarted = capability_with_store(&fake, Arc::clone(&store));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let result = restarted.refresh("profile_test".to_owned()).await.unwrap();
+        assert_eq!(result.state, State::Ready);
+        tokio::time::timeout(Duration::from_secs(2), restarted.ensure_latest_persisted())
+            .await
+            .expect("journal reconciliation must not pin the recovery store")
+            .unwrap();
+    });
+    drop(restarted);
+    assert_eq!(
+        capability_with_store(&fake, store)
+            .projection()
+            .unwrap()
+            .state,
+        State::Ready
+    );
     let calls = fake.calls.lock().unwrap();
     assert!(calls.contains(&"status"));
     assert!(!calls.contains(&"authorize"));
@@ -1219,8 +1238,8 @@ fn later_projection_cannot_replace_the_submission_checkpoint_before_verification
     let persistence =
         RecoveryPersistence::spawn(store.clone(), Arc::new(AtomicBool::new(false))).unwrap();
 
-    persistence.enqueue(submitting);
-    persistence.enqueue(later);
+    persistence.enqueue(submitting, true);
+    persistence.enqueue(later, false);
 
     let submission_generation = block_on(persistence.await_submission())
         .expect("the exact submission checkpoint must be pinned");
@@ -1248,17 +1267,17 @@ fn invalid_projection_cannot_acknowledge_a_previous_durable_record() {
         RecoveryPersistence::spawn(store.clone(), Arc::new(AtomicBool::new(false))).unwrap();
     let (sink, observer) = watch::channel(valid.clone());
 
-    persistence.publish_projection(&sink, valid.clone());
+    persistence.publish_projection(&sink, valid.clone(), false);
     assert!(block_on(persistence.await_latest()));
     let durable = store.load().unwrap().unwrap();
 
-    persistence.publish_projection(&sink, invalid.clone());
+    persistence.publish_projection(&sink, invalid.clone(), false);
     assert_eq!(*observer.borrow(), invalid);
     assert!(!block_on(persistence.await_latest()));
     assert_eq!(block_on(persistence.await_submission()), None);
     assert_eq!(store.load().unwrap(), Some(durable));
 
-    persistence.publish_projection(&sink, valid);
+    persistence.publish_projection(&sink, valid, false);
     assert!(block_on(persistence.await_latest()));
 }
 
@@ -1281,8 +1300,8 @@ fn stale_projection_cannot_overwrite_a_newer_submission_checkpoint_after_release
     let persistence =
         RecoveryPersistence::spawn(store.clone(), Arc::new(AtomicBool::new(false))).unwrap();
 
-    persistence.enqueue(stale);
-    persistence.enqueue(submitting);
+    persistence.enqueue(stale, false);
+    persistence.enqueue(submitting, true);
 
     let submission_generation = block_on(persistence.await_submission())
         .expect("the newer submission checkpoint must be pinned");
@@ -1312,9 +1331,9 @@ fn observing_the_same_approved_draft_does_not_park_its_submission_barrier() {
     let store = Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
     let persistence = RecoveryPersistence::spawn(store, Arc::new(AtomicBool::new(false))).unwrap();
 
-    persistence.enqueue(record);
+    persistence.enqueue(record, true);
     let pinned = block_on(persistence.await_submission()).expect("initial submission persisted");
-    persistence.enqueue(refreshed);
+    persistence.enqueue(refreshed, true);
 
     let (sender, receiver) = std::sync::mpsc::channel();
     let waiter_persistence = persistence.clone();
@@ -1360,15 +1379,15 @@ fn each_submission_waiter_releases_the_generation_the_worker_pinned() {
     let store = Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
     let persistence = RecoveryPersistence::spawn(store, Arc::new(AtomicBool::new(false))).unwrap();
 
-    persistence.enqueue(first);
+    persistence.enqueue(first, true);
     let first_generation = block_on(persistence.await_submission())
         .expect("the first submission checkpoint must be pinned");
-    persistence.enqueue(second);
+    persistence.enqueue(second, true);
     persistence.release_submission(first_generation);
     let second_generation = block_on(persistence.await_submission())
         .expect("the second submission checkpoint must be pinned");
     assert!(second_generation > first_generation);
-    persistence.enqueue(later);
+    persistence.enqueue(later, false);
     persistence.release_submission(second_generation);
     assert!(block_on(persistence.await_latest()));
 }

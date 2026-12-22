@@ -182,11 +182,12 @@ impl RecoveryPersistence {
         &self,
         sink: &watch::Sender<WalletDustRegistrationSettlementProjection>,
         projection: WalletDustRegistrationSettlementProjection,
+        submission_barrier: bool,
     ) {
         let record = WalletDustRegistrationRecoveryRecord::from_projection(&projection);
         sink.send_replace(projection);
         match record {
-            Ok(record) => self.enqueue(record),
+            Ok(record) => self.enqueue(record, submission_barrier),
             Err(_) => self.reject_current(
                 self.state
                     .pending
@@ -196,11 +197,7 @@ impl RecoveryPersistence {
         }
     }
 
-    fn enqueue(&self, record: WalletDustRegistrationRecoveryRecord) {
-        let submission_barrier = matches!(
-            record.state,
-            oxid_wallet_application::WalletDustRegistrationSettlementState::Submitting
-        );
+    fn enqueue(&self, record: WalletDustRegistrationRecoveryRecord, submission_barrier: bool) {
         let scope = if submission_barrier {
             record
                 .registration
@@ -692,9 +689,15 @@ impl WalletDustSettlementCapability {
         let (projections, _) = watch::channel(initial.clone());
         let projection_sink = projections.clone();
         let observer_persistence = persistence.clone();
+        let observer_executor = executor.clone();
         let observer: oxid_wallet_application::WalletDustRegistrationProjectionObserver =
             Arc::new(move |projection| {
-                observer_persistence.publish_projection(&projection_sink, projection);
+                let submission_barrier = observer_executor.has_live_submission(&projection);
+                observer_persistence.publish_projection(
+                    &projection_sink,
+                    projection,
+                    submission_barrier,
+                );
             });
         let driver = match restored {
             Some(runtime) => {
@@ -1257,6 +1260,31 @@ impl ComposedDustRegistrationExecutor {
         retained.operation_revision = retained.operation_revision.max(selected.revision);
         retained.bound = Some(selected);
         Ok(())
+    }
+
+    fn has_live_submission(&self, projection: &WalletDustRegistrationSettlementProjection) -> bool {
+        if projection.state
+            != oxid_wallet_application::WalletDustRegistrationSettlementState::Submitting
+        {
+            return false;
+        }
+        let (Some(identity), Some(registration)) = (
+            projection.identity.as_ref(),
+            projection.registration.as_ref(),
+        ) else {
+            return false;
+        };
+        // A restored draft can reconcile the journal without a signing preview.
+        // Only a matching live authorization can reserve the broadcast barrier.
+        self.retained.lock().is_ok_and(|retained| {
+            retained
+                .bound
+                .as_ref()
+                .is_some_and(|bound| settlement_identity(bound) == *identity)
+                && retained.preview.as_ref().is_some_and(|preview| {
+                    preview.submission_ready && preview.draft_id == registration.draft_id.as_str()
+                })
+        })
     }
 
     fn bound_revision(&self) -> Result<u64, WalletDustSettlementError> {
