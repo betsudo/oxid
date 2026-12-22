@@ -8709,10 +8709,6 @@ fn CredentialsPage(
                         }
                     }
                 }
-                CredentialPresentationPanel {
-                    profile_id: profile_id.clone(),
-                    pending_identity_request,
-                }
                 if reverification_applied {
                     p {
                         class: "form-hint credential-reverification-success",

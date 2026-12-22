@@ -55,6 +55,7 @@ final class IdentityIngressTests: XCTestCase {
             "App link recognized as a credential offer. Review the request before consent."
         ]
         XCTAssertFalse(staleNotice.exists)
+        XCTAssertFalse(application.staticTexts["Present a Digital Passport"].exists)
         XCTAssertTrue(application.buttons["Dismiss identity request"].exists)
         XCTAssertFalse(application.buttons["Accept offer and issue credential"].exists)
         application.buttons["Dismiss identity request"].tap()
@@ -78,6 +79,7 @@ final class IdentityIngressTests: XCTestCase {
         application.open(offer)
         XCTAssertTrue(importedOffer.waitForExistence(timeout: 15))
         XCTAssertFalse(staleNotice.exists)
+        XCTAssertFalse(application.staticTexts["Present a Digital Passport"].exists)
         XCTAssertTrue(application.buttons["Dismiss identity request"].exists)
     }
 }

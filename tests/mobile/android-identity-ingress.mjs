@@ -128,6 +128,7 @@ try {
       !document.body.innerText.includes("recognized as")
       && Boolean(${button("Dismiss identity request")})
       && !document.querySelector("#credential-issuance-consent")
+      && !document.querySelector("#openid4vp-request")
     `);
     if (!routedOnlyToOffer) {
       throw new Error("Credential offer handoff left a scanner notice or crossed the consent boundary");
