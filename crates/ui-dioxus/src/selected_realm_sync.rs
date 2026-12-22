@@ -362,6 +362,7 @@ pub(super) fn wallet_dust_status(
     let state =
         dust_authorization::settlement_matches_realm(realm, settlement).then_some(settlement.state);
     let live_balance = current_dust_balance(&realm.view.dust);
+    let dust_sync_state = selected_realm_dust_state(&realm.view.dust);
     let dust_locked = match &realm.view.dust {
         WalletRealmFamilyView::ProtectionLocked => true,
         WalletRealmFamilyView::Ready(status) => {
@@ -374,6 +375,21 @@ pub(super) fn wallet_dust_status(
             && matches!(realm.view.account, WalletRealmFamilyView::ProtectionLocked))
     {
         return ("Unlock to sync", "stalled");
+    }
+    let registration_status_takes_priority = matches!(
+        state,
+        Some(
+            DustSettlement::NotEligible
+                | DustSettlement::AwaitingAuthorization
+                | DustSettlement::Submitting
+                | DustSettlement::Confirming
+                | DustSettlement::Reconciling
+        )
+    ) || (state == Some(DustSettlement::ActionRequired)
+        && settlement.preparation_blocker()
+            == Some(oxid_wallet_application::WalletDustRegistrationPreparationBlocker::InsufficientNight));
+    if dust_sync_state == "syncing" && !registration_status_takes_priority {
+        return ("Syncing", "syncing");
     }
     match state {
         Some(DustSettlement::NotEligible) if live_balance.unwrap_or(0) == 0 => {
@@ -410,7 +426,7 @@ pub(super) fn wallet_dust_status(
         _ => match live_balance {
             Some(1..) => ("Ready", "synced"),
             Some(0) => ("No spendable DUST", "never_synced"),
-            None => match selected_realm_dust_state(&realm.view.dust) {
+            None => match dust_sync_state {
                 "synced" if state != Some(DustSettlement::Ready) => {
                     ("Not registered", "never_synced")
                 }

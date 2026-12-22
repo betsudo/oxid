@@ -141,6 +141,32 @@ fn wallet_status_separates_live_night_dust_balance_and_registration() {
         assert_eq!(wallet_dust_status(&realm, &settlement).0, expected);
     }
 
+    realm.view.dust = WalletRealmFamilyView::Ready(dust_status("syncing", Some(20), Some(40)));
+    for (state, expected) in [
+        (
+            WalletDustRegistrationSettlementState::ActionRequired,
+            "Syncing",
+        ),
+        (WalletDustRegistrationSettlementState::Degraded, "Syncing"),
+        (WalletDustRegistrationSettlementState::TimedOut, "Syncing"),
+        (
+            WalletDustRegistrationSettlementState::Submitting,
+            "Registering",
+        ),
+        (
+            WalletDustRegistrationSettlementState::Confirming,
+            "Waiting for Midnight",
+        ),
+    ] {
+        settlement.state = state;
+        assert_eq!(wallet_dust_status(&realm, &settlement).0, expected);
+    }
+
+    realm.view.dust = WalletRealmFamilyView::Ready(dust_status("stalled", Some(20), Some(40)));
+    settlement.state = WalletDustRegistrationSettlementState::Degraded;
+    assert_eq!(wallet_dust_status(&realm, &settlement).0, "Needs attention");
+
+    settlement.state = WalletDustRegistrationSettlementState::Ready;
     dust.balance_atomic_units = None;
     realm.view.dust = WalletRealmFamilyView::Ready(dust.clone());
     assert_eq!(wallet_dust_observed_amount(&realm.view.dust), None);
