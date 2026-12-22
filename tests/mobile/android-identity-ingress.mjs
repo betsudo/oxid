@@ -107,7 +107,8 @@ async function ensureProfile() {
 function noImportedRequestExpression() {
   return `!document.body.innerText.includes("recognized as a credential offer")
     && !document.body.innerText.includes("recognized as a DID login request")
-    && !document.body.innerText.includes("recognized as a credential presentation")`;
+    && !document.body.innerText.includes("recognized as a credential presentation")
+    && !document.querySelector('[aria-label="Imported credential offer retained privately"]')`;
 }
 
 try {
@@ -118,34 +119,21 @@ try {
       `Array.from(document.querySelectorAll("button")).some((element) => element.textContent.trim() === "Scan" && element.disabled)`,
       "active native scanner handoff",
     );
-  } else if (mode === "assert-qr-offer") {
+  } else if (mode === "assert-qr-offer" || mode === "assert-app-link") {
     await waitFor(
-      'document.body.innerText.includes("QR recognized as a credential offer. Review the request before consent.")',
-      "strict QR review boundary",
+      `Boolean(document.querySelector('[aria-label="Imported credential offer retained privately"]'))`,
+      "credential offer received in the review",
     );
     const routedOnlyToOffer = await evaluate(`
-      !document.body.innerText.includes("recognized as a DID login request")
-      && !document.body.innerText.includes("recognized as a credential presentation")
+      !document.body.innerText.includes("recognized as")
       && Boolean(${button("Dismiss identity request")})
+      && !document.querySelector("#credential-issuance-consent")
     `);
     if (!routedOnlyToOffer) {
-      throw new Error("QR payload entered an unrelated identity review");
+      throw new Error("Credential offer handoff left a scanner notice or crossed the consent boundary");
     }
     await click("Dismiss identity request");
-  } else if (mode === "assert-app-link") {
-    await waitFor(
-      'document.body.innerText.includes("App link recognized as a credential offer. Review the request before consent.")',
-      "strict app-link review boundary",
-    );
-    const routedOnlyToOffer = await evaluate(`
-      !document.body.innerText.includes("recognized as a DID login request")
-      && !document.body.innerText.includes("recognized as a credential presentation")
-      && Boolean(${button("Dismiss identity request")})
-    `);
-    if (!routedOnlyToOffer) {
-      throw new Error("app link entered an unrelated identity review");
-    }
-    await click("Dismiss identity request");
+    await waitFor(noImportedRequestExpression(), "dismissed offer feedback cleared");
   } else {
     const expected = {
       "assert-cancelled": "QR scan cancelled.",

@@ -587,6 +587,12 @@ textarea:focus-visible {
   line-height: 1.45;
 }
 
+.identity-ingress-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-3);
+}
+
 .identity-ingress-dismiss {
   margin-left: var(--space-3);
   padding: var(--space-1) var(--space-2);
