@@ -158,6 +158,28 @@ impl PrepareWalletDustRegistrationUseCase for FakeServices {
 }
 
 #[test]
+fn protected_registration_waits_for_account_derivation_then_offers_review() {
+    use oxid_wallet_application::WalletDustRegistrationPreparationBlocker as Blocker;
+    use oxid_wallet_application::WalletDustRegistrationSettlementState as State;
+
+    let fake = Arc::new(FakeServices::new());
+    let capability = capability(&fake);
+    *fake.registration_prepare_failure.lock().unwrap() =
+        Some(WalletDustRegistrationPortError::AccountNotDerived);
+
+    let waiting = block_on(capability.refresh("profile_test".to_owned())).unwrap();
+    assert_eq!(waiting.state, State::ActionRequired);
+    assert_eq!(waiting.preparation_blocker(), Some(Blocker::InputsSettling));
+
+    *fake.registration_prepare_failure.lock().unwrap() = None;
+    fake.selected.lock().unwrap().revision += 1;
+    let review = block_on(capability.refresh("profile_test".to_owned())).unwrap();
+    assert_eq!(review.state, State::AwaitingAuthorization);
+    assert_eq!(review.preparation_blocker(), None);
+    assert_eq!(*fake.calls.lock().unwrap(), ["prepare", "prepare"]);
+}
+
+#[test]
 fn missing_or_locked_custody_is_not_flattened_into_generic_degradation() {
     for (port_failure, expected) in [
         (

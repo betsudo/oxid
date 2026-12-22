@@ -1381,7 +1381,8 @@ impl ComposedDustRegistrationExecutor {
                 ));
             }
             Err(oxid_wallet_application::WalletDustRegistrationError::Operation(
-                oxid_wallet_application::WalletDustRegistrationPortError::AccountNotSynchronized
+                oxid_wallet_application::WalletDustRegistrationPortError::AccountNotDerived
+                | oxid_wallet_application::WalletDustRegistrationPortError::AccountNotSynchronized
                 | oxid_wallet_application::WalletDustRegistrationPortError::NoEligibleNight
                 | oxid_wallet_application::WalletDustRegistrationPortError::InsufficientRegistrationAllowance,
             )) => {
