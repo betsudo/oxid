@@ -2,6 +2,9 @@
 
 //! Protected mobile composition for the authenticated Preview Portal profile.
 
+#[cfg(unix)]
+mod private_directory;
+
 /// Public mobile state must never be reopened against a different genesis.
 pub(super) fn public_portal_state_root(
     platform_profile_path: &std::path::Path,
@@ -108,7 +111,8 @@ mod native {
         let profiles = Arc::new(JsonWalletProfileRepository::new(
             state_root.join("wallet-profiles.json"),
         ));
-        let private = state_root.join("private");
+        let private = super::private_directory::prepare(&state_root)
+            .map_err(|_| CompositionError::PlatformStorageUnavailable)?;
         let local_proving = MidnightLocalProvingConfig::new(private.join("proof-cache"))
             .map_err(|_| CompositionError::PlatformStorageUnavailable)?;
         // ADR-0028 permits explicit remote proving for development. Only the
