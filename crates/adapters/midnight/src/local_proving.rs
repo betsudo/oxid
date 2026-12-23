@@ -293,6 +293,28 @@ struct LocalArtifactResolver<'a> {
 }
 
 impl LocalArtifactResolver<'_> {
+    async fn prepare(
+        &self,
+        artifacts: impl IntoIterator<Item = ExpectedArtifact>,
+    ) -> io::Result<()> {
+        let _fetch = self.fetch.lock().await;
+        if self.cancellation.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "proving cancelled",
+            ));
+        }
+        if self.failure_recorded.load(Ordering::Relaxed) {
+            return Err(io::Error::other(
+                "authenticated public proving material is unavailable",
+            ));
+        }
+        for artifact in artifacts {
+            self.ensure(artifact).await?;
+        }
+        Ok(())
+    }
+
     async fn ensure(&self, artifact: ExpectedArtifact) -> io::Result<()> {
         let result = ensure_artifact(
             self.directory,
@@ -308,10 +330,11 @@ impl LocalArtifactResolver<'_> {
                 .map_err(|_| ArtifactError::Cache)
         });
         result.map_err(|error| {
-            if !self.cancellation.load(Ordering::Acquire) {
+            if !self.cancellation.load(Ordering::Acquire)
+                && let Some(code) = error.diagnostic_code()
+            {
                 self.failure_recorded.store(true, Ordering::Relaxed);
-                self.diagnostics
-                    .record(error.diagnostic_code(), DiagnosticSeverity::Warning);
+                self.diagnostics.record(code, DiagnosticSeverity::Warning);
             }
             io::Error::other("authenticated public proving material is unavailable")
         })
@@ -320,12 +343,7 @@ impl LocalArtifactResolver<'_> {
 
 impl Resolver for LocalArtifactResolver<'_> {
     async fn resolve_key(&self, key: KeyLocation) -> io::Result<Option<ProvingKeyMaterial>> {
-        {
-            let _fetch = self.fetch.lock().await;
-            for artifact in built_in_artifacts(&key.0) {
-                self.ensure(artifact).await?;
-            }
-        }
+        self.prepare(built_in_artifacts(&key.0)).await?;
         self.ledger.resolve_key(key).await
     }
 }
@@ -334,10 +352,7 @@ impl ParamsProverProvider for LocalArtifactResolver<'_> {
     async fn get_params(&self, k: u8) -> io::Result<ParamsProver> {
         let artifact = supported_parameters(k)
             .ok_or_else(|| io::Error::other("circuit parameters exceed the local wallet policy"))?;
-        {
-            let _fetch = self.fetch.lock().await;
-            self.ensure(artifact).await?;
-        }
+        self.prepare([artifact]).await?;
         self.ledger.get_params(k).await
     }
 }
@@ -591,13 +606,15 @@ fn ensure_tls_provider() -> Result<(), WalletTransactionPortError> {
 enum ArtifactError {
     Cache,
     Download,
+    Cancelled,
 }
 
 impl ArtifactError {
-    fn diagnostic_code(&self) -> DiagnosticCode {
+    fn diagnostic_code(&self) -> Option<DiagnosticCode> {
         match self {
-            Self::Cache => DiagnosticCode::MidnightLocalProverCacheFailed,
-            Self::Download => DiagnosticCode::MidnightLocalProverDownloadFailed,
+            Self::Cache => Some(DiagnosticCode::MidnightLocalProverCacheFailed),
+            Self::Download => Some(DiagnosticCode::MidnightLocalProverDownloadFailed),
+            Self::Cancelled => None,
         }
     }
 }
@@ -609,11 +626,12 @@ async fn ensure_artifact(
     artifact: ExpectedArtifact,
     cancellation: &AtomicBool,
 ) -> Result<(), ArtifactError> {
+    ensure_not_cancelled(cancellation).map_err(|_| ArtifactError::Cancelled)?;
     let destination = directory.join(artifact.name);
     if validate_cached_artifact(&destination, artifact).map_err(|_| ArtifactError::Cache)? {
         return Ok(());
     }
-    ensure_not_cancelled(cancellation).map_err(|_| ArtifactError::Cache)?;
+    ensure_not_cancelled(cancellation).map_err(|_| ArtifactError::Cancelled)?;
     let url = source
         .join(artifact.name)
         .map_err(|_| ArtifactError::Download)?;
@@ -637,7 +655,6 @@ async fn ensure_artifact(
         cancellation,
     )
     .await
-    .map_err(|_| ArtifactError::Cache)
 }
 
 async fn install_artifact_stream<S, B, E>(
@@ -646,20 +663,18 @@ async fn install_artifact_stream<S, B, E>(
     content_length: Option<u64>,
     mut stream: S,
     cancellation: &AtomicBool,
-) -> Result<(), WalletTransactionPortError>
+) -> Result<(), ArtifactError>
 where
     S: Stream<Item = Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
 {
-    ensure_not_cancelled(cancellation)?;
+    ensure_not_cancelled(cancellation).map_err(|_| ArtifactError::Cancelled)?;
     if content_length.is_some_and(|length| length > artifact.maximum_bytes) {
-        return Err(WalletTransactionPortError::ProvingFailed);
+        return Err(ArtifactError::Download);
     }
     let destination = directory.join(artifact.name);
-    let parent = destination
-        .parent()
-        .ok_or(WalletTransactionPortError::ProvingFailed)?;
-    ensure_cache_parent(directory, parent)?;
+    let parent = destination.parent().ok_or(ArtifactError::Cache)?;
+    ensure_cache_parent(directory, parent).map_err(|_| ArtifactError::Cache)?;
 
     let mut random = OsRng;
     let temporary = destination.with_extension(format!("oxid-part-{:016x}", random.next_u64()));
@@ -670,34 +685,27 @@ where
         use std::os::unix::fs::OpenOptionsExt as _;
         options.mode(0o600);
     }
-    let mut file = options
-        .open(&temporary)
-        .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+    let mut file = options.open(&temporary).map_err(|_| ArtifactError::Cache)?;
     let result = async {
         let mut length = 0_u64;
         let mut digest = Sha256::new();
         while let Some(chunk) = stream.next().await {
-            ensure_not_cancelled(cancellation)?;
-            let chunk = chunk.map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+            ensure_not_cancelled(cancellation).map_err(|_| ArtifactError::Cancelled)?;
+            let chunk = chunk.map_err(|_| ArtifactError::Download)?;
             let chunk = chunk.as_ref();
             length = length
-                .checked_add(
-                    u64::try_from(chunk.len())
-                        .map_err(|_| WalletTransactionPortError::ProvingFailed)?,
-                )
-                .ok_or(WalletTransactionPortError::ProvingFailed)?;
+                .checked_add(u64::try_from(chunk.len()).map_err(|_| ArtifactError::Download)?)
+                .ok_or(ArtifactError::Download)?;
             if length > artifact.maximum_bytes {
-                return Err(WalletTransactionPortError::ProvingFailed);
+                return Err(ArtifactError::Download);
             }
-            file.write_all(chunk)
-                .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+            file.write_all(chunk).map_err(|_| ArtifactError::Cache)?;
             digest.update(chunk);
         }
         if <[u8; 32]>::from(digest.finalize()) != artifact.hash {
-            return Err(WalletTransactionPortError::ProvingFailed);
+            return Err(ArtifactError::Download);
         }
-        file.sync_all()
-            .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+        file.sync_all().map_err(|_| ArtifactError::Cache)?;
         Ok(())
     }
     .await;
@@ -708,7 +716,7 @@ where
     }
     fs::rename(&temporary, &destination).map_err(|_| {
         let _ = fs::remove_file(&temporary);
-        WalletTransactionPortError::ProvingFailed
+        ArtifactError::Cache
     })?;
     Ok(())
 }
@@ -1130,6 +1138,86 @@ mod tests {
     }
 
     #[test]
+    fn a_truncated_download_stops_other_consumers_for_this_proof() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let source =
+                Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let client = http_client_builder_for(&source)
+                .unwrap()
+                .no_proxy()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap();
+            let cancellation = AtomicBool::new(false);
+            let diagnostics = ProvingDiagnostics::default();
+            let parameters = MidnightDataProvider {
+                fetch_mode: FetchMode::Synchronous,
+                base_url: source.clone(),
+                output_mode: OutputMode::Log,
+                expected_data: Vec::new(),
+                dir: directory.path().to_path_buf(),
+            };
+            let resolver = LocalArtifactResolver {
+                directory: directory.path(),
+                client: &client,
+                source: &source,
+                cancellation: &cancellation,
+                diagnostics: &diagnostics,
+                failure_recorded: AtomicBool::new(false),
+                ledger: LedgerResolver::new(
+                    ZswapResolver(parameters.clone()),
+                    DustResolver(parameters),
+                    Box::new(|_| Box::pin(async { Ok(None) })),
+                ),
+                fetch: tokio::sync::Mutex::new(()),
+            };
+            let server = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                reader
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabc",
+                    )
+                    .await
+                    .unwrap();
+            };
+            let (first, second, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                futures::join!(resolver.get_params(11), resolver.get_params(11), server)
+            })
+            .await
+            .expect("both callers return after the first failed download");
+            assert!(first.is_err());
+            assert!(second.is_err());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                    .await
+                    .is_err(),
+                "the second consumer must not issue another request"
+            );
+            assert_eq!(
+                diagnostics.0.lock().unwrap().as_slice(),
+                &[DiagnosticCode::MidnightLocalProverDownloadFailed],
+            );
+            assert_eq!(audit_cache(directory.path()), Ok(0));
+        });
+    }
+
+    #[test]
     fn streamed_artifact_installation_is_authenticated_and_bounded() {
         let directory = isolated_directory("stream-success");
         let _ = fs::remove_dir_all(&directory);
@@ -1232,11 +1320,11 @@ mod tests {
                 &AtomicBool::new(case.cancelled),
             ));
 
-            assert!(matches!(
-                result,
-                Err(WalletTransactionPortError::ProvingFailed
-                    | WalletTransactionPortError::SubmissionCancelled)
-            ));
+            if case.cancelled {
+                assert!(matches!(result, Err(ArtifactError::Cancelled)));
+            } else {
+                assert!(matches!(result, Err(ArtifactError::Download)));
+            }
             assert!(!directory.join(artifact.name).exists());
             assert_eq!(audit_cache(&directory), Ok(0));
             fs::remove_dir_all(directory).expect("isolated cache is removed");
