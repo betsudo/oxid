@@ -15,7 +15,8 @@ use oxid_wallet_domain::{
 };
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
+const BROADCAST_SCHEMA_VERSION: u32 = 2;
 const LEGACY_SCHEMA_VERSION: u32 = 1;
 const MAX_RECORDS: usize = 128;
 const MAX_FILE_BYTES: u64 = 256 * 1024;
@@ -88,12 +89,102 @@ pub(crate) struct StoredSubmissionJournalEntry {
     pub(crate) mode: WalletTransferSubmissionMode,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DustRegistrationCancellation {
+    profile_id: WalletProfileId,
+    network_id: ChainNetworkId,
+    draft_id: WalletTransactionDraftId,
+}
+
+#[derive(Default)]
+struct JournalEntries {
+    broadcasts: Vec<StoredSubmissionJournalEntry>,
+    dust_cancellations: Vec<DustRegistrationCancellation>,
+}
+
+impl JournalEntries {
+    fn cancelled_dust_network(
+        &self,
+        profile_id: &WalletProfileId,
+        draft_id: &WalletTransactionDraftId,
+    ) -> Option<ChainNetworkId> {
+        self.dust_cancellations
+            .iter()
+            .find(|entry| &entry.profile_id == profile_id && &entry.draft_id == draft_id)
+            .map(|entry| entry.network_id.clone())
+    }
+
+    fn cancel_dust_registration(
+        &mut self,
+        profile_id: &WalletProfileId,
+        network_id: &ChainNetworkId,
+        draft_id: &WalletTransactionDraftId,
+    ) -> Result<(), SubmissionJournalStoreError> {
+        if !draft_id.as_str().starts_with("dustreg_")
+            || self
+                .broadcasts
+                .iter()
+                .any(|entry| &entry.profile_id == profile_id && &entry.draft_id == draft_id)
+        {
+            return Err(SubmissionJournalStoreError::InvalidData);
+        }
+        if let Some(existing) = self.cancelled_dust_network(profile_id, draft_id) {
+            return if &existing == network_id {
+                Ok(())
+            } else {
+                Err(SubmissionJournalStoreError::InvalidData)
+            };
+        }
+        if self.dust_cancellations.len() == MAX_RECORDS {
+            return Err(SubmissionJournalStoreError::Unavailable);
+        }
+        self.dust_cancellations.push(DustRegistrationCancellation {
+            profile_id: profile_id.clone(),
+            network_id: network_id.clone(),
+            draft_id: draft_id.clone(),
+        });
+        Ok(())
+    }
+
+    fn save(
+        &mut self,
+        entry: &StoredSubmissionJournalEntry,
+    ) -> Result<(), SubmissionJournalStoreError> {
+        validate_entry(entry)?;
+        if self
+            .cancelled_dust_network(&entry.profile_id, &entry.draft_id)
+            .is_some()
+        {
+            return Err(SubmissionJournalStoreError::InvalidData);
+        }
+        // Apply capacity handling to a candidate so a failed save leaves all records untouched.
+        let mut candidate = self.broadcasts.clone();
+        upsert_entry(&mut candidate, entry.clone())?;
+        self.broadcasts = candidate;
+        Ok(())
+    }
+}
+
 pub(crate) trait MidnightSubmissionJournalStore: Send + Sync {
     fn load(
         &self,
         profile_id: &WalletProfileId,
         draft_id: &WalletTransactionDraftId,
     ) -> Result<Option<StoredSubmissionJournalEntry>, SubmissionJournalStoreError>;
+
+    /// Persist positive evidence that this exact DUST draft was retired before broadcast.
+    fn cancel_dust_registration(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &ChainNetworkId,
+        draft_id: &WalletTransactionDraftId,
+    ) -> Result<(), SubmissionJournalStoreError>;
+
+    fn cancelled_dust_network(
+        &self,
+        profile_id: &WalletProfileId,
+        draft_id: &WalletTransactionDraftId,
+    ) -> Result<Option<ChainNetworkId>, SubmissionJournalStoreError>;
 
     fn find_planning_fingerprint(
         &self,
@@ -128,6 +219,23 @@ impl MidnightSubmissionJournalStore for UnavailableMidnightSubmissionJournalStor
         Ok(None)
     }
 
+    fn cancel_dust_registration(
+        &self,
+        _: &WalletProfileId,
+        _: &ChainNetworkId,
+        _: &WalletTransactionDraftId,
+    ) -> Result<(), SubmissionJournalStoreError> {
+        Err(SubmissionJournalStoreError::Unavailable)
+    }
+
+    fn cancelled_dust_network(
+        &self,
+        _: &WalletProfileId,
+        _: &WalletTransactionDraftId,
+    ) -> Result<Option<ChainNetworkId>, SubmissionJournalStoreError> {
+        Ok(None)
+    }
+
     fn find_planning_fingerprint(
         &self,
         _: &WalletProfileId,
@@ -157,7 +265,7 @@ impl MidnightSubmissionJournalStore for UnavailableMidnightSubmissionJournalStor
 
 #[derive(Default)]
 pub(crate) struct MemoryMidnightSubmissionJournalStore {
-    entries: Mutex<Vec<StoredSubmissionJournalEntry>>,
+    entries: Mutex<JournalEntries>,
 }
 
 impl MidnightSubmissionJournalStore for MemoryMidnightSubmissionJournalStore {
@@ -171,10 +279,34 @@ impl MidnightSubmissionJournalStore for MemoryMidnightSubmissionJournalStore {
             .map_err(|_| SubmissionJournalStoreError::Unavailable)
             .map(|entries| {
                 entries
+                    .broadcasts
                     .iter()
                     .find(|entry| &entry.profile_id == profile_id && &entry.draft_id == draft_id)
                     .cloned()
             })
+    }
+
+    fn cancel_dust_registration(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &ChainNetworkId,
+        draft_id: &WalletTransactionDraftId,
+    ) -> Result<(), SubmissionJournalStoreError> {
+        self.entries
+            .lock()
+            .map_err(|_| SubmissionJournalStoreError::Unavailable)?
+            .cancel_dust_registration(profile_id, network_id, draft_id)
+    }
+
+    fn cancelled_dust_network(
+        &self,
+        profile_id: &WalletProfileId,
+        draft_id: &WalletTransactionDraftId,
+    ) -> Result<Option<ChainNetworkId>, SubmissionJournalStoreError> {
+        self.entries
+            .lock()
+            .map_err(|_| SubmissionJournalStoreError::Unavailable)
+            .map(|entries| entries.cancelled_dust_network(profile_id, draft_id))
     }
 
     fn find_planning_fingerprint(
@@ -185,7 +317,7 @@ impl MidnightSubmissionJournalStore for MemoryMidnightSubmissionJournalStore {
         self.entries
             .lock()
             .map_err(|_| SubmissionJournalStoreError::Unavailable)
-            .map(|entries| dominant_fingerprint_entry(&entries, profile_id, fingerprint))
+            .map(|entries| dominant_fingerprint_entry(&entries.broadcasts, profile_id, fingerprint))
     }
 
     fn list(
@@ -195,22 +327,17 @@ impl MidnightSubmissionJournalStore for MemoryMidnightSubmissionJournalStore {
         self.entries
             .lock()
             .map_err(|_| SubmissionJournalStoreError::Unavailable)
-            .map(|entries| sorted_profile_entries(entries.as_slice(), profile_id))
+            .map(|entries| sorted_profile_entries(&entries.broadcasts, profile_id))
     }
 
     fn save(
         &self,
         entry: &StoredSubmissionJournalEntry,
     ) -> Result<(), SubmissionJournalStoreError> {
-        validate_entry(entry)?;
-        let mut entries = self
-            .entries
+        self.entries
             .lock()
-            .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
-        let mut candidate = entries.clone();
-        upsert_entry(&mut candidate, entry.clone())?;
-        *entries = candidate;
-        Ok(())
+            .map_err(|_| SubmissionJournalStoreError::Unavailable)?
+            .save(entry)
     }
 
     fn replace_if_current(
@@ -222,7 +349,7 @@ impl MidnightSubmissionJournalStore for MemoryMidnightSubmissionJournalStore {
             .entries
             .lock()
             .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
-        compare_and_update(&mut entries, expected, replacement).map(|(entry, _)| entry)
+        compare_and_update(&mut entries.broadcasts, expected, replacement).map(|(entry, _)| entry)
     }
 }
 
@@ -239,9 +366,7 @@ impl JsonMidnightSubmissionJournalStore {
         }
     }
 
-    fn load_entries(
-        &self,
-    ) -> Result<Vec<StoredSubmissionJournalEntry>, SubmissionJournalStoreError> {
+    fn load_entries(&self) -> Result<JournalEntries, SubmissionJournalStoreError> {
         let parent = self
             .path
             .parent()
@@ -252,15 +377,12 @@ impl JsonMidnightSubmissionJournalStore {
         let Some(bytes) = store_atomic::read_owner_private_bounded(&self.path, max_bytes)
             .map_err(map_store_error)?
         else {
-            return Ok(Vec::new());
+            return Ok(JournalEntries::default());
         };
         decode_document(&bytes)
     }
 
-    fn save_entries(
-        &self,
-        entries: &[StoredSubmissionJournalEntry],
-    ) -> Result<(), SubmissionJournalStoreError> {
+    fn save_entries(&self, entries: &JournalEntries) -> Result<(), SubmissionJournalStoreError> {
         let bytes = encode_document(entries)?;
         store_atomic::write_owner_private(&self.path, &bytes).map_err(map_store_error)
     }
@@ -285,9 +407,38 @@ impl MidnightSubmissionJournalStore for JsonMidnightSubmissionJournalStore {
             .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
         self.load_entries().map(|entries| {
             entries
+                .broadcasts
                 .into_iter()
                 .find(|entry| &entry.profile_id == profile_id && &entry.draft_id == draft_id)
         })
+    }
+
+    fn cancel_dust_registration(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &ChainNetworkId,
+        draft_id: &WalletTransactionDraftId,
+    ) -> Result<(), SubmissionJournalStoreError> {
+        let _guard = self
+            .access
+            .lock()
+            .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
+        let mut entries = self.load_entries()?;
+        entries.cancel_dust_registration(profile_id, network_id, draft_id)?;
+        self.save_entries(&entries)
+    }
+
+    fn cancelled_dust_network(
+        &self,
+        profile_id: &WalletProfileId,
+        draft_id: &WalletTransactionDraftId,
+    ) -> Result<Option<ChainNetworkId>, SubmissionJournalStoreError> {
+        let _guard = self
+            .access
+            .lock()
+            .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
+        self.load_entries()
+            .map(|entries| entries.cancelled_dust_network(profile_id, draft_id))
     }
 
     fn find_planning_fingerprint(
@@ -300,7 +451,7 @@ impl MidnightSubmissionJournalStore for JsonMidnightSubmissionJournalStore {
             .lock()
             .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
         self.load_entries()
-            .map(|entries| dominant_fingerprint_entry(&entries, profile_id, fingerprint))
+            .map(|entries| dominant_fingerprint_entry(&entries.broadcasts, profile_id, fingerprint))
     }
 
     fn list(
@@ -312,20 +463,19 @@ impl MidnightSubmissionJournalStore for JsonMidnightSubmissionJournalStore {
             .lock()
             .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
         self.load_entries()
-            .map(|entries| sorted_profile_entries(&entries, profile_id))
+            .map(|entries| sorted_profile_entries(&entries.broadcasts, profile_id))
     }
 
     fn save(
         &self,
         entry: &StoredSubmissionJournalEntry,
     ) -> Result<(), SubmissionJournalStoreError> {
-        validate_entry(entry)?;
         let _guard = self
             .access
             .lock()
             .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
         let mut entries = self.load_entries()?;
-        upsert_entry(&mut entries, entry.clone())?;
+        entries.save(entry)?;
         self.save_entries(&entries)
     }
 
@@ -339,7 +489,7 @@ impl MidnightSubmissionJournalStore for JsonMidnightSubmissionJournalStore {
             .lock()
             .map_err(|_| SubmissionJournalStoreError::Unavailable)?;
         let mut entries = self.load_entries()?;
-        let (entry, updated) = compare_and_update(&mut entries, expected, replacement)?;
+        let (entry, updated) = compare_and_update(&mut entries.broadcasts, expected, replacement)?;
         if updated {
             self.save_entries(&entries)?;
         }
@@ -470,6 +620,16 @@ fn validate_entry(entry: &StoredSubmissionJournalEntry) -> Result<(), Submission
 struct JournalDocument {
     version: u32,
     records: Vec<JournalRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dust_cancellations: Vec<JournalDustCancellation>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JournalDustCancellation {
+    profile_id: String,
+    network_id: String,
+    draft_id: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -491,14 +651,13 @@ struct JournalRecord {
     mode: String,
 }
 
-fn encode_document(
-    entries: &[StoredSubmissionJournalEntry],
-) -> Result<Vec<u8>, SubmissionJournalStoreError> {
-    if entries.len() > MAX_RECORDS {
+fn encode_document(entries: &JournalEntries) -> Result<Vec<u8>, SubmissionJournalStoreError> {
+    if entries.broadcasts.len() > MAX_RECORDS || entries.dust_cancellations.len() > MAX_RECORDS {
         return Err(SubmissionJournalStoreError::InvalidData);
     }
     let mut keys = BTreeSet::new();
     let records = entries
+        .broadcasts
         .iter()
         .map(|entry| {
             validate_entry(entry)?;
@@ -511,9 +670,24 @@ fn encode_document(
             Ok(JournalRecord::from(entry))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let dust_cancellations = entries
+        .dust_cancellations
+        .iter()
+        .map(|entry| JournalDustCancellation {
+            profile_id: entry.profile_id.as_str().to_owned(),
+            network_id: entry.network_id.as_str().to_owned(),
+            draft_id: entry.draft_id.as_str().to_owned(),
+        })
+        .collect::<Vec<_>>();
+    let version = if dust_cancellations.is_empty() {
+        BROADCAST_SCHEMA_VERSION
+    } else {
+        SCHEMA_VERSION
+    };
     let bytes = serde_json::to_vec_pretty(&JournalDocument {
-        version: SCHEMA_VERSION,
+        version,
         records,
+        dust_cancellations,
     })
     .map_err(|_| SubmissionJournalStoreError::InvalidData)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
@@ -522,13 +696,15 @@ fn encode_document(
     Ok(bytes)
 }
 
-fn decode_document(
-    bytes: &[u8],
-) -> Result<Vec<StoredSubmissionJournalEntry>, SubmissionJournalStoreError> {
+fn decode_document(bytes: &[u8]) -> Result<JournalEntries, SubmissionJournalStoreError> {
     let document: JournalDocument =
         serde_json::from_slice(bytes).map_err(|_| SubmissionJournalStoreError::InvalidData)?;
-    if !matches!(document.version, LEGACY_SCHEMA_VERSION | SCHEMA_VERSION)
-        || document.records.len() > MAX_RECORDS
+    if !matches!(
+        document.version,
+        LEGACY_SCHEMA_VERSION | BROADCAST_SCHEMA_VERSION | SCHEMA_VERSION
+    ) || document.records.len() > MAX_RECORDS
+        || document.dust_cancellations.len() > MAX_RECORDS
+        || (document.version != SCHEMA_VERSION && !document.dust_cancellations.is_empty())
     {
         return Err(SubmissionJournalStoreError::InvalidData);
     }
@@ -541,7 +717,7 @@ fn decode_document(
         return Err(SubmissionJournalStoreError::InvalidData);
     }
     let mut keys = BTreeSet::new();
-    document
+    let broadcasts = document
         .records
         .into_iter()
         .map(|record| {
@@ -554,7 +730,25 @@ fn decode_document(
             }
             Ok(entry)
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    let mut entries = JournalEntries {
+        broadcasts,
+        dust_cancellations: Vec::new(),
+    };
+    for record in document.dust_cancellations {
+        if !keys.insert((record.profile_id.clone(), record.draft_id.clone())) {
+            return Err(SubmissionJournalStoreError::InvalidData);
+        }
+        entries.cancel_dust_registration(
+            &WalletProfileId::parse(record.profile_id)
+                .map_err(|_| SubmissionJournalStoreError::InvalidData)?,
+            &ChainNetworkId::parse(record.network_id)
+                .map_err(|_| SubmissionJournalStoreError::InvalidData)?,
+            &WalletTransactionDraftId::parse(record.draft_id)
+                .map_err(|_| SubmissionJournalStoreError::InvalidData)?,
+        )?;
+    }
+    Ok(entries)
 }
 
 impl From<&StoredSubmissionJournalEntry> for JournalRecord {
@@ -741,6 +935,70 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_and_broadcast_are_exclusive_and_survive_reopen() {
+        let directory = TestDirectory::new("cancel-or-broadcast");
+        let config =
+            MidnightSubmissionJournalConfig::new(directory.path().join("journal.json")).unwrap();
+        let store = JsonMidnightSubmissionJournalStore::new(config.clone());
+        let mut broadcasting = entry(StoredSubmissionState::Broadcasting);
+        broadcasting.draft_id = WalletTransactionDraftId::parse("dustreg_broadcasting").unwrap();
+        let mut cancelled = broadcasting.clone();
+        cancelled.draft_id = WalletTransactionDraftId::parse("dustreg_cancelled").unwrap();
+
+        store.save(&broadcasting).unwrap();
+        assert_eq!(
+            store.cancel_dust_registration(
+                &broadcasting.profile_id,
+                &broadcasting.network_id,
+                &broadcasting.draft_id
+            ),
+            Err(SubmissionJournalStoreError::InvalidData),
+        );
+        for _ in 0..2 {
+            store
+                .cancel_dust_registration(
+                    &cancelled.profile_id,
+                    &cancelled.network_id,
+                    &cancelled.draft_id,
+                )
+                .unwrap();
+        }
+        drop(store);
+
+        let reopened = JsonMidnightSubmissionJournalStore::new(config);
+        let other_network = ChainNetworkId::parse("preprod").unwrap();
+        let unrelated_profile = WalletProfileId::parse("profile-other").unwrap();
+        assert_eq!(
+            reopened
+                .cancelled_dust_network(&cancelled.profile_id, &cancelled.draft_id)
+                .unwrap(),
+            Some(cancelled.network_id.clone())
+        );
+        assert_eq!(
+            reopened
+                .cancelled_dust_network(&unrelated_profile, &cancelled.draft_id)
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            reopened.cancel_dust_registration(
+                &cancelled.profile_id,
+                &other_network,
+                &cancelled.draft_id
+            ),
+            Err(SubmissionJournalStoreError::InvalidData),
+        );
+        assert_eq!(
+            reopened.save(&cancelled),
+            Err(SubmissionJournalStoreError::InvalidData)
+        );
+        assert_eq!(
+            reopened.list(&broadcasting.profile_id).unwrap(),
+            vec![broadcasting]
+        );
+    }
+
+    #[test]
     fn late_submission_reconciliation_cannot_replace_newer_durable_evidence() {
         let directory = TestDirectory::new("reconcile-race");
         let config = MidnightSubmissionJournalConfig::new(directory.path().join("journal.json"))
@@ -803,7 +1061,8 @@ mod tests {
         });
         let entries =
             decode_document(&serde_json::to_vec(&document).expect("legacy document serializes"))
-                .expect("legacy schema remains readable");
+                .expect("legacy schema remains readable")
+                .broadcasts;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].block_height, None);
     }
