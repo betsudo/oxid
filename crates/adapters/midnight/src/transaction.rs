@@ -1,28 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::HashMap as StdHashMap,
+    collections::{HashMap as StdHashMap, HashSet},
+    future::Future,
     io::Cursor,
     ops::Deref,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::Duration,
 };
 
 use bech32::{Bech32m, primitives::decode::CheckedHrpstring};
 use midnight_base_crypto::{
     hash::HashOutput,
-    schnorr::{Signature, VerifyingKey},
+    schnorr::{Signature as SchnorrSignature, VerifyingKey},
     time::Timestamp,
 };
 use midnight_coin_structure::coin::{NIGHT, TokenType, UserAddress};
 use midnight_ledger::{
     dust::{DustPublicKey, DustSecretKey},
     structure::{
-        INITIAL_PARAMETERS, Intent, IntentHash, LedgerParameters, ProofPreimageMarker,
-        StandardTransaction, Transaction, UnshieldedOffer, UtxoOutput, UtxoSpend,
+        INITIAL_PARAMETERS, Intent, IntentHash, LedgerParameters, ProofPreimageMarker, Signature,
+        SignatureVerifyingKey, StandardTransaction, Transaction, UnshieldedOffer, UtxoOutput,
+        UtxoSpend,
     },
 };
 use midnight_serialize::Deserializable;
@@ -33,16 +37,17 @@ use oxid_wallet_application::{
     AuthorizeWalletTransferRequest, PrepareShieldedWalletTransferRequest,
     PrepareWalletTransferRequest, SubmitWalletTransferRequest, SubmittedWalletTransfer,
     WalletDerivedSecretUsePort, WalletHdPath, WalletHdPathComponent, WalletKeyOperationPort,
-    WalletSecurityPortError, WalletTransactionPort, WalletTransactionPortError,
-    WalletTransactionPortFuture, WalletTransactionStatusPortFuture,
+    WalletRealmLifecycleIdentity, WalletSecurityPortError, WalletTransactionPort,
+    WalletTransactionPortError, WalletTransactionPortFuture, WalletTransactionStatusPortFuture,
 };
 use oxid_wallet_domain::{
     AssetBalance, AssetSymbol, ChainAddress, ChainAddressKind, ChainAsset, ChainBlockId,
-    ChainNetwork, ChainTransactionId, DerivedChainAccount, MAX_WALLET_TRANSFER_INPUTS,
-    PublicKeyEncoding, WalletKeyAlgorithm, WalletProfileId, WalletSignature,
-    WalletTransactionAuthorizationChallenge, WalletTransactionDraftId, WalletTransactionDraftState,
-    WalletTransactionFeeState, WalletTransactionSubmissionState, WalletTransactionSubmissionStatus,
-    WalletTransferPreview, WalletTransferSubmission, WalletTransferSubmissionMode,
+    ChainNetwork, ChainNetworkId, ChainTransactionId, DerivedChainAccount,
+    MAX_WALLET_TRANSFER_INPUTS, PublicKeyEncoding, WalletKeyAlgorithm, WalletProfileId,
+    WalletSignature, WalletTransactionAuthorizationChallenge, WalletTransactionDraftId,
+    WalletTransactionDraftState, WalletTransactionFeeState, WalletTransactionSubmissionState,
+    WalletTransactionSubmissionStatus, WalletTransferPreview, WalletTransferSubmission,
+    WalletTransferSubmissionMode,
 };
 use rand::rngs::OsRng;
 use sha2::{Digest, Sha256};
@@ -54,12 +59,14 @@ use crate::{
     SimulatedMidnightAccountSource, UnavailableMidnightAccountDeriver,
     UnavailableMidnightAccountSource, midnight_asset, network_by_id,
     shielded_sync::MidnightShieldedTransferRequest,
+    submission::MidnightPreBroadcastKind,
     submission_journal::{
         MidnightSubmissionJournalStore, StoredSubmissionJournalEntry, StoredSubmissionState,
         SubmissionJournalStoreError,
     },
 };
 
+const AUTOMATIC_SUBMISSION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_UNSHIELDED_SEGMENT: u16 = 0xCAFE;
 const CONTRACT_UNSHIELDED_FUNDING_SEGMENT: u16 = 0xBEEF;
 const MAX_CONTRACT_CALL_TRANSACTION_BYTES: usize = 16 * 1024 * 1024;
@@ -110,6 +117,13 @@ impl MidnightContractCallFundingRequest {
             transaction,
         }
     }
+
+    /// Transfers the opaque transaction only to a funding adapter. Incoming
+    /// application surfaces never receive this value.
+    #[must_use]
+    pub fn into_transaction(self) -> Zeroizing<Vec<u8>> {
+        self.transaction
+    }
 }
 
 /// A funded unproven transaction retained by the Passport Vault adapter. Only
@@ -132,6 +146,19 @@ impl std::fmt::Debug for FundedMidnightContractCall {
 }
 
 impl FundedMidnightContractCall {
+    #[must_use]
+    pub fn new(
+        transaction: Zeroizing<Vec<u8>>,
+        funded_night_atomic_units: u128,
+        funding_input_count: u16,
+    ) -> Self {
+        Self {
+            transaction,
+            funded_night_atomic_units,
+            funding_input_count,
+        }
+    }
+
     #[must_use]
     pub fn into_transaction(self) -> Zeroizing<Vec<u8>> {
         self.transaction
@@ -278,10 +305,21 @@ pub trait MidnightContractCallSubmissionPort: Send + Sync {
 }
 
 #[derive(Clone)]
+pub(crate) enum MidnightCompletionOrigin {
+    Transfer,
+    DustRegistration,
+    ContractCall {
+        profile_id: WalletProfileId,
+        draft_id: String,
+    },
+}
+
+#[derive(Clone)]
 pub(crate) struct MidnightCompletionRequest {
     pub(crate) transaction: LedgerTransaction,
     pub(crate) expires_at_seconds: u64,
     control: Arc<MidnightSubmissionControl>,
+    origin: MidnightCompletionOrigin,
 }
 
 impl MidnightCompletionRequest {
@@ -289,12 +327,43 @@ impl MidnightCompletionRequest {
         transaction: LedgerTransaction,
         expires_at_seconds: u64,
         control: Arc<MidnightSubmissionControl>,
+        origin: MidnightCompletionOrigin,
     ) -> Self {
         Self {
             transaction,
             expires_at_seconds,
             control,
+            origin,
         }
+    }
+
+    pub(crate) fn pre_broadcast_scope(&self) -> (MidnightPreBroadcastKind, &str, &str) {
+        let kind = match &self.origin {
+            MidnightCompletionOrigin::Transfer => MidnightPreBroadcastKind::Transfer,
+            MidnightCompletionOrigin::DustRegistration => {
+                MidnightPreBroadcastKind::DustRegistration
+            }
+            MidnightCompletionOrigin::ContractCall {
+                profile_id,
+                draft_id,
+            } => {
+                return (
+                    MidnightPreBroadcastKind::ContractCall,
+                    profile_id.as_str(),
+                    draft_id,
+                );
+            }
+        };
+        let attempt = &self.control.attempt;
+        (kind, attempt.profile_id.as_str(), attempt.draft_id.as_str())
+    }
+
+    pub(crate) fn network_id(&self) -> &str {
+        self.control.attempt.network_id.as_str()
+    }
+
+    pub(crate) fn planning_fingerprint(&self) -> [u8; 32] {
+        self.control.attempt.planning_fingerprint
     }
 
     pub(crate) fn cancellation_token(&self) -> Arc<AtomicBool> {
@@ -328,6 +397,7 @@ enum MidnightSubmissionPhase {
     Working,
     CancellationRequested,
     Broadcasting,
+    Terminal,
 }
 
 pub(crate) struct MidnightSubmissionControl {
@@ -363,6 +433,9 @@ impl MidnightSubmissionControl {
             }
             MidnightSubmissionPhase::CancellationRequested => Ok(()),
             MidnightSubmissionPhase::Broadcasting => {
+                Err(WalletTransactionPortError::SubmissionCancellationUnsafe)
+            }
+            MidnightSubmissionPhase::Terminal => {
                 Err(WalletTransactionPortError::SubmissionCancellationUnsafe)
             }
         }
@@ -407,6 +480,9 @@ impl MidnightSubmissionControl {
             MidnightSubmissionPhase::Broadcasting => {
                 Err(WalletTransactionPortError::SubmissionInProgress)
             }
+            MidnightSubmissionPhase::Terminal => {
+                Err(WalletTransactionPortError::SubmissionOutcomeUnknown)
+            }
         }
     }
 
@@ -423,6 +499,7 @@ impl MidnightSubmissionControl {
                 WalletTransactionSubmissionState::CancellationRequested
             }
             MidnightSubmissionPhase::Broadcasting => WalletTransactionSubmissionState::Broadcasting,
+            MidnightSubmissionPhase::Terminal => WalletTransactionSubmissionState::OutcomeUnknown,
         })
     }
 
@@ -441,7 +518,66 @@ impl MidnightSubmissionControl {
             MidnightSubmissionPhase::Broadcasting => {
                 MidnightContractCallSubmissionState::Broadcasting
             }
+            MidnightSubmissionPhase::Terminal => {
+                MidnightContractCallSubmissionState::OutcomeUnknown
+            }
         })
+    }
+
+    /// Records an unknown outcome and prevents a late worker from beginning or
+    /// finalizing the same attempt. A pre-broadcast timeout has no journal
+    /// entry to update; a broadcast attempt is durably retained for
+    /// reconciliation.
+    pub(crate) fn mark_outcome_unknown(&self) -> Result<(), WalletTransactionPortError> {
+        let mut phase = self
+            .phase
+            .lock()
+            .map_err(|_| WalletTransactionPortError::Unavailable)?;
+        if *phase == MidnightSubmissionPhase::Broadcasting {
+            let mut entry = self
+                .journal
+                .load(&self.attempt.profile_id, &self.attempt.draft_id)
+                .map_err(map_submission_store_error)?
+                .ok_or(WalletTransactionPortError::InvalidData)?;
+            entry.state = StoredSubmissionState::OutcomeUnknown;
+            entry.block_hash = None;
+            entry.block_height = None;
+            self.journal
+                .save(&entry)
+                .map_err(map_submission_store_error)?;
+        }
+        *phase = MidnightSubmissionPhase::Terminal;
+        Ok(())
+    }
+
+    /// Finalizes only an active broadcast. Once a waiter has timed out, its
+    /// terminal unknown state wins over any later worker result.
+    pub(crate) fn mark_terminal_if_broadcasting(
+        &self,
+        state: StoredSubmissionState,
+        block_hash: Option<[u8; 32]>,
+        block_height: Option<u64>,
+    ) -> Result<bool, WalletTransactionPortError> {
+        let mut phase = self
+            .phase
+            .lock()
+            .map_err(|_| WalletTransactionPortError::Unavailable)?;
+        if *phase != MidnightSubmissionPhase::Broadcasting {
+            return Ok(false);
+        }
+        let mut entry = self
+            .journal
+            .load(&self.attempt.profile_id, &self.attempt.draft_id)
+            .map_err(map_submission_store_error)?
+            .ok_or(WalletTransactionPortError::InvalidData)?;
+        entry.state = state;
+        entry.block_hash = block_hash;
+        entry.block_height = block_height;
+        self.journal
+            .save(&entry)
+            .map_err(map_submission_store_error)?;
+        *phase = MidnightSubmissionPhase::Terminal;
+        Ok(true)
     }
 
     pub(crate) fn mark_terminal(
@@ -482,11 +618,26 @@ pub(crate) enum MidnightSubmissionReconciliation {
     Unresolved,
 }
 
+pub(crate) type MidnightSubmissionReconciliationFuture<'a> = Pin<
+    Box<
+        dyn Future<Output = Result<MidnightSubmissionReconciliation, WalletTransactionPortError>>
+            + Send
+            + 'a,
+    >,
+>;
+
 pub(crate) trait MidnightSubmissionReconciler: Send + Sync {
     fn reconcile(
         &self,
         entry: &StoredSubmissionJournalEntry,
     ) -> Result<MidnightSubmissionReconciliation, WalletTransactionPortError>;
+
+    fn reconcile_async<'a>(
+        &'a self,
+        entry: &'a StoredSubmissionJournalEntry,
+    ) -> MidnightSubmissionReconciliationFuture<'a> {
+        Box::pin(async move { self.reconcile(entry) })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -516,11 +667,21 @@ pub(crate) struct MidnightRegistrationContext {
     pub(crate) parameters: LedgerParameters,
 }
 
+pub(crate) type MidnightRegistrationContextFuture<'a> = Pin<
+    Box<
+        dyn Future<Output = Result<MidnightRegistrationContext, WalletTransactionPortError>>
+            + Send
+            + 'a,
+    >,
+>;
+
 pub(crate) trait MidnightTransactionCompleter: Send + Sync {
-    fn registration_context(
-        &self,
-    ) -> Result<MidnightRegistrationContext, WalletTransactionPortError> {
-        Err(WalletTransactionPortError::Unavailable)
+    fn ensure_compatible(&self) -> Result<(), WalletTransactionPortError> {
+        Ok(())
+    }
+
+    fn registration_context(&self) -> MidnightRegistrationContextFuture<'_> {
+        Box::pin(async { Err(WalletTransactionPortError::Unavailable) })
     }
 
     fn complete(
@@ -534,10 +695,8 @@ pub(crate) trait MidnightTransactionCompleter: Send + Sync {
 pub(crate) struct UnavailableMidnightTransactionCompleter;
 
 impl MidnightTransactionCompleter for UnavailableMidnightTransactionCompleter {
-    fn registration_context(
-        &self,
-    ) -> Result<MidnightRegistrationContext, WalletTransactionPortError> {
-        Err(WalletTransactionPortError::Unavailable)
+    fn registration_context(&self) -> MidnightRegistrationContextFuture<'_> {
+        Box::pin(async { Err(WalletTransactionPortError::Unavailable) })
     }
 
     fn complete(
@@ -553,15 +712,15 @@ impl MidnightTransactionCompleter for UnavailableMidnightTransactionCompleter {
 pub(crate) struct SimulatedMidnightTransactionCompleter;
 
 impl MidnightTransactionCompleter for SimulatedMidnightTransactionCompleter {
-    fn registration_context(
-        &self,
-    ) -> Result<MidnightRegistrationContext, WalletTransactionPortError> {
-        Ok(MidnightRegistrationContext {
-            // More than the reviewed one-week generation window after the
-            // simulated NIGHT UTXO ctime, so the deterministic profile can
-            // exercise registration without pretending it starts with DUST.
-            timestamp: Timestamp::from_secs(1_700_700_000),
-            parameters: INITIAL_PARAMETERS,
+    fn registration_context(&self) -> MidnightRegistrationContextFuture<'_> {
+        Box::pin(async {
+            Ok(MidnightRegistrationContext {
+                // More than the reviewed one-week generation window after the
+                // simulated NIGHT UTXO ctime, so the deterministic profile can
+                // exercise registration without pretending it starts with DUST.
+                timestamp: Timestamp::from_secs(1_700_700_000),
+                parameters: INITIAL_PARAMETERS,
+            })
         })
     }
 
@@ -673,6 +832,37 @@ pub(crate) struct RetainedMidnightDraft {
 
 pub(crate) type RetainedMidnightDrafts =
     Mutex<StdHashMap<(WalletProfileId, WalletTransactionDraftId), RetainedMidnightDraft>>;
+pub(crate) type ActiveTransferReconciliations =
+    Mutex<HashSet<(WalletProfileId, WalletTransactionDraftId)>>;
+
+struct TransferReconciliationPermit<'a> {
+    active: &'a ActiveTransferReconciliations,
+    key: (WalletProfileId, WalletTransactionDraftId),
+}
+
+impl<'a> TransferReconciliationPermit<'a> {
+    fn claim(
+        active: &'a ActiveTransferReconciliations,
+        key: (WalletProfileId, WalletTransactionDraftId),
+    ) -> Result<Self, WalletTransactionPortError> {
+        let mut attempts = active
+            .lock()
+            .map_err(|_| WalletTransactionPortError::Unavailable)?;
+        if !attempts.insert(key.clone()) {
+            return Err(WalletTransactionPortError::SubmissionInProgress);
+        }
+        Ok(Self { active, key })
+    }
+}
+
+impl Drop for TransferReconciliationPermit<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut attempts) = self.active.lock() {
+            attempts.remove(&self.key);
+        }
+    }
+}
+
 pub(crate) type RetainedContractCallSubmissions = Arc<
     Mutex<StdHashMap<(WalletProfileId, WalletTransactionDraftId), Arc<MidnightSubmissionControl>>>,
 >;
@@ -806,7 +996,7 @@ where
         let path = dust_path(account_index)?;
         let mut public_key = None;
         self.keys
-            .use_derived_secret(profile_id, &path, &mut |secret| {
+            .use_unlocked_derived_secret(profile_id, &path, &mut |secret| {
                 let secret_key = DustSecretKey::derive_secret_key(secret);
                 public_key = Some(DustPublicKey::from(secret_key));
                 Ok(())
@@ -840,6 +1030,7 @@ where
         &self,
         request: MidnightContractCallFundingRequest,
     ) -> Result<FundedMidnightContractCall, WalletTransactionPortError> {
+        self.completer.ensure_compatible()?;
         let profile_id = WalletProfileId::parse(request.profile_id)
             .map_err(|_| WalletTransactionPortError::InvalidData)?;
         let selected = self.selected(&profile_id).map_err(map_account_error)?;
@@ -998,6 +1189,10 @@ where
                     transaction: transaction.clone(),
                     expires_at_seconds,
                     control: Arc::clone(&control),
+                    origin: MidnightCompletionOrigin::ContractCall {
+                        profile_id: profile_id.clone(),
+                        draft_id: request.draft_id.clone(),
+                    },
                 },
                 dust_seed,
             )
@@ -1483,7 +1678,7 @@ where
     }
     let signature = decode_signature(&signature)?;
     let verifying_key = decode_verifying_key(account)?;
-    if !verifying_key.verify(&signing_payload, &signature) {
+    if !verify_signature(&verifying_key, &signing_payload, &signature) {
         return Err(WalletTransactionPortError::InvalidData);
     }
     let offer = if guaranteed {
@@ -1515,6 +1710,7 @@ where
         profile_id: &WalletProfileId,
         request: PrepareWalletTransferRequest,
     ) -> Result<WalletTransferPreview, WalletTransactionPortError> {
+        self.completer.ensure_compatible()?;
         let selected = self.selected(profile_id).map_err(map_account_error)?;
         let network = network_by_id(&selected)
             .map_err(map_account_error)?
@@ -1605,12 +1801,13 @@ where
             .erase_signatures()
             .data_to_sign(SEND_UNSHIELDED_SEGMENT);
         let draft_id = digest_id("txdraft", &signing_payload)?;
-        let challenge = authorization_challenge(&draft_id, &signing_payload)?;
+        let pending_challenge = WalletTransactionAuthorizationChallenge::parse("txauth_pending")
+            .map_err(|_| WalletTransactionPortError::InvalidData)?;
         let night = midnight_asset("midnight:night", "NIGHT", STARS_PER_NIGHT)
             .map_err(map_account_error)?;
         let preview = WalletTransferPreview::new(
             draft_id.clone(),
-            challenge,
+            pending_challenge,
             selected,
             spendable.account.account_id().clone(),
             request.recipient,
@@ -1624,6 +1821,11 @@ where
             WalletTransactionDraftState::Prepared,
         )
         .map_err(|_| WalletTransactionPortError::InvalidData)?;
+        let preview = preview.with_authorization_challenge(authorization_challenge(
+            &draft_id,
+            &signing_payload,
+            &preview,
+        )?);
         let retained = RetainedMidnightDraft {
             planning_fingerprint,
             preview: preview.clone(),
@@ -1663,6 +1865,7 @@ where
         profile_id: &WalletProfileId,
         request: PrepareShieldedWalletTransferRequest,
     ) -> Result<WalletTransferPreview, WalletTransactionPortError> {
+        self.completer.ensure_compatible()?;
         let selected = self.selected(profile_id).map_err(map_account_error)?;
         let network = network_by_id(&selected)
             .map_err(map_account_error)?
@@ -1740,7 +1943,8 @@ where
             }
         }
         let draft_id = digest_id("txdraft", transaction_bytes.as_slice())?;
-        let challenge = authorization_challenge(&draft_id, transaction_bytes.as_slice())?;
+        let pending_challenge = WalletTransactionAuthorizationChallenge::parse("txauth_pending")
+            .map_err(|_| WalletTransactionPortError::InvalidData)?;
         let native_night = token_type == [0; 32];
         let asset = ChainAsset::new(
             request.asset_id,
@@ -1750,7 +1954,7 @@ where
         );
         let preview = WalletTransferPreview::new(
             draft_id.clone(),
-            challenge,
+            pending_challenge,
             selected,
             spendable.account.account_id().clone(),
             request.recipient,
@@ -1763,6 +1967,11 @@ where
             WalletTransactionDraftState::Prepared,
         )
         .map_err(|_| WalletTransactionPortError::InvalidData)?;
+        let preview = preview.with_authorization_challenge(authorization_challenge(
+            &draft_id,
+            transaction_bytes.as_slice(),
+            &preview,
+        )?);
         let retained = RetainedMidnightDraft {
             planning_fingerprint,
             preview: preview.clone(),
@@ -1810,6 +2019,7 @@ where
         profile_id: &WalletProfileId,
         request: AuthorizeWalletTransferRequest,
     ) -> Result<WalletTransferPreview, WalletTransactionPortError> {
+        self.completer.ensure_compatible()?;
         let key = (profile_id.clone(), request.draft_id.clone());
         let mut drafts = self
             .drafts
@@ -1836,7 +2046,9 @@ where
                 | WalletTransactionDraftState::Submitting
                 | WalletTransactionDraftState::Submitted
         ) {
-            return Ok(retained.preview.clone());
+            // A successful authorization is deliberately not idempotent: a
+            // challenge proves one review, never a reusable signing grant.
+            return Err(WalletTransactionPortError::DraftConflict);
         }
 
         if retained.preview.recipient().kind() == ChainAddressKind::Shielded {
@@ -1863,7 +2075,11 @@ where
         }
         let ledger_signature = decode_signature(&signature)?;
         let verifying_key = decode_verifying_key(&retained.account)?;
-        if !verifying_key.verify(retained.signing_payload.as_slice(), &ledger_signature) {
+        if !verify_signature(
+            &verifying_key,
+            retained.signing_payload.as_slice(),
+            &ledger_signature,
+        ) {
             return Err(WalletTransactionPortError::InvalidData);
         }
 
@@ -1986,6 +2202,7 @@ where
                                 transaction: transaction.clone(),
                                 expires_at_seconds,
                                 control: Arc::clone(&worker_control),
+                                origin: MidnightCompletionOrigin::Transfer,
                             },
                             dust_seed,
                         )
@@ -2135,6 +2352,7 @@ where
     fn submission_history(
         &self,
         profile_id: &WalletProfileId,
+        network_id: Option<&ChainNetworkId>,
     ) -> Result<Vec<WalletTransactionSubmissionStatus>, WalletTransactionPortError> {
         let stored = self
             .submission_journal
@@ -2142,7 +2360,10 @@ where
             .map_err(map_submission_store_error)?;
         let mut statuses = stored
             .iter()
-            .filter(|entry| entry.draft_id.as_str().starts_with("txdraft_"))
+            .filter(|entry| {
+                entry.draft_id.as_str().starts_with("txdraft_")
+                    && network_id.is_none_or(|network| &entry.network_id == network)
+            })
             .map(status_from_stored)
             .collect::<Result<Vec<_>, _>>()?;
         let drafts = self
@@ -2151,7 +2372,8 @@ where
             .map_err(|_| WalletTransactionPortError::Unavailable)?;
         for ((stored_profile, draft_id), retained) in drafts.iter() {
             if stored_profile == profile_id
-                && !statuses.iter().any(|status| status.draft_id() == draft_id)
+                && network_id.is_none_or(|network| retained.preview.network_id() == network)
+                && !stored.iter().any(|entry| &entry.draft_id == draft_id)
             {
                 statuses.push(submission_status(retained)?);
             }
@@ -2165,53 +2387,95 @@ where
         draft_id: &'a WalletTransactionDraftId,
     ) -> WalletTransactionStatusPortFuture<'a> {
         Box::pin(async move {
-            if !draft_id.as_str().starts_with("txdraft_") {
-                return Err(WalletTransactionPortError::DraftNotFound);
-            }
-            let entry = self
-                .submission_journal
-                .load(profile_id, draft_id)
-                .map_err(map_submission_store_error)?
-                .ok_or(WalletTransactionPortError::DraftNotFound)?;
-            let status = status_from_stored(&entry)?;
-            if !status.reconciliation_allowed() {
-                return Ok(status);
-            }
-
-            let reconciler = Arc::clone(&self.submission_reconciler);
-            let journal = Arc::clone(&self.submission_journal);
-            let drafts = Arc::clone(&self.drafts);
-            let (sender, receiver) = futures::channel::oneshot::channel();
-            thread::Builder::new()
-                .name("oxid-midnight-reconcile".to_owned())
-                .spawn(move || {
-                    let result = reconciler.reconcile(&entry).and_then(|outcome| {
-                        persist_reconciliation(journal.as_ref(), drafts.as_ref(), entry, outcome)
-                    });
-                    let _ = sender.send(result);
-                })
-                .map_err(|_| WalletTransactionPortError::Unavailable)?;
-            receiver
+            self.reconcile_stored_transfer(profile_id, draft_id, None)
                 .await
-                .unwrap_or(Err(WalletTransactionPortError::Unavailable))
+        })
+    }
+
+    fn reconcile_recorded_submission<'a>(
+        &'a self,
+        identity: &'a WalletRealmLifecycleIdentity,
+        draft_id: &'a WalletTransactionDraftId,
+        transaction_id: &'a ChainTransactionId,
+    ) -> WalletTransactionStatusPortFuture<'a> {
+        Box::pin(async move {
+            tokio::time::timeout(
+                AUTOMATIC_SUBMISSION_LOOKUP_TIMEOUT,
+                self.reconcile_stored_transfer(
+                    &identity.profile,
+                    draft_id,
+                    Some((&identity.realm, transaction_id)),
+                ),
+            )
+            .await
+            .map_err(|_| WalletTransactionPortError::Timeout)?
         })
     }
 }
 
-struct CancelSubmissionOnDrop {
+impl<S, D> MidnightWalletAdapter<S, D> {
+    async fn reconcile_stored_transfer(
+        &self,
+        profile_id: &WalletProfileId,
+        draft_id: &WalletTransactionDraftId,
+        expected: Option<(&ChainNetworkId, &ChainTransactionId)>,
+    ) -> Result<WalletTransactionSubmissionStatus, WalletTransactionPortError> {
+        if !draft_id.as_str().starts_with("txdraft_") {
+            return Err(WalletTransactionPortError::DraftNotFound);
+        }
+        let key = (profile_id.clone(), draft_id.clone());
+        let _permit =
+            TransferReconciliationPermit::claim(&self.transfer_reconciliations, key.clone())?;
+        if self
+            .drafts
+            .lock()
+            .map_err(|_| WalletTransactionPortError::Unavailable)?
+            .get(&key)
+            .is_some_and(|draft| draft.submission_control.is_some())
+        {
+            return Err(WalletTransactionPortError::SubmissionInProgress);
+        }
+        let entry = self
+            .submission_journal
+            .load(profile_id, draft_id)
+            .map_err(map_submission_store_error)?
+            .ok_or(WalletTransactionPortError::DraftNotFound)?;
+        let status = status_from_stored(&entry)?;
+        if expected.is_some_and(|(realm, transaction)| {
+            realm != &entry.network_id
+                || status.transaction_id() != Some(transaction)
+                || entry.mode != WalletTransferSubmissionMode::Live
+        }) {
+            return Err(WalletTransactionPortError::DraftConflict);
+        }
+        if !status.reconciliation_allowed() {
+            return Ok(status);
+        }
+
+        let outcome = self.submission_reconciler.reconcile_async(&entry).await?;
+        persist_reconciliation(
+            self.submission_journal.as_ref(),
+            self.drafts.as_ref(),
+            entry,
+            outcome,
+        )
+    }
+}
+
+pub(crate) struct CancelSubmissionOnDrop {
     control: Arc<MidnightSubmissionControl>,
     armed: bool,
 }
 
 impl CancelSubmissionOnDrop {
-    fn new(control: Arc<MidnightSubmissionControl>) -> Self {
+    pub(crate) fn new(control: Arc<MidnightSubmissionControl>) -> Self {
         Self {
             control,
             armed: true,
         }
     }
 
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.armed = false;
     }
 }
@@ -2291,9 +2555,10 @@ fn status_from_stored(
 fn persist_reconciliation(
     journal: &dyn MidnightSubmissionJournalStore,
     drafts: &RetainedMidnightDrafts,
-    mut entry: StoredSubmissionJournalEntry,
+    previous: StoredSubmissionJournalEntry,
     outcome: MidnightSubmissionReconciliation,
 ) -> Result<WalletTransactionSubmissionStatus, WalletTransactionPortError> {
+    let mut entry = previous.clone();
     match outcome {
         MidnightSubmissionReconciliation::Included {
             block_hash,
@@ -2319,7 +2584,9 @@ fn persist_reconciliation(
             entry.block_height = None;
         }
     }
-    journal.save(&entry).map_err(map_submission_store_error)?;
+    let entry = journal
+        .replace_if_current(&previous, &entry)
+        .map_err(map_submission_store_error)?;
     let status = status_from_stored(&entry)?;
     if let Ok(mut retained) = drafts.lock() {
         let key = (entry.profile_id.clone(), entry.draft_id.clone());
@@ -2571,12 +2838,13 @@ fn select_utxos(
 
 pub(crate) fn decode_verifying_key(
     account: &DerivedChainAccount,
-) -> Result<VerifyingKey, WalletTransactionPortError> {
+) -> Result<SignatureVerifyingKey, WalletTransactionPortError> {
     validate_account(account, account.network_id())?;
     VerifyingKey::deserialize(
         &mut Cursor::new(account.transaction_public_key().bytes()),
         0,
     )
+    .map(SignatureVerifyingKey::Schnorr)
     .map_err(|_| WalletTransactionPortError::InvalidData)
 }
 
@@ -2586,8 +2854,21 @@ pub(crate) fn decode_signature(
     if signature.bytes().len() != 64 {
         return Err(WalletTransactionPortError::InvalidData);
     }
-    Signature::deserialize(&mut Cursor::new(signature.bytes()), 0)
+    SchnorrSignature::deserialize(&mut Cursor::new(signature.bytes()), 0)
+        .map(Signature::Schnorr)
         .map_err(|_| WalletTransactionPortError::InvalidData)
+}
+
+pub(crate) fn verify_signature(
+    key: &SignatureVerifyingKey,
+    message: &[u8],
+    signature: &Signature,
+) -> bool {
+    matches!(
+        (key, signature),
+        (SignatureVerifyingKey::Schnorr(key), Signature::Schnorr(signature))
+            if key.verify(message, signature)
+    )
 }
 
 fn decode_recipient(
@@ -2725,11 +3006,69 @@ fn digest_id(
 fn authorization_challenge(
     draft_id: &WalletTransactionDraftId,
     payload: &[u8],
+    preview: &WalletTransferPreview,
 ) -> Result<WalletTransactionAuthorizationChallenge, WalletTransactionPortError> {
+    // Length-prefixed fields avoid delimiter ambiguity. This commits to every
+    // semantic field exposed by the prepared preview, not just signing bytes.
     let mut digest = Sha256::new();
-    digest.update(b"oxid:midnight:transfer-authorization:v1\0");
-    digest.update(draft_id.as_str().as_bytes());
-    digest.update(payload);
+    digest.update(b"oxid:midnight:transfer-authorization:v2\0");
+    let amount_decimals = preview.amount().asset().decimals().to_be_bytes();
+    let amount_atomic_units = preview.amount().atomic_units().to_be_bytes();
+    let change_decimals = preview.change().asset().decimals().to_be_bytes();
+    let change_atomic_units = preview.change().atomic_units().to_be_bytes();
+    let fee_decimals = preview
+        .fee()
+        .map_or([0], |fee| fee.asset().decimals().to_be_bytes());
+    let fee_atomic_units = preview
+        .fee()
+        .map_or(0, |fee| fee.atomic_units())
+        .to_be_bytes();
+    let input_count = preview.input_count().to_be_bytes();
+    let expires_at = preview.expires_at().value().to_be_bytes();
+    for field in [
+        draft_id.as_str().as_bytes(),
+        payload,
+        preview.network_id().as_str().as_bytes(),
+        preview.account_id().as_str().as_bytes(),
+        preview.recipient().value().as_bytes(),
+        match preview.recipient().kind() {
+            ChainAddressKind::Unshielded => b"unshielded".as_slice(),
+            ChainAddressKind::Shielded => b"shielded".as_slice(),
+            ChainAddressKind::Dust => b"dust".as_slice(),
+            ChainAddressKind::Reward => b"reward".as_slice(),
+        },
+        preview.amount().asset().id().as_str().as_bytes(),
+        preview.amount().asset().symbol().as_str().as_bytes(),
+        &amount_decimals,
+        &amount_atomic_units,
+        preview.change().asset().id().as_str().as_bytes(),
+        preview.change().asset().symbol().as_str().as_bytes(),
+        &change_decimals,
+        &change_atomic_units,
+        match preview.fee() {
+            Some(fee) => fee.asset().id().as_str().as_bytes(),
+            None => b"",
+        },
+        match preview.fee() {
+            Some(fee) => fee.asset().symbol().as_str().as_bytes(),
+            None => b"",
+        },
+        &fee_decimals,
+        &fee_atomic_units,
+        match preview.fee_state() {
+            WalletTransactionFeeState::RequiresBalancing => b"requires_balancing",
+            WalletTransactionFeeState::Estimated => b"estimated",
+            WalletTransactionFeeState::Final => b"final",
+        },
+        &input_count,
+        &expires_at,
+        b"prepared",
+        &[1], // proof_required
+        &[0], // submission_ready
+    ] {
+        digest.update((field.len() as u64).to_be_bytes());
+        digest.update(field);
+    }
     WalletTransactionAuthorizationChallenge::parse(format!(
         "txauth_{}",
         hex::encode(digest.finalize())
@@ -2795,7 +3134,8 @@ mod tests {
     use oxid_foundation::UnixTimestampMillis;
     use oxid_wallet_application::WalletTransactionPort;
     use oxid_wallet_domain::{
-        ChainAccountId, ChainAddressKind, PublicKeyEncoding, WalletKeyReference, WalletPublicKey,
+        AssetBalance, AssetSymbol, ChainAccountId, ChainAddress, ChainAddressKind, ChainAsset,
+        ChainAssetId, ChainNetworkId, PublicKeyEncoding, WalletKeyReference, WalletPublicKey,
     };
 
     use super::*;
@@ -3292,7 +3632,7 @@ mod tests {
         );
         assert!(
             adapter
-                .submission_history(&profile())
+                .submission_history(&profile(), None)
                 .expect("ordinary transfer history")
                 .is_empty()
         );
@@ -3511,6 +3851,127 @@ mod tests {
         assert_eq!(idempotent.block_height, 9);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn armed_contract_call_restart_reconciles_the_saved_hash_before_rebroadcast() {
+        use std::os::unix::fs::DirBuilderExt as _;
+
+        struct CountedCompletion(Arc<AtomicUsize>);
+        impl MidnightTransactionCompleter for CountedCompletion {
+            fn complete(
+                &self,
+                _: MidnightCompletionRequest,
+                _: &[u8; 32],
+            ) -> Result<MidnightCompletionOutcome, WalletTransactionPortError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Err(WalletTransactionPortError::Unavailable)
+            }
+        }
+
+        struct ExactReconciler;
+        impl MidnightSubmissionReconciler for ExactReconciler {
+            fn reconcile(
+                &self,
+                entry: &StoredSubmissionJournalEntry,
+            ) -> Result<MidnightSubmissionReconciliation, WalletTransactionPortError> {
+                assert_eq!(entry.transaction_hash, [7; 32]);
+                assert_eq!(entry.anchor_block_hash, [8; 32]);
+                assert_eq!(entry.expires_at.value(), 1_800_000_000_000);
+                Ok(MidnightSubmissionReconciliation::Unresolved)
+            }
+        }
+
+        let completions = Arc::new(AtomicUsize::new(0));
+        let directory = std::env::temp_dir().join(format!(
+            "oxid-armed-contract-call-restart-{}",
+            std::process::id()
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let config =
+            crate::MidnightSubmissionJournalConfig::new(directory.join("journal.json")).unwrap();
+        let reopen = || {
+            Arc::new(
+                crate::submission_journal::JsonMidnightSubmissionJournalStore::new(config.clone()),
+            )
+        };
+        let draft_id = "did-restart-armed";
+        let (journal_profile, journal_draft) =
+            contract_call_journal_ids(&profile(), draft_id).unwrap();
+        let expires_at = UnixTimestampMillis::new(1_800_000_000_000);
+        let updated_at = UnixTimestampMillis::new(2_000);
+
+        let control = MidnightSubmissionControl::new(
+            MidnightSubmissionAttempt {
+                profile_id: journal_profile,
+                network_id: network_id("undeployed").unwrap(),
+                draft_id: journal_draft,
+                planning_fingerprint: [6; 32],
+                expires_at,
+                updated_at,
+            },
+            reopen(),
+        );
+        let restore = || {
+            submittable_adapter(Arc::new(CountedCompletion(completions.clone())))
+                .with_submission_recovery(reopen(), Arc::new(ExactReconciler))
+        };
+        // No attempt is durable before begin_broadcast. Simulate the
+        // reread a recovered coordinator performs before rebuilding.
+        assert_eq!(
+            restore().reconcile_contract_call_submission(profile().as_str(), draft_id),
+            Err(WalletTransactionPortError::DraftNotFound)
+        );
+        // Simulate termination after arming the journal and before sending.
+        control
+            .begin_broadcast(42, [7; 32], [8; 32], WalletTransferSubmissionMode::Live)
+            .unwrap();
+        drop(control);
+
+        let restored = restore();
+        let unresolved = restored
+            .reconcile_contract_call_submission(profile().as_str(), draft_id)
+            .unwrap();
+        assert_eq!(
+            unresolved.state,
+            MidnightContractCallSubmissionState::OutcomeUnknown
+        );
+        assert_eq!(unresolved.transaction_hash, Some([7; 32]));
+        assert_eq!(
+            restore()
+                .contract_call_submission_status(profile().as_str(), draft_id)
+                .unwrap(),
+            unresolved
+        );
+        let funded = restored
+            .fund_contract_call(MidnightContractCallFundingRequest::new(
+                profile().as_str(),
+                "undeployed",
+                1_800_000_000,
+                true,
+                serialized_contract_call_with_night_shortfall(1),
+            ))
+            .unwrap()
+            .into_transaction();
+        assert_eq!(
+            restored.complete_contract_call(MidnightContractCallSubmissionRequest::new(
+                profile().as_str(),
+                "undeployed",
+                draft_id,
+                [6; 32],
+                expires_at,
+                updated_at,
+                funded,
+            )),
+            Err(WalletTransactionPortError::SubmissionOutcomeUnknown)
+        );
+        assert_eq!(completions.load(Ordering::SeqCst), 0);
+        std::fs::remove_file(config.path()).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
+
     #[test]
     fn contract_funding_rejects_wrong_mode_network_and_trailing_bytes() {
         let adapter = submittable_adapter(Arc::new(SimulatedMidnightTransactionCompleter));
@@ -3558,6 +4019,89 @@ mod tests {
         WalletProfileId::parse("profile_test").expect("profile is valid")
     }
 
+    #[test]
+    fn late_worker_completion_cannot_overwrite_unknown_outcome() {
+        let profile_id = profile();
+        let draft_id =
+            WalletTransactionDraftId::parse("late_completion").expect("draft identifier is valid");
+        let journal =
+            Arc::new(crate::submission_journal::MemoryMidnightSubmissionJournalStore::default());
+        let control = MidnightSubmissionControl::new(
+            MidnightSubmissionAttempt {
+                profile_id: profile_id.clone(),
+                network_id: network_id("undeployed").expect("network is valid"),
+                draft_id: draft_id.clone(),
+                planning_fingerprint: [1; 32],
+                expires_at: UnixTimestampMillis::new(2_000),
+                updated_at: UnixTimestampMillis::new(1_000),
+            },
+            journal.clone(),
+        );
+
+        control
+            .begin_broadcast(
+                42,
+                [2; 32],
+                [3; 32],
+                WalletTransferSubmissionMode::Simulated,
+            )
+            .expect("broadcast starts");
+        control
+            .mark_outcome_unknown()
+            .expect("waiter marks ambiguous broadcast unknown");
+
+        assert!(
+            !control
+                .mark_terminal_if_broadcasting(
+                    StoredSubmissionState::Included,
+                    Some([4; 32]),
+                    Some(4)
+                )
+                .expect("late worker completion is ignored")
+        );
+        assert_eq!(
+            control
+                .public_state()
+                .expect("in-memory outcome is readable"),
+            WalletTransactionSubmissionState::OutcomeUnknown
+        );
+        let entry = journal
+            .load(&profile_id, &draft_id)
+            .expect("journal is readable")
+            .expect("broadcast journal entry exists");
+        assert_eq!(entry.state, StoredSubmissionState::OutcomeUnknown);
+        assert_eq!(entry.block_hash, None);
+        assert_eq!(entry.block_height, None);
+    }
+
+    #[test]
+    fn dropping_submission_waiter_requests_cooperative_pre_broadcast_cancellation() {
+        let journal =
+            Arc::new(crate::submission_journal::MemoryMidnightSubmissionJournalStore::default());
+        let control = Arc::new(MidnightSubmissionControl::new(
+            MidnightSubmissionAttempt {
+                profile_id: profile(),
+                network_id: network_id("undeployed").expect("network is valid"),
+                draft_id: WalletTransactionDraftId::parse("drop_cancellation")
+                    .expect("draft identifier is valid"),
+                planning_fingerprint: [7; 32],
+                expires_at: UnixTimestampMillis::new(2_000),
+                updated_at: UnixTimestampMillis::new(1_000),
+            },
+            journal,
+        ));
+
+        {
+            let _cancel_on_drop = CancelSubmissionOnDrop::new(Arc::clone(&control));
+        }
+
+        assert!(control.cancellation.load(Ordering::Acquire));
+        assert_eq!(
+            *control.phase.lock().expect("phase is available"),
+            MidnightSubmissionPhase::CancellationRequested
+        );
+    }
+
     fn request(expires_at: u64) -> PrepareWalletTransferRequest {
         let recipient = fixture_addresses(&network_id("undeployed").expect("network is valid"))
             .expect("fixture addresses encode")
@@ -3567,6 +4111,53 @@ mod tests {
             recipient,
             amount_atomic_units: 1_500_000,
             expires_at: UnixTimestampMillis::new(expires_at),
+        }
+    }
+
+    #[derive(Clone)]
+    struct AuthorizationPreviewFields {
+        network_id: ChainNetworkId,
+        account_id: ChainAccountId,
+        recipient: ChainAddress,
+        amount: AssetBalance,
+        change: AssetBalance,
+        fee: Option<AssetBalance>,
+        fee_state: WalletTransactionFeeState,
+        input_count: u16,
+        expires_at: UnixTimestampMillis,
+    }
+
+    impl AuthorizationPreviewFields {
+        fn from_preview(preview: &WalletTransferPreview) -> Self {
+            Self {
+                network_id: preview.network_id().clone(),
+                account_id: preview.account_id().clone(),
+                recipient: preview.recipient().clone(),
+                amount: preview.amount().clone(),
+                change: preview.change().clone(),
+                fee: preview.fee().cloned(),
+                fee_state: preview.fee_state(),
+                input_count: preview.input_count(),
+                expires_at: preview.expires_at(),
+            }
+        }
+
+        fn build(self, baseline: &WalletTransferPreview) -> WalletTransferPreview {
+            WalletTransferPreview::new(
+                baseline.draft_id().clone(),
+                baseline.authorization_challenge().clone(),
+                self.network_id,
+                self.account_id,
+                self.recipient,
+                self.amount,
+                self.change,
+                self.fee,
+                self.fee_state,
+                self.input_count,
+                self.expires_at,
+                baseline.state(),
+            )
+            .expect("mutation preserves preview invariants")
         }
     }
 
@@ -3586,6 +4177,180 @@ mod tests {
         assert_eq!(
             first.authorization_challenge(),
             repeated.authorization_challenge()
+        );
+    }
+
+    #[test]
+    fn authorization_challenge_binds_rendered_preview_fields_and_is_single_use() {
+        let adapter = submittable_adapter(Arc::new(SimulatedMidnightTransactionCompleter));
+        let prepared = adapter
+            .prepare(&profile(), request(2_000))
+            .expect("transfer prepares");
+        let prepared_with_fee = prepared.with_final_fee(AssetBalance::new(
+            midnight_asset("midnight:dust", "DUST", SPECKS_PER_DUST).expect("asset is valid"),
+            1,
+        ));
+        let baseline = AuthorizationPreviewFields::from_preview(&prepared_with_fee);
+        let amount_asset = prepared_with_fee.amount().asset();
+        let fee_asset = prepared_with_fee.fee().expect("baseline fee").asset();
+        let mut cases = Vec::new();
+        let mut add = |name, fields: AuthorizationPreviewFields| {
+            cases.push((
+                name,
+                fields.build(&prepared_with_fee),
+                b"same signing payload".as_slice(),
+            ));
+        };
+
+        let mut fields = baseline.clone();
+        fields.recipient = fixture_addresses(&network_id("preprod").expect("network is valid"))
+            .expect("fixture addresses encode")
+            .remove(0);
+        add("recipient-value", fields);
+
+        let mut fields = baseline.clone();
+        fields.recipient = fixture_addresses(prepared_with_fee.network_id())
+            .expect("fixture addresses encode")
+            .remove(1);
+        add("recipient-kind", fields);
+
+        let mut fields = baseline.clone();
+        fields.network_id = network_id("preprod").expect("network is valid");
+        add("network", fields);
+
+        let mut fields = baseline.clone();
+        fields.account_id =
+            ChainAccountId::parse("midnight_account_0_1").expect("account id is valid");
+        add("account", fields);
+
+        let mut fields = baseline.clone();
+        let asset = ChainAsset::new(
+            ChainAssetId::parse("midnight:night-alternate").expect("asset id is valid"),
+            amount_asset.symbol().clone(),
+            amount_asset.decimals(),
+        );
+        fields.amount = AssetBalance::new(asset.clone(), prepared_with_fee.amount().atomic_units());
+        fields.change = AssetBalance::new(asset, prepared_with_fee.change().atomic_units());
+        add("amount-and-change-asset-id", fields);
+
+        let mut fields = baseline.clone();
+        let asset = ChainAsset::new(
+            amount_asset.id().clone(),
+            AssetSymbol::parse("NIGHT-ALT").expect("asset symbol is valid"),
+            amount_asset.decimals(),
+        );
+        fields.amount = AssetBalance::new(asset.clone(), prepared_with_fee.amount().atomic_units());
+        fields.change = AssetBalance::new(asset, prepared_with_fee.change().atomic_units());
+        add("amount-and-change-asset-symbol", fields);
+
+        let mut fields = baseline.clone();
+        let asset = ChainAsset::new(
+            amount_asset.id().clone(),
+            amount_asset.symbol().clone(),
+            amount_asset.decimals() + 1,
+        );
+        fields.amount = AssetBalance::new(asset.clone(), prepared_with_fee.amount().atomic_units());
+        fields.change = AssetBalance::new(asset, prepared_with_fee.change().atomic_units());
+        add("amount-and-change-decimals", fields);
+
+        let mut fields = baseline.clone();
+        fields.amount = AssetBalance::new(
+            amount_asset.clone(),
+            prepared_with_fee.amount().atomic_units() + 1,
+        );
+        add("amount-value", fields);
+
+        let mut fields = baseline.clone();
+        fields.change = AssetBalance::new(
+            amount_asset.clone(),
+            prepared_with_fee.change().atomic_units() + 1,
+        );
+        add("change-value", fields);
+
+        let mut fields = baseline.clone();
+        fields.fee = None;
+        fields.fee_state = WalletTransactionFeeState::RequiresBalancing;
+        add("fee-presence", fields);
+
+        let mut fields = baseline.clone();
+        fields.fee = Some(AssetBalance::new(
+            ChainAsset::new(
+                ChainAssetId::parse("midnight:dust-alternate").expect("asset id is valid"),
+                fee_asset.symbol().clone(),
+                fee_asset.decimals(),
+            ),
+            prepared_with_fee
+                .fee()
+                .expect("baseline fee")
+                .atomic_units(),
+        ));
+        add("fee-asset", fields);
+
+        let mut fields = baseline.clone();
+        fields.fee = Some(AssetBalance::new(
+            ChainAsset::new(
+                fee_asset.id().clone(),
+                fee_asset.symbol().clone(),
+                fee_asset.decimals() + 1,
+            ),
+            prepared_with_fee
+                .fee()
+                .expect("baseline fee")
+                .atomic_units(),
+        ));
+        add("fee-decimals", fields);
+
+        let mut fields = baseline.clone();
+        fields.fee = Some(AssetBalance::new(
+            fee_asset.clone(),
+            prepared_with_fee
+                .fee()
+                .expect("baseline fee")
+                .atomic_units()
+                + 1,
+        ));
+        add("fee-value", fields);
+
+        let mut fields = baseline.clone();
+        fields.fee_state = WalletTransactionFeeState::Estimated;
+        add("fee-state", fields);
+
+        let mut fields = baseline.clone();
+        fields.input_count += 1;
+        add("input-count", fields);
+
+        let mut fields = baseline.clone();
+        fields.expires_at = UnixTimestampMillis::new(prepared_with_fee.expires_at().value() + 1);
+        add("expiry", fields);
+
+        cases.push((
+            "payload",
+            prepared_with_fee.clone(),
+            b"different signing payload",
+        ));
+        let baseline_challenge = authorization_challenge(
+            prepared_with_fee.draft_id(),
+            b"same signing payload",
+            &prepared_with_fee,
+        )
+        .expect("baseline challenge encodes");
+        for (name, preview, payload) in cases {
+            let changed = authorization_challenge(preview.draft_id(), payload, &preview)
+                .expect("changed challenge encodes");
+            assert!(baseline_challenge != changed, "{name}");
+        }
+
+        let request = AuthorizeWalletTransferRequest {
+            draft_id: prepared.draft_id().clone(),
+            authorization_challenge: prepared.authorization_challenge().clone(),
+            now: UnixTimestampMillis::new(1_000),
+        };
+        adapter
+            .authorize(&profile(), request.clone())
+            .expect("first authorization succeeds");
+        assert_eq!(
+            adapter.authorize(&profile(), request),
+            Err(WalletTransactionPortError::DraftConflict)
         );
     }
 
@@ -3739,7 +4504,7 @@ mod tests {
             WalletTransactionDraftState::Authorized
         );
         let history = adapter
-            .submission_history(&profile())
+            .submission_history(&profile(), None)
             .expect("pre-broadcast retained status is readable");
         assert_eq!(history.len(), 1);
         assert_eq!(
@@ -3801,6 +4566,47 @@ mod tests {
     }
 
     #[test]
+    fn submission_history_uses_the_recorded_network_for_the_same_wallet() {
+        let journal =
+            Arc::new(crate::submission_journal::MemoryMidnightSubmissionJournalStore::default());
+        let adapter = submittable_adapter(Arc::new(BroadcastUnknownOutcomeCompleter))
+            .with_submission_recovery(journal.clone(), Arc::new(IncludedReconciler));
+        let local = authorize_transfer(&adapter);
+        assert_eq!(
+            futures::executor::block_on(adapter.submit(
+                &profile(),
+                SubmitWalletTransferRequest {
+                    draft_id: local.draft_id().clone(),
+                    now: UnixTimestampMillis::new(1_000),
+                },
+            )),
+            Err(WalletTransactionPortError::SubmissionOutcomeUnknown),
+        );
+
+        let mut preprod = journal.load(&profile(), local.draft_id()).unwrap().unwrap();
+        preprod.network_id = ChainNetworkId::parse("preprod").unwrap();
+        preprod.draft_id = WalletTransactionDraftId::parse("txdraft_preprod_history").unwrap();
+        preprod.transaction_hash = [9; 32];
+        preprod.planning_fingerprint = [10; 32];
+        journal.save(&preprod).unwrap();
+
+        let local_records = adapter
+            .submission_history(&profile(), Some(local.network_id()))
+            .unwrap();
+        assert_eq!(local_records.len(), 1);
+        assert_eq!(local_records[0].draft_id(), local.draft_id());
+        let preprod_records = adapter
+            .submission_history(&profile(), Some(&preprod.network_id))
+            .unwrap();
+        assert_eq!(preprod_records.len(), 1);
+        assert_eq!(preprod_records[0].draft_id(), &preprod.draft_id);
+        assert_eq!(
+            adapter.submission_history(&profile(), None).unwrap().len(),
+            2
+        );
+    }
+
+    #[test]
     fn durable_unknown_submission_is_restored_reconciled_and_never_duplicated() {
         let journal: Arc<dyn MidnightSubmissionJournalStore> =
             Arc::new(crate::submission_journal::MemoryMidnightSubmissionJournalStore::default());
@@ -3818,7 +4624,7 @@ mod tests {
         .expect_err("uncertain broadcast remains unresolved");
         assert_eq!(error, WalletTransactionPortError::SubmissionOutcomeUnknown);
         let history = adapter
-            .submission_history(&profile())
+            .submission_history(&profile(), None)
             .expect("journal history is readable");
         assert_eq!(history.len(), 1);
         assert_eq!(
@@ -3841,8 +4647,10 @@ mod tests {
         );
         assert!(history[0].reconciliation_allowed());
 
-        let restarted = submittable_adapter(Arc::new(SimulatedMidnightTransactionCompleter))
-            .with_submission_recovery(Arc::clone(&journal), Arc::new(IncludedReconciler));
+        let restarted = Arc::new(
+            submittable_adapter(Arc::new(SimulatedMidnightTransactionCompleter))
+                .with_submission_recovery(Arc::clone(&journal), Arc::new(IncludedReconciler)),
+        );
         assert_eq!(
             restarted
                 .submission_status(&profile(), &draft_id)
@@ -3855,12 +4663,120 @@ mod tests {
             Err(WalletTransactionPortError::SubmissionOutcomeUnknown)
         );
 
-        let reconciled =
-            futures::executor::block_on(restarted.reconcile_submission(&profile(), &draft_id))
-                .expect("finalized inclusion reconciles");
+        let unresolved = journal.load(&profile(), &draft_id).unwrap().unwrap();
+        let permit = TransferReconciliationPermit::claim(
+            &restarted.transfer_reconciliations,
+            (profile(), draft_id.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            futures::executor::block_on(restarted.reconcile_submission(&profile(), &draft_id)),
+            Err(WalletTransactionPortError::SubmissionInProgress),
+        );
+        drop(permit);
+
+        struct RecoveryClock;
+        impl oxid_platform_ports::ClockPort for RecoveryClock {
+            fn now(&self) -> Result<UnixTimestampMillis, oxid_platform_ports::PlatformError> {
+                panic!("recovery must not require signing or planning time")
+            }
+        }
+        let recovery = oxid_wallet_application::WalletTransactionService::new(
+            Arc::clone(&restarted),
+            Arc::new(RecoveryClock),
+        );
+        use oxid_wallet_application::ReconcileWalletTransferSubmissionUseCase as _;
+        let realm = WalletRealmLifecycleIdentity {
+            profile: profile(),
+            realm: unresolved.network_id.clone(),
+        };
+        let other_realm = WalletRealmLifecycleIdentity {
+            profile: realm.profile.clone(),
+            realm: ChainNetworkId::parse("preprod").unwrap(),
+        };
+        let hash = history[0].transaction_id().unwrap();
+        let mismatched_hash = ChainTransactionId::parse(hex::encode([0; 32])).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        assert_eq!(
+            runtime.block_on(restarted.reconcile_recorded_submission(
+                &other_realm,
+                &draft_id,
+                hash
+            )),
+            Err(WalletTransactionPortError::DraftConflict),
+        );
+        assert_eq!(
+            runtime.block_on(restarted.reconcile_recorded_submission(
+                &realm,
+                &draft_id,
+                &mismatched_hash
+            )),
+            Err(WalletTransactionPortError::DraftConflict),
+        );
+        struct PendingReconciler;
+        impl MidnightSubmissionReconciler for PendingReconciler {
+            fn reconcile(
+                &self,
+                _: &StoredSubmissionJournalEntry,
+            ) -> Result<MidnightSubmissionReconciliation, WalletTransactionPortError> {
+                panic!("automatic recovery must use the asynchronous lookup")
+            }
+
+            fn reconcile_async<'a>(
+                &'a self,
+                _: &'a StoredSubmissionJournalEntry,
+            ) -> MidnightSubmissionReconciliationFuture<'a> {
+                Box::pin(std::future::pending())
+            }
+        }
+        let interrupted = submittable_adapter(Arc::new(SimulatedMidnightTransactionCompleter))
+            .with_submission_recovery(Arc::clone(&journal), Arc::new(PendingReconciler));
+        runtime.block_on(async {
+            let mut pending = interrupted.reconcile_recorded_submission(&realm, &draft_id, hash);
+            assert!(futures::poll!(&mut pending).is_pending());
+            assert_eq!(
+                interrupted
+                    .reconcile_recorded_submission(&realm, &draft_id, hash)
+                    .await,
+                Err(WalletTransactionPortError::SubmissionInProgress),
+            );
+            drop(pending);
+            let restored_permit = TransferReconciliationPermit::claim(
+                &interrupted.transfer_reconciliations,
+                (profile(), draft_id.clone()),
+            );
+            assert!(restored_permit.is_ok());
+        });
+        assert_eq!(
+            journal.load(&profile(), &draft_id).unwrap().as_ref(),
+            Some(&unresolved),
+            "interruption preserves the original unresolved identity and state",
+        );
+
+        assert_eq!(
+            runtime.block_on(recovery.recover_in_realm(&other_realm)),
+            Ok(0)
+        );
+        assert_eq!(runtime.block_on(recovery.recover_in_realm(&realm)), Ok(1));
+        assert_eq!(runtime.block_on(recovery.recover_in_realm(&realm)), Ok(0));
+        let reconciled = restarted.submission_status(&profile(), &draft_id).unwrap();
         assert_eq!(
             reconciled.state(),
             WalletTransactionSubmissionState::Included
+        );
+        let stale = persist_reconciliation(
+            journal.as_ref(),
+            restarted.drafts.as_ref(),
+            unresolved,
+            MidnightSubmissionReconciliation::Unresolved,
+        )
+        .unwrap();
+        assert_eq!(
+            stale, reconciled,
+            "late unresolved result retains final evidence"
         );
         assert_eq!(
             reconciled

@@ -2,17 +2,9 @@ name: Documentation links
 
 on:
   pull_request:
-    paths:
-      - "**/*.md"
-      - ".lychee.toml"
-      - ".github/workflows/docs-link-check.yml"
-  push:
-    branches: [develop, main]
-    paths:
-      - "**/*.md"
-      - ".lychee.toml"
-      - ".github/workflows/docs-link-check.yml"
   workflow_dispatch: {}
+  schedule:
+    - cron: "30 4 * * 0"
 
 permissions:
   contents: read
@@ -22,8 +14,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  links:
+  pr-context:
     name: Check documentation links
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+
+      - name: Check deterministic Markdown links
+        # Candidate mode remaps repository develop URLs locally and skips outbound probes.
+        run: nix develop .#docs --command node scripts/docs/check-links.mjs --candidate
+
+  links:
+    name: Probe outbound documentation links
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -36,6 +46,5 @@ jobs:
         uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
 
       - name: Check Markdown links
-        # The docs shell carries only lychee: link checking must never realize
-        # the default devshell's compiler and Compact/ZK artifact closure.
-        run: nix develop .#docs --command lychee --config .lychee.toml --no-progress --exclude-path LICENSE './**/*.md'
+        # The docs-only shell carries no compiler or Compact/ZK artifact closure.
+        run: nix develop .#docs --command node scripts/docs/check-links.mjs

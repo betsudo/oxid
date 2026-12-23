@@ -8,21 +8,47 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = []
+# Run the artifact-backed DID tests in the coverage shell.
+did-conformance = []
+# Explicit Android Tailnet-demo egress for one public holder DID document.
+# Normal resolver and lifecycle builds do not contain this capability.
+tailnet-test-did-publication = []
+# Embed the authenticated DID bootstrap artifact closure in an explicit mobile
+# Portal build. Normal library and production-facing builds remain path-free.
+mobile-compact-artifacts = []
+
 [dependencies]
+base64.workspace = true
+blake2.workspace = true
 futures.workspace = true
+hex.workspace = true
+hmac.workspace = true
+midnight-base-crypto.workspace = true
+midnight-coin-structure.workspace = true
+midnight-compact-runtime.workspace = true
+midnight-did-domain.workspace = true
+midnight-did-jubjub-schnorr.workspace = true
+midnight-did-runtime.workspace = true
+midnight-ledger.workspace = true
+midnight-onchain-state.workspace = true
 midnight-serialize.workspace = true
+midnight-storage.workspace = true
 midnight-transient-crypto.workspace = true
 oxid-identity-application.workspace = true
 oxid-identity-domain.workspace = true
+oxid-adapter-platform-system.workspace = true
 oxid-wallet-application.workspace = true
 oxid-wallet-domain.workspace = true
 p256.workspace = true
+rand.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
-webpki-root-certs.workspace = true
+zeroize.workspace = true
 
 [lints]
 workspace = true

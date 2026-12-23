@@ -1,0 +1,67 @@
+appId: io.medianox.oxid
+name: DID inventory and public identifier copy
+---
+- runFlow: ../subflows/launch-clean.yaml
+- runFlow: ../subflows/demo-profile.yaml
+- tapOn: "Documents"
+- scrollUntilVisible:
+    element:
+      id: "identity-tab"
+    direction: DOWN
+    speed: 40
+    timeout: 20000
+    centerElement: true
+- tapOn:
+    id: "identity-tab"
+- scrollUntilVisible:
+    element:
+      text: "Create a DID"
+    direction: DOWN
+    speed: 40
+    timeout: 20000
+- assertVisible: "Resolve a DID"
+- tapOn: "Create a DID"
+- tapOn: "Name"
+- inputText: "Demo identity"
+- hideKeyboard
+- assertVisible: "Demo identity"
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: "^[01]$"
+          retryTapIfNoChange: false
+          rightOf:
+            text: "^Off-chain$"
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - tapOn: "Off-chain"
+- assertNotVisible: "Network · .*"
+- scrollUntilVisible:
+    element:
+      text: "Create DID"
+    direction: DOWN
+    speed: 40
+    timeout: 20000
+- assertVisible:
+    text: "^Create DID$"
+    enabled: true
+- tapOn:
+    text: "^Create DID$"
+    enabled: true
+- extendedWaitUntil:
+    visible: "DID details"
+    timeout: 25000
+- assertVisible: "Demo identity"
+- scrollUntilVisible:
+    element:
+      text: "Off-chain DID · resolved on this device."
+    direction: DOWN
+    speed: 40
+    timeout: 20000
+- assertVisible: "Copy DID"
+- tapOn: "Copy DID"
+- assertVisible: "DID copied to the clipboard."

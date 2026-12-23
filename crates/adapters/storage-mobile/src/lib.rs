@@ -14,8 +14,6 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-#[cfg(any(target_os = "ios", target_os = "android"))]
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use oxid_adapter_backup_portable::{
     PortableCustodyKey, PortableCustodyVault, PortableCustodyVaultPort, PortableKeyMaterialRef,
     open_portable_custody, seal_portable_custody,
@@ -27,22 +25,25 @@ use oxid_adapter_custody_software::{
 use oxid_foundation::UnixTimestampMillis;
 use oxid_platform_ports::{ClockPort, RandomPort};
 use oxid_wallet_application::{
-    DeriveProtectedKeyRequest, GenerateProtectedKeyRequest, JUBJUB_COMPACT_BYTES,
-    PortableWalletBackup, WalletDerivedSecretUsePort, WalletHdPath, WalletHdPathComponent,
+    DeriveProtectedKeyRequest, DustRegistrationApprovalPort, DustRegistrationApprovalStep,
+    GenerateProtectedKeyRequest, JUBJUB_COMPACT_BYTES, PortableWalletBackup,
+    TrustedWalletApprovalError, WalletDerivedSecretUsePort, WalletHdPath, WalletHdPathComponent,
     WalletJubjubChallengeDeriver, WalletJubjubChallengeSignature, WalletJubjubChallengeSigningPort,
-    WalletKeyDerivationPort, WalletKeyOperationPort, WalletPortableBackupPort,
-    WalletPortableBackupPortError, WalletPortableRecoverySummary, WalletProtectionPort,
-    WalletRecoverySecret, WalletSecurityPortError,
+    WalletKeyDerivationPort, WalletKeyOperationPort, WalletOnboardingAuthorizationError,
+    WalletOnboardingAuthorizationPort, WalletPortableBackupPort, WalletPortableBackupPortError,
+    WalletPortableRecoverySummary, WalletProtectionPort, WalletRecoverySecret,
+    WalletRootRecoveryPort, WalletRootSeed, WalletRootSeedKind, WalletSecurityPortError,
 };
 use oxid_wallet_domain::{
-    WalletKeyAlgorithm, WalletKeyDescriptor, WalletKeyLabel, WalletKeyPurpose, WalletKeyReference,
-    WalletProfileId, WalletProtectionClass, WalletProtectionState, WalletSecurityStatus,
-    WalletSignature,
+    ChainNetworkId, WalletDustRegistrationPreview, WalletKeyAlgorithm, WalletKeyDescriptor,
+    WalletKeyLabel, WalletKeyPurpose, WalletKeyReference, WalletProfileId, WalletProtectionClass,
+    WalletProtectionState, WalletSecurityStatus, WalletSignature,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize as _, Zeroizing};
 
-const VAULT_VERSION: u32 = 1;
+const LEGACY_VAULT_VERSION: u32 = 1;
+const VAULT_VERSION: u32 = 2;
 const MAX_VAULT_BYTES: usize = 512 * 1024;
 const MAX_KEYS: usize = 256;
 const KEY_REFERENCE_ATTEMPTS: usize = 8;
@@ -107,13 +108,60 @@ pub trait SealedVaultPort: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NativeMobileSealedVault;
 
-impl SealedVaultPort for NativeMobileSealedVault {
-    fn inspect(&self, profile_id: &WalletProfileId) -> Result<SealedVaultState, SealedVaultError> {
+/// Native-only authorization adapter for the phrase-reveal ceremony. The
+/// bridge operation is payload-free and owns its fixed platform prompt text.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NativeMobileWalletOnboardingAuthorization;
+
+impl WalletOnboardingAuthorizationPort for NativeMobileWalletOnboardingAuthorization {
+    fn authorize_recovery_phrase_reveal(&self) -> Result<(), WalletOnboardingAuthorizationError> {
         #[cfg(any(target_os = "ios", target_os = "android"))]
         {
-            let response = oxid_adapter_mobile_native::inspect_custody_json(profile_id.as_str())
-                .map_err(map_bridge_error)?;
-            return parse_state_response(response);
+            let response = oxid_adapter_mobile_native::authorize_recovery_phrase_reveal_json()
+                .map_err(|error| match error {
+                    oxid_adapter_mobile_native::NativeBridgeError::Unavailable => {
+                        WalletOnboardingAuthorizationError::Unavailable
+                    }
+                    oxid_adapter_mobile_native::NativeBridgeError::Failed => {
+                        WalletOnboardingAuthorizationError::Denied
+                    }
+                })?;
+            let response = parse_native_response(response)
+                .map_err(|_| WalletOnboardingAuthorizationError::Denied)?;
+            return match response.status.as_str() {
+                "succeeded" if response.protection.is_none() && response.payload.is_none() => {
+                    Ok(())
+                }
+                "unavailable" => Err(WalletOnboardingAuthorizationError::Unavailable),
+                _ => Err(WalletOnboardingAuthorizationError::Denied),
+            };
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Err(WalletOnboardingAuthorizationError::Unavailable)
+    }
+}
+
+impl SealedVaultPort for NativeMobileSealedVault {
+    fn inspect(&self, profile_id: &WalletProfileId) -> Result<SealedVaultState, SealedVaultError> {
+        #[cfg(target_os = "ios")]
+        {
+            return match oxid_adapter_mobile_native::inspect_custody(profile_id.as_str()) {
+                Ok(state) => Ok(map_custody_state(state)),
+                Err(oxid_adapter_mobile_native::custody::Error::Unavailable) => {
+                    Ok(SealedVaultState::Unavailable)
+                }
+                Err(error) => Err(map_custody_error(error)),
+            };
+        }
+        #[cfg(target_os = "android")]
+        {
+            return match oxid_adapter_mobile_native::inspect_custody(profile_id.as_str()) {
+                Ok(state) => Ok(map_custody_state(state)),
+                Err(oxid_adapter_mobile_native::custody::Error::Unavailable) => {
+                    Ok(SealedVaultState::Unavailable)
+                }
+                Err(error) => Err(map_custody_error(error)),
+            };
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
@@ -127,14 +175,35 @@ impl SealedVaultPort for NativeMobileSealedVault {
         profile_id: &WalletProfileId,
         plaintext: &[u8],
     ) -> Result<SealedVaultProtection, SealedVaultError> {
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "ios")]
         {
             validate_plaintext_size(plaintext)?;
-            let payload = Zeroizing::new(BASE64_STANDARD.encode(plaintext));
-            let response =
-                oxid_adapter_mobile_native::initialize_custody_json(profile_id.as_str(), &payload)
-                    .map_err(map_bridge_error)?;
-            return parse_success_response(response).map(|response| response.protection);
+            let bytes = oxid_adapter_mobile_native::custody::CustodyBytes::receive(
+                plaintext.len(),
+                |destination| {
+                    destination.copy_from_slice(plaintext);
+                    Ok(destination.len())
+                },
+            )
+            .map_err(map_custody_error)?;
+            return oxid_adapter_mobile_native::initialize_custody(profile_id.as_str(), &bytes)
+                .map(map_custody_protection)
+                .map_err(map_custody_error);
+        }
+        #[cfg(target_os = "android")]
+        {
+            validate_plaintext_size(plaintext)?;
+            let bytes = oxid_adapter_mobile_native::custody::CustodyBytes::receive(
+                plaintext.len(),
+                |destination| {
+                    destination.copy_from_slice(plaintext);
+                    Ok(destination.len())
+                },
+            )
+            .map_err(map_custody_error)?;
+            return oxid_adapter_mobile_native::initialize_custody(profile_id.as_str(), &bytes)
+                .map(map_custody_protection)
+                .map_err(map_custody_error);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
@@ -148,12 +217,17 @@ impl SealedVaultPort for NativeMobileSealedVault {
         profile_id: &WalletProfileId,
         reason: &str,
     ) -> Result<Zeroizing<Vec<u8>>, SealedVaultError> {
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "ios")]
         {
-            let response =
-                oxid_adapter_mobile_native::unlock_custody_json(profile_id.as_str(), reason)
-                    .map_err(map_bridge_error)?;
-            return decode_success_payload(response);
+            return oxid_adapter_mobile_native::unlock_custody(profile_id.as_str(), reason)
+                .map(|protected| protected.bytes.into_zeroizing_vec())
+                .map_err(map_custody_error);
+        }
+        #[cfg(target_os = "android")]
+        {
+            return oxid_adapter_mobile_native::unlock_custody(profile_id.as_str(), reason)
+                .map(|protected| protected.bytes.into_zeroizing_vec())
+                .map_err(map_custody_error);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
@@ -163,11 +237,17 @@ impl SealedVaultPort for NativeMobileSealedVault {
     }
 
     fn load(&self, profile_id: &WalletProfileId) -> Result<Zeroizing<Vec<u8>>, SealedVaultError> {
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "ios")]
         {
-            let response = oxid_adapter_mobile_native::load_custody_json(profile_id.as_str())
-                .map_err(map_bridge_error)?;
-            return decode_success_payload(response);
+            return oxid_adapter_mobile_native::load_custody(profile_id.as_str())
+                .map(|protected| protected.bytes.into_zeroizing_vec())
+                .map_err(map_custody_error);
+        }
+        #[cfg(target_os = "android")]
+        {
+            return oxid_adapter_mobile_native::load_custody(profile_id.as_str())
+                .map(|protected| protected.bytes.into_zeroizing_vec())
+                .map_err(map_custody_error);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
@@ -177,14 +257,35 @@ impl SealedVaultPort for NativeMobileSealedVault {
     }
 
     fn save(&self, profile_id: &WalletProfileId, plaintext: &[u8]) -> Result<(), SealedVaultError> {
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "ios")]
         {
             validate_plaintext_size(plaintext)?;
-            let payload = Zeroizing::new(BASE64_STANDARD.encode(plaintext));
-            let response =
-                oxid_adapter_mobile_native::save_custody_json(profile_id.as_str(), &payload)
-                    .map_err(map_bridge_error)?;
-            parse_success_response(response).map(|_| ())
+            let bytes = oxid_adapter_mobile_native::custody::CustodyBytes::receive(
+                plaintext.len(),
+                |destination| {
+                    destination.copy_from_slice(plaintext);
+                    Ok(destination.len())
+                },
+            )
+            .map_err(map_custody_error)?;
+            return oxid_adapter_mobile_native::save_custody(profile_id.as_str(), &bytes)
+                .map(|_| ())
+                .map_err(map_custody_error);
+        }
+        #[cfg(target_os = "android")]
+        {
+            validate_plaintext_size(plaintext)?;
+            let bytes = oxid_adapter_mobile_native::custody::CustodyBytes::receive(
+                plaintext.len(),
+                |destination| {
+                    destination.copy_from_slice(plaintext);
+                    Ok(destination.len())
+                },
+            )
+            .map_err(map_custody_error)?;
+            return oxid_adapter_mobile_native::save_custody(profile_id.as_str(), &bytes)
+                .map(|_| ())
+                .map_err(map_custody_error);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
@@ -194,17 +295,75 @@ impl SealedVaultPort for NativeMobileSealedVault {
     }
 
     fn lock(&self, profile_id: &WalletProfileId) -> Result<(), SealedVaultError> {
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        #[cfg(target_os = "ios")]
         {
-            let response = oxid_adapter_mobile_native::lock_custody_json(profile_id.as_str())
-                .map_err(map_bridge_error)?;
-            parse_locked_response(response)
+            return oxid_adapter_mobile_native::lock_custody(profile_id.as_str())
+                .map(|_| ())
+                .map_err(map_custody_error);
+        }
+        #[cfg(target_os = "android")]
+        {
+            return oxid_adapter_mobile_native::lock_custody(profile_id.as_str())
+                .map(|_| ())
+                .map_err(map_custody_error);
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
             let _ = profile_id;
             Err(SealedVaultError::Unavailable)
         }
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const fn map_custody_protection(
+    protection: oxid_adapter_mobile_native::custody::Protection,
+) -> SealedVaultProtection {
+    match protection {
+        oxid_adapter_mobile_native::custody::Protection::OperatingSystem => {
+            SealedVaultProtection::OperatingSystem
+        }
+        oxid_adapter_mobile_native::custody::Protection::HardwareBacked => {
+            SealedVaultProtection::HardwareBacked
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const fn map_custody_state(
+    state: oxid_adapter_mobile_native::custody::CustodyState,
+) -> SealedVaultState {
+    match state {
+        oxid_adapter_mobile_native::custody::CustodyState::Uninitialized => {
+            SealedVaultState::Uninitialized
+        }
+        oxid_adapter_mobile_native::custody::CustodyState::Locked(protection) => {
+            SealedVaultState::Locked(map_custody_protection(protection))
+        }
+        oxid_adapter_mobile_native::custody::CustodyState::Unlocked(protection) => {
+            SealedVaultState::Unlocked(map_custody_protection(protection))
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const fn map_custody_error(error: oxid_adapter_mobile_native::custody::Error) -> SealedVaultError {
+    match error {
+        oxid_adapter_mobile_native::custody::Error::Unavailable => SealedVaultError::Unavailable,
+        oxid_adapter_mobile_native::custody::Error::NotInitialized => {
+            SealedVaultError::NotInitialized
+        }
+        oxid_adapter_mobile_native::custody::Error::AlreadyInitialized => {
+            SealedVaultError::AlreadyInitialized
+        }
+        oxid_adapter_mobile_native::custody::Error::Locked => SealedVaultError::Locked,
+        oxid_adapter_mobile_native::custody::Error::AuthorizationDenied
+        | oxid_adapter_mobile_native::custody::Error::Cancelled
+        | oxid_adapter_mobile_native::custody::Error::TimedOut => {
+            SealedVaultError::AuthorizationDenied
+        }
+        oxid_adapter_mobile_native::custody::Error::Invalid
+        | oxid_adapter_mobile_native::custody::Error::Failed => SealedVaultError::Invalid,
     }
 }
 
@@ -215,6 +374,54 @@ pub struct MobileWalletSecurity<C, N, B = NativeMobileSealedVault> {
     random: Arc<N>,
     backend: Arc<B>,
     operation_gate: Mutex<()>,
+}
+
+/// Device-present approval for the two public DUST registration transitions.
+pub struct MobileDustRegistrationApproval<C, N, B = NativeMobileSealedVault> {
+    network: ChainNetworkId,
+    security: Arc<MobileWalletSecurity<C, N, B>>,
+}
+
+impl<C, N, B> MobileDustRegistrationApproval<C, N, B> {
+    #[must_use]
+    pub const fn new(
+        network: ChainNetworkId,
+        security: Arc<MobileWalletSecurity<C, N, B>>,
+    ) -> Self {
+        Self { network, security }
+    }
+}
+
+impl<C: ClockPort, N: RandomPort, B: SealedVaultPort> DustRegistrationApprovalPort
+    for MobileDustRegistrationApproval<C, N, B>
+{
+    fn approve(
+        &self,
+        step: DustRegistrationApprovalStep,
+        profile: &WalletProfileId,
+        preview: &WalletDustRegistrationPreview,
+    ) -> Result<(), TrustedWalletApprovalError> {
+        let reason = match step {
+            DustRegistrationApprovalStep::Authorize => "Authorize this DUST registration",
+            DustRegistrationApprovalStep::Submit => "Submit this DUST registration",
+        };
+        if preview.network_id() != &self.network
+            || !matches!(self.network.as_str(), "preview" | "preprod")
+        {
+            return Err(TrustedWalletApprovalError::Denied);
+        }
+        // Unlock creates a fresh OS authentication context for this profile.
+        // The calling service binds and consumes the exact preview after it returns.
+        self.security
+            .unlock_with_reason(profile, reason)
+            .map(|_| ())
+            .map_err(|error| match error {
+                WalletSecurityPortError::AuthorizationDenied | WalletSecurityPortError::Locked => {
+                    TrustedWalletApprovalError::Denied
+                }
+                _ => TrustedWalletApprovalError::Unavailable,
+            })
+    }
 }
 
 impl<C, N> MobileWalletSecurity<C, N, NativeMobileSealedVault> {
@@ -241,6 +448,29 @@ impl<C, N, B> MobileWalletSecurity<C, N, B> {
             .map_err(|_| WalletSecurityPortError::Unavailable)
     }
 
+    fn unlock_with_reason(
+        &self,
+        profile_id: &WalletProfileId,
+        reason: &str,
+    ) -> Result<WalletSecurityStatus, WalletSecurityPortError>
+    where
+        B: SealedVaultPort,
+    {
+        let _gate = self.gate()?;
+        let plaintext = self
+            .backend
+            .unlock(profile_id, reason)
+            .map_err(map_vault_error)?;
+        let _vault = decode_vault(profile_id, &plaintext)?;
+        let state = self.backend.inspect(profile_id).map_err(map_vault_error)?;
+        match state {
+            SealedVaultState::Unlocked(protection) => {
+                Ok(mobile_status(WalletProtectionState::Unlocked, protection))
+            }
+            _ => Err(WalletSecurityPortError::Locked),
+        }
+    }
+
     fn load_vault(
         &self,
         profile_id: &WalletProfileId,
@@ -257,6 +487,33 @@ impl<C, N, B> MobileWalletSecurity<C, N, B> {
             Err(error) => return Err(map_vault_error(error)),
         };
         decode_vault(profile_id, &plaintext)
+    }
+
+    fn load_unlocked_vault(
+        &self,
+        profile_id: &WalletProfileId,
+    ) -> Result<MobileVault, WalletSecurityPortError>
+    where
+        B: SealedVaultPort,
+    {
+        let plaintext = self.backend.load(profile_id).map_err(map_vault_error)?;
+        decode_vault(profile_id, &plaintext)
+    }
+
+    fn with_derived_secret(
+        &self,
+        path: &WalletHdPath,
+        load: impl FnOnce() -> Result<MobileVault, WalletSecurityPortError>,
+        operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
+    ) -> Result<(), WalletSecurityPortError> {
+        let secret = {
+            let _gate = self.gate()?;
+            let vault = load()?;
+            derive_bip32_secret(vault.root.as_bytes(), path)?
+        };
+        // The authorized operation only borrows its zeroizing child key.
+        // Replay and proving can take minutes and must release the vault gate first.
+        operation(&secret)
     }
 
     fn save_vault(
@@ -359,7 +616,7 @@ where
         let vault = MobileVault {
             version: VAULT_VERSION,
             profile_id: profile_id.as_str().to_owned(),
-            root_seed: *root_seed,
+            root: StoredWalletRoot::from_root(&WalletRootSeed::from_raw_development(*root_seed)),
             keys: Vec::new(),
         };
         let plaintext = encode_vault(&vault)?;
@@ -374,19 +631,7 @@ where
         &self,
         profile_id: &WalletProfileId,
     ) -> Result<WalletSecurityStatus, WalletSecurityPortError> {
-        let _gate = self.gate()?;
-        let plaintext = self
-            .backend
-            .unlock(profile_id, AUTHORIZATION_REASON)
-            .map_err(map_vault_error)?;
-        let _vault = decode_vault(profile_id, &plaintext)?;
-        let state = self.backend.inspect(profile_id).map_err(map_vault_error)?;
-        match state {
-            SealedVaultState::Unlocked(protection) => {
-                Ok(mobile_status(WalletProtectionState::Unlocked, protection))
-            }
-            _ => Err(WalletSecurityPortError::Locked),
-        }
+        self.unlock_with_reason(profile_id, AUTHORIZATION_REASON)
     }
 
     fn lock(
@@ -402,6 +647,44 @@ where
             }
             _ => Err(WalletSecurityPortError::InvalidOperation),
         }
+    }
+}
+
+impl<C, N, B> WalletRootRecoveryPort for MobileWalletSecurity<C, N, B>
+where
+    C: ClockPort,
+    N: RandomPort,
+    B: SealedVaultPort,
+{
+    fn recover_root(
+        &self,
+        profile_id: &WalletProfileId,
+        root: WalletRootSeed,
+    ) -> Result<(), WalletSecurityPortError> {
+        let _gate = self.gate()?;
+        match self.backend.inspect(profile_id).map_err(map_vault_error)? {
+            SealedVaultState::Uninitialized => {}
+            SealedVaultState::Locked(_) | SealedVaultState::Unlocked(_) => {
+                return Err(WalletSecurityPortError::AlreadyInitialized);
+            }
+            SealedVaultState::Unavailable => {
+                return Err(WalletSecurityPortError::Unavailable);
+            }
+        }
+
+        let vault = MobileVault {
+            version: VAULT_VERSION,
+            profile_id: profile_id.as_str().to_owned(),
+            root: StoredWalletRoot::from_root(&root),
+            keys: Vec::new(),
+        };
+        let plaintext = encode_vault(&vault)?;
+        // Native initialization is the one-shot user-presence boundary and
+        // atomically refuses every existing destination.
+        self.backend
+            .initialize(profile_id, &plaintext)
+            .map_err(map_vault_error)?;
+        Ok(())
     }
 }
 
@@ -457,7 +740,7 @@ where
         vault
             .keys
             .iter()
-            .map(|key| key.descriptor_with_root(&vault.root_seed))
+            .map(|key| key.descriptor_with_root(vault.root.as_bytes()))
             .collect()
     }
 
@@ -475,7 +758,7 @@ where
             .find(|key| key.reference == key_reference.as_str())
             .ok_or(WalletSecurityPortError::NotFound)?;
         let algorithm = parse_algorithm(&record.algorithm)?;
-        let secret = record.secret(&vault.root_seed)?;
+        let secret = record.secret(vault.root.as_bytes())?;
         sign_with_secret(algorithm, &secret, payload)
     }
 
@@ -511,7 +794,7 @@ where
             return Err(WalletSecurityPortError::UnsupportedAlgorithm);
         }
         let _gate = self.gate()?;
-        let mut vault = self.load_vault(profile_id)?;
+        let mut vault = self.load_unlocked_vault(profile_id)?;
         let stored_path = stored_path(&request.path);
         if let Some(existing) = vault.keys.iter().find(|key| {
             matches!(&key.material, StoredKeyMaterial::Derived { path } if path == &stored_path)
@@ -520,7 +803,7 @@ where
                 && parse_algorithm(&existing.algorithm)? == request.algorithm
                 && parse_purpose(&existing.purpose)? == request.purpose
             {
-                return existing.descriptor_with_root(&vault.root_seed);
+                return existing.descriptor_with_root(vault.root.as_bytes());
             }
             return Err(WalletSecurityPortError::Conflict);
         }
@@ -545,7 +828,7 @@ where
             created_at_millis: created_at.value(),
             material: StoredKeyMaterial::Derived { path: stored_path },
         };
-        let descriptor = record.descriptor_with_root(&vault.root_seed)?;
+        let descriptor = record.descriptor_with_root(vault.root.as_bytes())?;
         vault.keys.push(record);
         self.save_vault(profile_id, &vault)?;
         Ok(descriptor)
@@ -564,10 +847,16 @@ where
         path: &WalletHdPath,
         operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
     ) -> Result<(), WalletSecurityPortError> {
-        let _gate = self.gate()?;
-        let vault = self.load_vault(profile_id)?;
-        let secret = derive_bip32_secret(&vault.root_seed, path)?;
-        operation(&secret)
+        self.with_derived_secret(path, || self.load_vault(profile_id), operation)
+    }
+
+    fn use_unlocked_derived_secret(
+        &self,
+        profile_id: &WalletProfileId,
+        path: &WalletHdPath,
+        operation: &mut dyn FnMut(&[u8; 32]) -> Result<(), WalletSecurityPortError>,
+    ) -> Result<(), WalletSecurityPortError> {
+        self.with_derived_secret(path, || self.load_unlocked_vault(profile_id), operation)
     }
 }
 
@@ -593,7 +882,7 @@ where
         if parse_algorithm(&record.algorithm)? != WalletKeyAlgorithm::Jubjub {
             return Err(WalletSecurityPortError::UnsupportedAlgorithm);
         }
-        let secret = record.secret(&vault.root_seed)?;
+        let secret = record.secret(vault.root.as_bytes())?;
         let mut nonce_seed = Zeroizing::new([0_u8; JUBJUB_COMPACT_BYTES]);
         self.random
             .fill_bytes(nonce_seed.as_mut())
@@ -721,13 +1010,68 @@ where
 struct MobileVault {
     version: u32,
     profile_id: String,
+    root: StoredWalletRoot,
+    keys: Vec<StoredKey>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyMobileVault {
+    version: u32,
+    profile_id: String,
     root_seed: [u8; 32],
     keys: Vec<StoredKey>,
 }
 
-impl Drop for MobileVault {
+#[derive(Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "bytes",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+enum StoredWalletRoot {
+    RawDevelopment(Vec<u8>),
+    Bip39(Vec<u8>),
+}
+
+impl StoredWalletRoot {
+    fn from_root(root: &WalletRootSeed) -> Self {
+        match root.kind() {
+            WalletRootSeedKind::RawDevelopment => {
+                Self::RawDevelopment(root.expose_for_protected_use().to_vec())
+            }
+            WalletRootSeedKind::Bip39 => Self::Bip39(root.expose_for_protected_use().to_vec()),
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::RawDevelopment(bytes) | Self::Bip39(bytes) => bytes,
+        }
+    }
+
+    fn to_root(&self) -> Result<WalletRootSeed, WalletSecurityPortError> {
+        match self {
+            Self::RawDevelopment(bytes) => bytes
+                .as_slice()
+                .try_into()
+                .map(WalletRootSeed::from_raw_development)
+                .map_err(|_| WalletSecurityPortError::InvalidOperation),
+            Self::Bip39(bytes) => bytes
+                .as_slice()
+                .try_into()
+                .map(WalletRootSeed::from_bip39_seed)
+                .map_err(|_| WalletSecurityPortError::InvalidOperation),
+        }
+    }
+}
+
+impl Drop for StoredWalletRoot {
     fn drop(&mut self) {
-        self.root_seed.zeroize();
+        match self {
+            Self::RawDevelopment(bytes) | Self::Bip39(bytes) => bytes.zeroize(),
+        }
     }
 }
 
@@ -778,7 +1122,7 @@ impl StoredKey {
         }
     }
 
-    fn secret(&self, root_seed: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>, WalletSecurityPortError> {
+    fn secret(&self, root_seed: &[u8]) -> Result<Zeroizing<[u8; 32]>, WalletSecurityPortError> {
         match &self.material {
             StoredKeyMaterial::Generated { secret } => Ok(Zeroizing::new(*secret)),
             StoredKeyMaterial::Derived { .. } => derive_bip32_secret(
@@ -799,7 +1143,7 @@ impl StoredKey {
 
     fn descriptor_with_root(
         &self,
-        root_seed: &[u8; 32],
+        root_seed: &[u8],
     ) -> Result<WalletKeyDescriptor, WalletSecurityPortError> {
         let algorithm = parse_algorithm(&self.algorithm)?;
         let secret = self.secret(root_seed)?;
@@ -832,8 +1176,25 @@ fn decode_vault(
     if plaintext.is_empty() || plaintext.len() > MAX_VAULT_BYTES {
         return Err(WalletSecurityPortError::InvalidOperation);
     }
-    let vault: MobileVault =
-        serde_json::from_slice(plaintext).map_err(|_| WalletSecurityPortError::InvalidOperation)?;
+    let vault: MobileVault = match serde_json::from_slice(plaintext) {
+        Ok(vault) => vault,
+        Err(_) => {
+            let mut legacy: LegacyMobileVault = serde_json::from_slice(plaintext)
+                .map_err(|_| WalletSecurityPortError::InvalidOperation)?;
+            if legacy.version != LEGACY_VAULT_VERSION {
+                legacy.root_seed.zeroize();
+                return Err(WalletSecurityPortError::InvalidOperation);
+            }
+            let root = StoredWalletRoot::RawDevelopment(legacy.root_seed.to_vec());
+            legacy.root_seed.zeroize();
+            MobileVault {
+                version: VAULT_VERSION,
+                profile_id: legacy.profile_id,
+                root,
+                keys: legacy.keys,
+            }
+        }
+    };
     validate_vault(profile_id, &vault)?;
     Ok(vault)
 }
@@ -848,6 +1209,7 @@ fn validate_vault(
     {
         return Err(WalletSecurityPortError::InvalidOperation);
     }
+    drop(vault.root.to_root()?);
     let mut references = BTreeSet::new();
     let mut labels = BTreeSet::new();
     let mut paths = BTreeSet::new();
@@ -862,7 +1224,7 @@ fn validate_vault(
             if algorithm != WalletKeyAlgorithm::Secp256k1Schnorr || !paths.insert(path) {
                 return Err(WalletSecurityPortError::InvalidOperation);
             }
-            key.descriptor_with_root(&vault.root_seed)?;
+            key.descriptor_with_root(vault.root.as_bytes())?;
         } else {
             key.descriptor()?;
         }
@@ -912,7 +1274,7 @@ fn mobile_vault_from_portable(
     let vault = MobileVault {
         version: VAULT_VERSION,
         profile_id: portable.profile_id().as_str().to_owned(),
-        root_seed: *portable.root_seed(),
+        root: StoredWalletRoot::from_root(&portable.copy_root_seed_for_protected_import()),
         keys,
     };
     validate_vault(portable.profile_id(), &vault).map_err(map_backup_security_error)?;
@@ -929,7 +1291,7 @@ fn portable_vault_from_mobile(
         .iter()
         .map(|stored| {
             let descriptor = stored
-                .descriptor_with_root(&vault.root_seed)
+                .descriptor_with_root(vault.root.as_bytes())
                 .map_err(map_backup_security_error)?;
             match &stored.material {
                 StoredKeyMaterial::Generated { secret } => {
@@ -945,10 +1307,10 @@ fn portable_vault_from_mobile(
             }
         })
         .collect::<Result<Vec<_>, WalletPortableBackupPortError>>()?;
-    PortableCustodyVault::new(
+    PortableCustodyVault::new_with_root(
         profile_id.clone(),
         exported_at_millis,
-        vault.root_seed,
+        vault.root.to_root().map_err(map_backup_security_error)?,
         keys,
     )
 }
@@ -1063,14 +1425,6 @@ const fn map_vault_error(error: SealedVaultError) -> WalletSecurityPortError {
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
-fn map_bridge_error(error: oxid_adapter_mobile_native::NativeBridgeError) -> SealedVaultError {
-    match error {
-        oxid_adapter_mobile_native::NativeBridgeError::Unavailable => SealedVaultError::Unavailable,
-        oxid_adapter_mobile_native::NativeBridgeError::Failed => SealedVaultError::Invalid,
-    }
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NativeCustodyResponse {
@@ -1082,86 +1436,11 @@ struct NativeCustodyResponse {
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
-struct NativeSuccessResponse {
-    protection: SealedVaultProtection,
-    payload: Option<String>,
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
 fn parse_native_response(response: String) -> Result<NativeCustodyResponse, SealedVaultError> {
     if response.is_empty() || response.len() > MAX_VAULT_BYTES * 2 {
         return Err(SealedVaultError::Invalid);
     }
     serde_json::from_str(&response).map_err(|_| SealedVaultError::Invalid)
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn parse_protection(value: Option<&str>) -> Result<SealedVaultProtection, SealedVaultError> {
-    match value {
-        Some("operating_system") => Ok(SealedVaultProtection::OperatingSystem),
-        Some("hardware_backed") => Ok(SealedVaultProtection::HardwareBacked),
-        _ => Err(SealedVaultError::Invalid),
-    }
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn response_error(status: &str) -> SealedVaultError {
-    match status {
-        "unavailable" => SealedVaultError::Unavailable,
-        "not_initialized" => SealedVaultError::NotInitialized,
-        "already_initialized" => SealedVaultError::AlreadyInitialized,
-        "locked" => SealedVaultError::Locked,
-        "authorization_denied" => SealedVaultError::AuthorizationDenied,
-        _ => SealedVaultError::Invalid,
-    }
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn parse_state_response(response: String) -> Result<SealedVaultState, SealedVaultError> {
-    let response = parse_native_response(response)?;
-    match response.status.as_str() {
-        "uninitialized" => Ok(SealedVaultState::Uninitialized),
-        "locked" => Ok(SealedVaultState::Locked(parse_protection(
-            response.protection.as_deref(),
-        )?)),
-        "unlocked" => Ok(SealedVaultState::Unlocked(parse_protection(
-            response.protection.as_deref(),
-        )?)),
-        "unavailable" => Ok(SealedVaultState::Unavailable),
-        status => Err(response_error(status)),
-    }
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn parse_success_response(response: String) -> Result<NativeSuccessResponse, SealedVaultError> {
-    let response = parse_native_response(response)?;
-    if response.status != "succeeded" {
-        return Err(response_error(&response.status));
-    }
-    Ok(NativeSuccessResponse {
-        protection: parse_protection(response.protection.as_deref())?,
-        payload: response.payload,
-    })
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn decode_success_payload(response: String) -> Result<Zeroizing<Vec<u8>>, SealedVaultError> {
-    let response = parse_success_response(response)?;
-    let payload = Zeroizing::new(response.payload.ok_or(SealedVaultError::Invalid)?);
-    let bytes = BASE64_STANDARD
-        .decode(payload.as_bytes())
-        .map_err(|_| SealedVaultError::Invalid)?;
-    validate_plaintext_size(&bytes)?;
-    Ok(Zeroizing::new(bytes))
-}
-
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn parse_locked_response(response: String) -> Result<(), SealedVaultError> {
-    let response = parse_native_response(response)?;
-    match response.status.as_str() {
-        "locked" => Ok(()),
-        status => Err(response_error(status)),
-    }
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -1368,6 +1647,381 @@ mod tests {
             Arc::new(IncrementingRandom::new()),
             backend,
         )
+    }
+
+    fn recovery_root(byte: u8) -> WalletRootSeed {
+        WalletRootSeed::parse_hex(&format!("{byte:02x}").repeat(32)).expect("canonical root")
+    }
+
+    fn night_external_path() -> WalletHdPath {
+        WalletHdPath::new(vec![
+            WalletHdPathComponent::new(44, true).expect("purpose"),
+            WalletHdPathComponent::new(2400, true).expect("coin"),
+            WalletHdPathComponent::new(0, true).expect("account"),
+            WalletHdPathComponent::new(0, false).expect("role"),
+            WalletHdPathComponent::new(0, false).expect("index"),
+        ])
+        .expect("path")
+    }
+
+    fn dust_registration_preview(
+        network: &str,
+        state: oxid_wallet_domain::WalletTransactionDraftState,
+    ) -> WalletDustRegistrationPreview {
+        use oxid_wallet_domain::{
+            AssetBalance, AssetSymbol, ChainAccountId, ChainAsset, ChainAssetId,
+            WalletDustRegistrationPreview, WalletTransactionAuthorizationChallenge,
+            WalletTransactionDraftId, WalletTransactionFeeState,
+        };
+
+        let amount = |id, symbol, decimals| {
+            AssetBalance::new(
+                ChainAsset::new(
+                    ChainAssetId::parse(id).expect("asset"),
+                    AssetSymbol::parse(symbol).expect("symbol"),
+                    decimals,
+                ),
+                100,
+            )
+        };
+        WalletDustRegistrationPreview::new(
+            WalletTransactionDraftId::parse("dustreg_test").expect("draft"),
+            WalletTransactionAuthorizationChallenge::parse("dustauth_test").expect("challenge"),
+            ChainNetworkId::parse(network).expect("network"),
+            ChainAccountId::parse("midnight_account_0_0").expect("account"),
+            amount("midnight:night", "NIGHT", 6),
+            1,
+            amount("midnight:dust", "DUST", 15),
+            WalletTransactionFeeState::RequiresBalancing,
+            UnixTimestampMillis::new(1_700_003_600_000),
+            state,
+        )
+        .expect("preview")
+    }
+
+    #[test]
+    fn mobile_dust_approval_reauthenticates_each_transition() {
+        use oxid_wallet_domain::WalletTransactionDraftState::{Authorized, Prepared};
+
+        let backend = Arc::new(TestSealedVault::default());
+        let security = Arc::new(adapter(backend.clone()));
+        let profile = WalletProfileId::parse("profile_dust").expect("profile");
+        security.initialize(&profile).expect("initialized wallet");
+        let approval = MobileDustRegistrationApproval::new(
+            ChainNetworkId::parse("preprod").expect("network"),
+            security,
+        );
+        assert_eq!(
+            approval.approve(
+                DustRegistrationApprovalStep::Authorize,
+                &profile,
+                &dust_registration_preview("preprod", Prepared),
+            ),
+            Ok(())
+        );
+        backend.deny_unlock.store(true, Ordering::Relaxed);
+        assert_eq!(
+            approval.approve(
+                DustRegistrationApprovalStep::Submit,
+                &profile,
+                &dust_registration_preview("preprod", Authorized),
+            ),
+            Err(TrustedWalletApprovalError::Denied),
+        );
+        assert_eq!(
+            *backend.unlock_reasons.lock().expect("native prompts"),
+            [
+                "Authorize this DUST registration",
+                "Submit this DUST registration",
+            ],
+        );
+    }
+
+    #[test]
+    fn mobile_dust_approval_rejects_other_networks_before_prompting() {
+        use oxid_wallet_domain::WalletTransactionDraftState::Prepared;
+
+        let backend = Arc::new(TestSealedVault::default());
+        let security = Arc::new(adapter(backend.clone()));
+        let profile = WalletProfileId::parse("profile_dust").expect("profile");
+        let approval = MobileDustRegistrationApproval::new(
+            ChainNetworkId::parse("preview").expect("network"),
+            security,
+        );
+        assert_eq!(
+            approval.approve(
+                DustRegistrationApprovalStep::Authorize,
+                &profile,
+                &dust_registration_preview("preprod", Prepared),
+            ),
+            Err(TrustedWalletApprovalError::Denied),
+        );
+        assert!(
+            backend
+                .unlock_reasons
+                .lock()
+                .expect("native prompts")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn in_flight_child_use_allows_status_and_lock_but_no_new_use_after_lock() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let security = adapter(Arc::new(TestSealedVault::default()));
+        let profile = WalletProfileId::parse("profile_concurrent_custody").expect("profile");
+        security.initialize(&profile).expect("initialize custody");
+        let (entered, entered_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let (observed, observed_rx) = mpsc::channel();
+        let timeout = Duration::from_secs(3);
+
+        thread::scope(|scope| {
+            let use_profile = &profile;
+            let use_security = &security;
+            let replay = scope.spawn(move || {
+                use_security.use_unlocked_derived_secret(
+                    use_profile,
+                    &night_external_path(),
+                    &mut |_| {
+                        entered.send(()).expect("signal admitted replay");
+                        release_rx.recv().expect("release replay");
+                        Ok(())
+                    },
+                )
+            });
+
+            if entered_rx.recv_timeout(timeout).is_err() {
+                let _ = release.send(());
+                panic!("replay did not obtain its derived key");
+            }
+
+            let query = scope.spawn(|| {
+                let status = security
+                    .status(&profile)
+                    .expect("read custody during replay");
+                let locked = security.lock(&profile).expect("lock custody during replay");
+                let next_use = security.use_unlocked_derived_secret(
+                    &profile,
+                    &night_external_path(),
+                    &mut |_| panic!("a new key use must not enter with locked custody"),
+                );
+                observed
+                    .send((status, locked, next_use))
+                    .expect("return custody results");
+            });
+            let while_replaying = observed_rx.recv_timeout(timeout);
+            release.send(()).expect("allow replay to finish");
+            replay
+                .join()
+                .expect("join replay")
+                .expect("finish admitted replay");
+            query.join().expect("join custody query");
+
+            let (before, after, next_use) =
+                while_replaying.expect("custody remains responsive during replay");
+            assert_eq!(before.state(), WalletProtectionState::Unlocked);
+            assert_eq!(after.state(), WalletProtectionState::Locked);
+            assert_eq!(next_use, Err(WalletSecurityPortError::Locked));
+        });
+    }
+
+    #[test]
+    fn background_key_use_never_prompts_and_resumes_after_explicit_unlock() {
+        let backend = Arc::new(TestSealedVault::default());
+        let security = adapter(Arc::clone(&backend));
+        let profile = WalletProfileId::parse("profile_background_sync").expect("profile");
+        security.initialize(&profile).expect("initialize wallet");
+        security.lock(&profile).expect("simulate session expiry");
+        let path = night_external_path();
+        let request = || DeriveProtectedKeyRequest {
+            label: WalletKeyLabel::parse("NIGHT external").expect("label"),
+            algorithm: WalletKeyAlgorithm::Secp256k1Schnorr,
+            purpose: WalletKeyPurpose::Transaction,
+            path: path.clone(),
+        };
+        let assert_silent_lock = || {
+            assert_eq!(
+                security.derive(&profile, request()),
+                Err(WalletSecurityPortError::Locked)
+            );
+            assert_eq!(
+                security.use_unlocked_derived_secret(&profile, &path, &mut |_| {
+                    panic!("background work must not receive a key while locked")
+                }),
+                Err(WalletSecurityPortError::Locked)
+            );
+        };
+
+        assert_silent_lock();
+        assert!(backend.unlock_reasons.lock().expect("prompts").is_empty());
+
+        security.unlock(&profile).expect("explicit wallet unlock");
+        let descriptor = security.derive(&profile, request()).expect("NIGHT account");
+        security
+            .use_unlocked_derived_secret(&profile, &path, &mut |secret| {
+                assert_eq!(
+                    &public_key_from_secret(WalletKeyAlgorithm::Secp256k1Schnorr, secret)?,
+                    descriptor.public_key()
+                );
+                Ok(())
+            })
+            .expect("background use during the authorized session");
+
+        security
+            .lock(&profile)
+            .expect("simulate session expiry again");
+        assert_silent_lock();
+        assert_eq!(
+            *backend.unlock_reasons.lock().expect("prompts"),
+            [AUTHORIZATION_REASON]
+        );
+    }
+
+    #[test]
+    fn owner_root_recovery_is_one_shot_authorized_and_survives_restart() {
+        let backend = Arc::new(TestSealedVault::default());
+        let profile = WalletProfileId::parse("profile_recovered").expect("profile");
+        let first = adapter(Arc::clone(&backend));
+
+        backend.deny_initialize.store(true, Ordering::Relaxed);
+        assert_eq!(
+            first.recover_root(&profile, recovery_root(0x31)),
+            Err(WalletSecurityPortError::AuthorizationDenied)
+        );
+        assert_eq!(
+            first.status(&profile).expect("status").state(),
+            WalletProtectionState::Uninitialized
+        );
+
+        backend.deny_initialize.store(false, Ordering::Relaxed);
+        first
+            .recover_root(&profile, recovery_root(0x31))
+            .expect("authorized recovery");
+        first.lock(&profile).expect("lock");
+
+        let restarted = adapter(Arc::clone(&backend));
+        restarted
+            .unlock(&profile)
+            .expect("explicitly unlock recovered wallet");
+        let path = night_external_path();
+        let derived = restarted
+            .derive(
+                &profile,
+                DeriveProtectedKeyRequest {
+                    label: WalletKeyLabel::parse("Recovered NIGHT external").expect("label"),
+                    algorithm: WalletKeyAlgorithm::Secp256k1Schnorr,
+                    purpose: WalletKeyPurpose::Transaction,
+                    path: path.clone(),
+                },
+            )
+            .expect("derive after restart");
+        let expected_secret = derive_bip32_secret(&[0x31; 32], &path).expect("expected secret");
+        let expected_public =
+            public_key_from_secret(WalletKeyAlgorithm::Secp256k1Schnorr, &expected_secret)
+                .expect("expected public key");
+        assert_eq!(derived.public_key(), &expected_public);
+
+        assert_eq!(
+            restarted.recover_root(&profile, recovery_root(0x42)),
+            Err(WalletSecurityPortError::AlreadyInitialized)
+        );
+    }
+
+    #[test]
+    fn complete_bip39_seed_survives_restart_and_uses_all_bytes() {
+        let backend = Arc::new(TestSealedVault::default());
+        let profile = WalletProfileId::parse("profile_bip39").expect("profile");
+        let first = adapter(Arc::clone(&backend));
+        let mut seed = [0_u8; 64];
+        for (index, byte) in seed.iter_mut().enumerate() {
+            *byte = u8::try_from(index).expect("fixture index fits");
+        }
+        first
+            .recover_root(&profile, WalletRootSeed::from_bip39_seed(seed))
+            .expect("complete seed is installed");
+        first.lock(&profile).expect("lock");
+
+        let restarted = adapter(Arc::clone(&backend));
+        restarted
+            .unlock(&profile)
+            .expect("explicitly unlock recovered wallet");
+        let path = night_external_path();
+        let derived = restarted
+            .derive(
+                &profile,
+                DeriveProtectedKeyRequest {
+                    label: WalletKeyLabel::parse("Recovered NIGHT external").expect("label"),
+                    algorithm: WalletKeyAlgorithm::Secp256k1Schnorr,
+                    purpose: WalletKeyPurpose::Transaction,
+                    path: path.clone(),
+                },
+            )
+            .expect("derive after restart");
+        let complete = derive_bip32_secret(&seed, &path).expect("complete derivation");
+        let truncated = derive_bip32_secret(&seed[..32], &path).expect("truncated derivation");
+        assert_ne!(*complete, *truncated);
+        assert_eq!(
+            derived.public_key(),
+            &public_key_from_secret(WalletKeyAlgorithm::Secp256k1Schnorr, &complete)
+                .expect("expected public key")
+        );
+
+        let stored = backend.records.lock().expect("records");
+        let document: serde_json::Value =
+            serde_json::from_slice(&stored[profile.as_str()]).expect("current vault JSON");
+        assert_eq!(document["version"], VAULT_VERSION);
+        assert_eq!(document["root"]["kind"], "bip39");
+        assert_eq!(document["root"]["bytes"].as_array().map(Vec::len), Some(64));
+    }
+
+    #[test]
+    fn legacy_v1_vault_migrates_as_an_explicit_development_root() {
+        let backend = Arc::new(TestSealedVault::default());
+        let profile = WalletProfileId::parse("profile_legacy").expect("profile");
+        let legacy = serde_json::json!({
+            "version": LEGACY_VAULT_VERSION,
+            "profile_id": profile.as_str(),
+            "root_seed": vec![0x31_u8; 32],
+            "keys": [],
+        });
+        backend.records.lock().expect("records").insert(
+            profile.as_str().to_owned(),
+            serde_json::to_vec(&legacy).expect("legacy fixture"),
+        );
+        backend
+            .unlocked
+            .lock()
+            .expect("unlocked")
+            .insert(profile.as_str().to_owned());
+
+        let security = adapter(Arc::clone(&backend));
+        let path = night_external_path();
+        let derived = security
+            .derive(
+                &profile,
+                DeriveProtectedKeyRequest {
+                    label: WalletKeyLabel::parse("Legacy NIGHT external").expect("label"),
+                    algorithm: WalletKeyAlgorithm::Secp256k1Schnorr,
+                    purpose: WalletKeyPurpose::Transaction,
+                    path: path.clone(),
+                },
+            )
+            .expect("legacy vault derives");
+        let expected = derive_bip32_secret(&[0x31; 32], &path).expect("legacy derivation");
+        assert_eq!(
+            derived.public_key(),
+            &public_key_from_secret(WalletKeyAlgorithm::Secp256k1Schnorr, &expected)
+                .expect("expected public key")
+        );
+
+        let stored = backend.records.lock().expect("records");
+        let document: serde_json::Value =
+            serde_json::from_slice(&stored[profile.as_str()]).expect("migrated vault JSON");
+        assert_eq!(document["version"], VAULT_VERSION);
+        assert_eq!(document["root"]["kind"], "raw_development");
+        assert!(document.get("root_seed").is_none());
     }
 
     #[test]

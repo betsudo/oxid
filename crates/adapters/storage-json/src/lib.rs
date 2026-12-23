@@ -1,23 +1,45 @@
 // SPDX-License-Identifier: Apache-2.0
 
+//! Approval authority cannot cross the JSON storage boundary. This test host
+//! already owns serde; the application core remains dependency-free.
+//!
+//! ```
+//! use oxid_wallet_application::{WalletApprovalCapability, SignDataApproval};
+//! fn serde_control<T: serde::Serialize + serde::de::DeserializeOwned>() {}
+//! serde_control::<String>();
+//! fn capability_type_is_available(_: Option<WalletApprovalCapability<SignDataApproval>>) {}
+//! capability_type_is_available(None);
+//! ```
+//!
+//! ```compile_fail,E0277
+//! use oxid_wallet_application::{WalletApprovalCapability, SignDataApproval};
+//! fn needs_serialize<T: serde::Serialize>() {}
+//! needs_serialize::<WalletApprovalCapability<SignDataApproval>>();
+//! ```
+//!
+//! ```compile_fail,E0277
+//! use oxid_wallet_application::{WalletApprovalCapability, SignDataApproval};
+//! fn needs_deserialize<T: serde::de::DeserializeOwned>() {}
+//! needs_deserialize::<WalletApprovalCapability<SignDataApproval>>();
+//! ```
+
 #![deny(unsafe_code)]
 
 use std::{
     collections::BTreeSet,
     env, fs,
-    io::{Read as _, Write as _},
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 #[cfg(not(target_os = "android"))]
 use directories::ProjectDirs;
+use oxid_adapter_store_atomic as store_atomic;
 use oxid_foundation::UnixTimestampMillis;
 use oxid_wallet_application::{
-    WalletAccountAssociation, WalletBackupReceiptRepository, WalletProfileAssociationRepository,
+    WalletAccountAssociation, WalletBackupReceiptRepository, WalletDustRegistrationRecoveryRecord,
+    WalletDustRegistrationRecoveryStore, WalletDustRegistrationRecoveryStoreError,
+    WalletDustRegistrationRecoveryStoreProvider, WalletProfileAssociationRepository,
     WalletProfileAssociationRepositoryError, WalletProfileAssociations, WalletProfileRepository,
     WalletProfileRepositoryError,
 };
@@ -30,7 +52,99 @@ const ASSOCIATION_SCHEMA_VERSION: u32 = 2;
 const MAX_PROFILE_COUNT: usize = 128;
 const MAX_STORE_BYTES: u64 = 1024 * 1024;
 const STORE_FILE_NAME: &str = "wallet-profiles.json";
-static TEMPORARY_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const DUST_REGISTRATION_RECOVERY_FILE_NAME: &str = "wallet-dust-registration-recovery.bin";
+const MAX_DUST_REGISTRATION_RECOVERY_BYTES: usize = 4096;
+
+/// Owner-private persistence colocated with one JSON profile repository.
+struct JsonWalletDustRegistrationRecoveryStore {
+    path: Option<PathBuf>,
+    access: Arc<Mutex<()>>,
+}
+
+impl JsonWalletDustRegistrationRecoveryStore {
+    fn path(&self) -> Result<&Path, WalletDustRegistrationRecoveryStoreError> {
+        self.path
+            .as_deref()
+            .ok_or(WalletDustRegistrationRecoveryStoreError::Unavailable)
+    }
+
+    fn validate_parent(&self) -> Result<(), WalletDustRegistrationRecoveryStoreError> {
+        let parent = self
+            .path()?
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or(WalletDustRegistrationRecoveryStoreError::Unavailable)?;
+        store_atomic::reject_non_private_directory(parent).map_err(map_recovery_store_error)
+    }
+}
+
+impl WalletDustRegistrationRecoveryStore for JsonWalletDustRegistrationRecoveryStore {
+    fn save(
+        &self,
+        record: WalletDustRegistrationRecoveryRecord,
+    ) -> Result<(), WalletDustRegistrationRecoveryStoreError> {
+        let _access = self
+            .access
+            .lock()
+            .map_err(|_| WalletDustRegistrationRecoveryStoreError::Unavailable)?;
+        let bytes = record
+            .encode()
+            .map_err(|_| WalletDustRegistrationRecoveryStoreError::Corrupt)?;
+        if bytes.len() > MAX_DUST_REGISTRATION_RECOVERY_BYTES {
+            return Err(WalletDustRegistrationRecoveryStoreError::Corrupt);
+        }
+        store_atomic::write_owner_private(self.path()?, &bytes).map_err(map_recovery_store_error)
+    }
+
+    fn load(
+        &self,
+    ) -> Result<
+        Option<WalletDustRegistrationRecoveryRecord>,
+        WalletDustRegistrationRecoveryStoreError,
+    > {
+        let _access = self
+            .access
+            .lock()
+            .map_err(|_| WalletDustRegistrationRecoveryStoreError::Unavailable)?;
+        self.validate_parent()?;
+        store_atomic::read_owner_private_bounded(self.path()?, MAX_DUST_REGISTRATION_RECOVERY_BYTES)
+            .map_err(map_recovery_store_error)?
+            .map(|bytes| {
+                WalletDustRegistrationRecoveryRecord::decode(&bytes)
+                    .map_err(|_| WalletDustRegistrationRecoveryStoreError::Corrupt)
+            })
+            .transpose()
+    }
+
+    fn clear(&self) -> Result<(), WalletDustRegistrationRecoveryStoreError> {
+        let _access = self
+            .access
+            .lock()
+            .map_err(|_| WalletDustRegistrationRecoveryStoreError::Unavailable)?;
+        self.validate_parent()?;
+        let path = self.path()?;
+        if store_atomic::read_owner_private_bounded(path, MAX_DUST_REGISTRATION_RECOVERY_BYTES)
+            .map_err(map_recovery_store_error)?
+            .is_none()
+        {
+            return Ok(());
+        }
+        fs::remove_file(path).map_err(|_| WalletDustRegistrationRecoveryStoreError::Unavailable)
+    }
+}
+
+const fn map_recovery_store_error(
+    error: store_atomic::AtomicStoreError,
+) -> WalletDustRegistrationRecoveryStoreError {
+    match error {
+        store_atomic::AtomicStoreError::Integrity => {
+            WalletDustRegistrationRecoveryStoreError::Integrity
+        }
+        store_atomic::AtomicStoreError::Unavailable => {
+            WalletDustRegistrationRecoveryStoreError::Unavailable
+        }
+    }
+}
 
 /// JSON persistence for public profile labels and active selection.
 ///
@@ -39,6 +153,7 @@ static TEMPORARY_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 pub struct JsonWalletProfileRepository {
     path: Option<PathBuf>,
     access: Mutex<()>,
+    recovery_access: Arc<Mutex<()>>,
 }
 
 impl JsonWalletProfileRepository {
@@ -47,6 +162,7 @@ impl JsonWalletProfileRepository {
         Self {
             path: Some(path.into()),
             access: Mutex::new(()),
+            recovery_access: Arc::new(Mutex::new(())),
         }
     }
 
@@ -62,6 +178,18 @@ impl JsonWalletProfileRepository {
         Self {
             path,
             access: Mutex::new(()),
+            recovery_access: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Uses the app's platform-owned data location without an environment
+    /// override. Production compositions can scope sibling stores from here.
+    #[must_use]
+    pub fn at_platform_location() -> Self {
+        Self {
+            path: default_store_path(),
+            access: Mutex::new(()),
+            recovery_access: Arc::new(Mutex::new(())),
         }
     }
 
@@ -78,29 +206,28 @@ impl JsonWalletProfileRepository {
             .ok_or(WalletProfileRepositoryError::Unavailable)
     }
 
+    fn recovery_path(&self) -> Result<PathBuf, WalletDustRegistrationRecoveryStoreError> {
+        self.path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| parent.join(DUST_REGISTRATION_RECOVERY_FILE_NAME))
+            .ok_or(WalletDustRegistrationRecoveryStoreError::Unavailable)
+    }
+
     fn load_document(&self) -> Result<StoreDocument, WalletProfileRepositoryError> {
         let path = self.path()?;
-        let file = match fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(StoreDocument::default());
-            }
-            Err(_) => return Err(WalletProfileRepositoryError::Unavailable),
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or(WalletProfileRepositoryError::Unavailable)?;
+        store_atomic::reject_non_private_directory(parent).map_err(map_store_error)?;
+        let max_bytes = usize::try_from(MAX_STORE_BYTES).unwrap_or(usize::MAX);
+        let Some(bytes) =
+            store_atomic::read_owner_private_bounded(path, max_bytes).map_err(map_store_error)?
+        else {
+            return Ok(StoreDocument::default());
         };
-        let metadata = file
-            .metadata()
-            .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
-        if metadata.len() > MAX_STORE_BYTES {
-            return Err(WalletProfileRepositoryError::Unavailable);
-        }
-
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        file.take(MAX_STORE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
-        if bytes.len() as u64 > MAX_STORE_BYTES {
-            return Err(WalletProfileRepositoryError::Unavailable);
-        }
         let mut document: StoreDocument = serde_json::from_slice(&bytes)
             .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
         validate_document(&document)?;
@@ -112,54 +239,45 @@ impl JsonWalletProfileRepository {
     }
 
     fn save_document(&self, document: &StoreDocument) -> Result<(), WalletProfileRepositoryError> {
-        validate_document(document)?;
         let path = self.path()?;
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent).map_err(|_| WalletProfileRepositoryError::Unavailable)?;
-        }
-
-        let bytes = serde_json::to_vec_pretty(document)
-            .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
-        if bytes.len() as u64 > MAX_STORE_BYTES {
-            return Err(WalletProfileRepositoryError::Unavailable);
-        }
-
-        let temporary_path = temporary_path(path);
-        let mut options = fs::OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let mut file = options
-            .open(&temporary_path)
-            .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
-        if file
-            .write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .is_err()
-        {
-            drop(file);
-            let _ = fs::remove_file(&temporary_path);
-            return Err(WalletProfileRepositoryError::Unavailable);
-        }
-        drop(file);
-
-        #[cfg(windows)]
-        if path.exists() {
-            fs::remove_file(path).map_err(|_| WalletProfileRepositoryError::Unavailable)?;
-        }
-        if fs::rename(&temporary_path, path).is_err() {
-            let _ = fs::remove_file(&temporary_path);
-            return Err(WalletProfileRepositoryError::Unavailable);
-        }
-
-        Ok(())
+        let bytes = encode_document(document)?;
+        store_atomic::write_owner_private(path, &bytes).map_err(map_store_error)
     }
+
+    /// Links existing public profile metadata into a new, empty store. A
+    /// populated destination always wins, including a concurrent first write.
+    pub fn create_with_active_profile(
+        &self,
+        profile: &WalletProfile,
+        associations: &WalletProfileAssociations,
+    ) -> Result<bool, WalletProfileRepositoryError> {
+        let _guard = self
+            .access
+            .lock()
+            .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
+        let document = StoreDocument {
+            profiles: vec![ProfileRecord::from(profile)],
+            active_profile_id: Some(profile.id().as_str().to_owned()),
+            account_associations: vec![AssociationRecord::from_domain(profile.id(), associations)],
+            ..StoreDocument::default()
+        };
+        let bytes = encode_document(&document)?;
+        store_atomic::create_owner_private(self.path()?, &bytes).map_err(map_store_error)
+    }
+}
+
+fn encode_document(document: &StoreDocument) -> Result<Vec<u8>, WalletProfileRepositoryError> {
+    validate_document(document)?;
+    let bytes = serde_json::to_vec_pretty(document)
+        .map_err(|_| WalletProfileRepositoryError::Unavailable)?;
+    if bytes.len() as u64 > MAX_STORE_BYTES {
+        return Err(WalletProfileRepositoryError::Unavailable);
+    }
+    Ok(bytes)
+}
+
+const fn map_store_error(_: store_atomic::AtomicStoreError) -> WalletProfileRepositoryError {
+    WalletProfileRepositoryError::Unavailable
 }
 
 /// Canonical, bounded public profile/association snapshot used only inside the
@@ -265,6 +383,17 @@ fn default_store_path() -> Option<PathBuf> {
             .join("oxid")
             .join(STORE_FILE_NAME),
     )
+}
+
+impl WalletDustRegistrationRecoveryStoreProvider for JsonWalletProfileRepository {
+    fn wallet_dust_registration_recovery_store(
+        &self,
+    ) -> Arc<dyn WalletDustRegistrationRecoveryStore> {
+        Arc::new(JsonWalletDustRegistrationRecoveryStore {
+            path: self.recovery_path().ok(),
+            access: Arc::clone(&self.recovery_access),
+        })
+    }
 }
 
 impl WalletProfileRepository for JsonWalletProfileRepository {
@@ -695,23 +824,12 @@ fn profile_from_record(
     ))
 }
 
-fn temporary_path(path: &Path) -> PathBuf {
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(STORE_FILE_NAME);
-    let sequence = TEMPORARY_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(
-        ".{file_name}.tmp-{}-{sequence}",
-        std::process::id()
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+    use std::fs;
 
     static TEST_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -740,12 +858,145 @@ mod tests {
         }
     }
 
+    fn write_private_fixture(store: &TestStore, bytes: &[u8]) {
+        fs::create_dir_all(&store.root).expect("test directory should be created");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&store.root, fs::Permissions::from_mode(0o700))
+                .expect("test directory should be private");
+        }
+        fs::write(&store.path, bytes).expect("fixture should be written");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&store.path, fs::Permissions::from_mode(0o600))
+                .expect("fixture should be private");
+        }
+    }
+
     fn profile(id: &str, name: &str, created_at_millis: u64) -> WalletProfile {
         WalletProfile::new(
             WalletProfileId::parse(id).expect("identifier should be valid"),
             ProfileName::parse(name).expect("name should be valid"),
             UnixTimestampMillis::new(created_at_millis),
         )
+    }
+
+    fn dust_registration_recovery_record() -> WalletDustRegistrationRecoveryRecord {
+        use oxid_wallet_application::{
+            WalletDustRegistrationRecoveryRegistration,
+            WalletDustRegistrationSettlementAuthorizationPhase,
+            WalletDustRegistrationSettlementState,
+        };
+
+        WalletDustRegistrationRecoveryRecord {
+            version: 1,
+            profile_id: "profile_test".to_owned(),
+            realm_id: "undeployed".to_owned(),
+            generation: 7,
+            eligibility_revision: 11,
+            eligible: true,
+            preparation_revision: 13,
+            recovery_revision: 17,
+            state: WalletDustRegistrationSettlementState::Ready,
+            registration: Some(WalletDustRegistrationRecoveryRegistration {
+                draft_id: "dustreg_test".to_owned(),
+                authorization_phase: WalletDustRegistrationSettlementAuthorizationPhase::Submitted,
+                transaction_id: Some("tx_test".to_owned()),
+                observation_revision: 29,
+                finality_revision: 29,
+                reconciliation_revision: 23,
+                dust_revision: 31,
+                dust_observation_revision: 29,
+                dust_ready: true,
+                included: true,
+                abandonment_revision: 0,
+            }),
+        }
+    }
+
+    #[test]
+    fn dust_registration_recovery_reopens_and_clears_owner_private_state() {
+        let store = TestStore::new();
+        let record = dust_registration_recovery_record();
+        let repository = JsonWalletProfileRepository::new(&store.path);
+        repository
+            .wallet_dust_registration_recovery_store()
+            .save(record.clone())
+            .expect("recovery record saves");
+
+        let reopened =
+            JsonWalletProfileRepository::new(&store.path).wallet_dust_registration_recovery_store();
+        assert_eq!(
+            reopened.load().expect("recovery record loads"),
+            Some(record)
+        );
+        reopened.clear().expect("recovery record clears");
+        assert_eq!(reopened.load().expect("cleared store loads"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dust_registration_recovery_preserves_policy_failure_without_deleting_the_file() {
+        use std::os::unix::fs::symlink;
+
+        let store = TestStore::new();
+        fs::create_dir_all(&store.root).expect("test directory should exist");
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&store.root, fs::Permissions::from_mode(0o700))
+            .expect("test directory should be private");
+        let target = store.root.join("recovery-target");
+        fs::write(&target, b"not a recovery record").expect("target fixture writes");
+        let recovery_path = store.root.join(DUST_REGISTRATION_RECOVERY_FILE_NAME);
+        symlink(&target, &recovery_path).expect("recovery path is symlinked");
+
+        let recovery =
+            JsonWalletProfileRepository::new(&store.path).wallet_dust_registration_recovery_store();
+        assert_eq!(
+            recovery.load(),
+            Err(WalletDustRegistrationRecoveryStoreError::Integrity)
+        );
+        assert_eq!(
+            recovery.clear(),
+            Err(WalletDustRegistrationRecoveryStoreError::Integrity)
+        );
+        assert!(
+            recovery_path.is_symlink(),
+            "integrity failure must not delete the path"
+        );
+        assert_eq!(fs::read(target).unwrap(), b"not a recovery record");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dust_registration_recovery_rejects_a_non_private_parent_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let store = TestStore::new();
+        let recovery =
+            JsonWalletProfileRepository::new(&store.path).wallet_dust_registration_recovery_store();
+        recovery
+            .save(dust_registration_recovery_record())
+            .expect("recovery record saves privately");
+        fs::set_permissions(&store.root, fs::Permissions::from_mode(0o755))
+            .expect("test directory becomes non-private");
+
+        assert_eq!(
+            recovery.load(),
+            Err(WalletDustRegistrationRecoveryStoreError::Integrity)
+        );
+        assert_eq!(
+            recovery.clear(),
+            Err(WalletDustRegistrationRecoveryStoreError::Integrity)
+        );
+        assert!(
+            store
+                .root
+                .join(DUST_REGISTRATION_RECOVERY_FILE_NAME)
+                .exists(),
+            "integrity failure must preserve the recovery record"
+        );
     }
 
     #[test]
@@ -876,6 +1127,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_relative_store_paths() {
+        let repository = JsonWalletProfileRepository::new("wallet-profiles.json");
+        assert_eq!(
+            repository.list(),
+            Err(WalletProfileRepositoryError::Unavailable)
+        );
+    }
+
+    #[test]
     fn file_contains_only_versioned_public_profile_metadata() {
         let store = TestStore::new();
         let repository = JsonWalletProfileRepository::new(&store.path);
@@ -896,12 +1156,10 @@ mod tests {
     #[test]
     fn rejects_corrupt_or_unknown_store_schemas() {
         let store = TestStore::new();
-        fs::create_dir_all(&store.root).expect("test directory should be created");
-        fs::write(
-            &store.path,
+        write_private_fixture(
+            &store,
             br#"{"schemaVersion":999,"profiles":[],"activeProfileId":null}"#,
-        )
-        .expect("fixture should be written");
+        );
         let repository = JsonWalletProfileRepository::new(&store.path);
 
         assert_eq!(
@@ -913,12 +1171,10 @@ mod tests {
     #[test]
     fn reads_schema_two_documents_without_fabricating_backup_receipts() {
         let store = TestStore::new();
-        fs::create_dir_all(&store.root).expect("test directory should be created");
-        fs::write(
-            &store.path,
+        write_private_fixture(
+            &store,
             br#"{"schemaVersion":2,"profiles":[{"id":"profile_legacy","displayName":"Legacy","createdAtMillis":42}],"activeProfileId":"profile_legacy","accountAssociations":[]}"#,
-        )
-        .expect("fixture should be written");
+        );
         let repository = JsonWalletProfileRepository::new(&store.path);
         let profile_id = WalletProfileId::parse("profile_legacy").expect("profile identifier");
 
@@ -934,23 +1190,20 @@ mod tests {
     #[test]
     fn rejects_unknown_fields_and_dangling_active_selection() {
         let store = TestStore::new();
-        fs::create_dir_all(&store.root).expect("test directory should be created");
-        fs::write(
-            &store.path,
+        write_private_fixture(
+            &store,
             br#"{"schemaVersion":1,"profiles":[],"activeProfileId":null,"secret":"no"}"#,
-        )
-        .expect("fixture should be written");
+        );
         let repository = JsonWalletProfileRepository::new(&store.path);
         assert_eq!(
             repository.list(),
             Err(WalletProfileRepositoryError::Unavailable)
         );
 
-        fs::write(
-            &store.path,
+        write_private_fixture(
+            &store,
             br#"{"schemaVersion":1,"profiles":[],"activeProfileId":"profile_missing"}"#,
-        )
-        .expect("fixture should be written");
+        );
         assert_eq!(
             repository.active(),
             Err(WalletProfileRepositoryError::Unavailable)
@@ -974,5 +1227,51 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_store_files() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let store = TestStore::new();
+        fs::create_dir_all(&store.root).expect("test directory should be created");
+        fs::set_permissions(&store.root, fs::Permissions::from_mode(0o700))
+            .expect("test directory should be private");
+        let target = store.root.join("outside.json");
+        fs::write(&target, b"outside").expect("target should be written");
+        symlink(&target, &store.path).expect("store symlink should be created");
+
+        let repository = JsonWalletProfileRepository::new(&store.path);
+        assert_eq!(
+            repository.list(),
+            Err(WalletProfileRepositoryError::Unavailable)
+        );
+        assert_eq!(
+            repository.save(profile("profile_redirected", "Redirected", 42)),
+            Err(WalletProfileRepositoryError::Unavailable)
+        );
+        assert_eq!(
+            fs::read(target).expect("target should remain readable"),
+            b"outside"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_permissive_parent_directories() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let store = TestStore::new();
+        fs::create_dir_all(&store.root).expect("test directory should be created");
+        fs::set_permissions(&store.root, fs::Permissions::from_mode(0o755))
+            .expect("test directory should be permissive");
+        let repository = JsonWalletProfileRepository::new(&store.path);
+
+        assert_eq!(
+            repository.save(profile("profile_exposed", "Exposed", 42)),
+            Err(WalletProfileRepositoryError::Unavailable)
+        );
+        assert!(!store.path.exists());
     }
 }

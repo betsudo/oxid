@@ -1,0 +1,7 @@
+query ChainIdentityTip {
+  block {
+    hash
+    height
+    protocolVersion
+  }
+}

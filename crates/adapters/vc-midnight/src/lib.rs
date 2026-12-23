@@ -42,6 +42,7 @@ mod protected_presentation;
 
 pub use compact_digital_passport::{
     MidnightCompactCredentialVerifier, StandaloneBoundCompactCredentialIssuer,
+    validate_compact_holder_binding,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use compact_presentation::NativeCompactPresentationVerifier;
@@ -58,13 +59,14 @@ pub use compact_proof_worker::{
 pub use digital_passport::{
     CLAIM_DATE_OF_BIRTH, CLAIM_DOCUMENT_NUMBER, CLAIM_FIRST_NAME, CLAIM_ISSUING_STATE,
     CLAIM_LAST_NAME, DigitalPassportCommitments, DigitalPassportDisclosureAdapter, PACKAGE_ID,
-    SCHEMA_ID, STANDALONE_DIGITAL_PASSPORT_CREDENTIAL_B64, standalone_commitments,
-    standalone_credential, standalone_private_material,
+    PortalPrivateMaterialError, SCHEMA_ID, STANDALONE_DIGITAL_PASSPORT_CREDENTIAL_B64,
+    convert_portal_private_parts, standalone_commitments, standalone_credential,
+    standalone_private_material,
 };
 pub use passport_policy::{
-    DigitalPassportIssuerTrustAnchor, DigitalPassportPolicyError, DigitalPassportPolicyEvidence,
-    DigitalPassportPolicyRequest, standalone_digital_passport_issuer_trust_anchor,
-    verify_digital_passport_policy,
+    DigitalPassportIssuerTrustAnchor, DigitalPassportIssuerTrustAnchorError,
+    DigitalPassportPolicyError, DigitalPassportPolicyEvidence, DigitalPassportPolicyRequest,
+    standalone_digital_passport_issuer_trust_anchor, verify_digital_passport_policy,
 };
 pub use protected_presentation::{
     PreparedDigitalPassportPresentation, ProtectedDigitalPassportPresentationError,
@@ -143,6 +145,24 @@ impl MidnightCredentialVerifier {
                 compact_issuer_resolver,
                 clock,
                 trust_anchor,
+            ),
+        }
+    }
+
+    /// Development-only dynamic PreProd policy. This constructor is absent
+    /// unless the explicit experiment feature is compiled.
+    #[cfg(feature = "development-dynamic-preprod-issuers")]
+    #[must_use]
+    pub fn with_dynamic_preprod_compact_policy(
+        cbor_resolver: Arc<dyn DidResolutionPort>,
+        compact_issuer_resolver: Arc<dyn DidResolutionPort>,
+        clock: Arc<dyn ClockPort>,
+    ) -> Self {
+        Self {
+            cbor: MidnightCborCredentialVerifier::new(cbor_resolver),
+            compact: MidnightCompactCredentialVerifier::with_dynamic_preprod_policy(
+                compact_issuer_resolver,
+                clock,
             ),
         }
     }

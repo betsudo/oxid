@@ -1,0 +1,132 @@
+{
+  "schema": "oxid-maestro-interaction-budget-evidence-v1",
+  "countingRules": "docs/factory/demo-inventory.md#approved-product-journeys",
+  "measurements": [
+    {
+      "id": "fresh-wallet-create-protection-boundary",
+      "useCaseId": "fresh-wallet-onboarding",
+      "scenarioId": "onboarding-safe-boundary",
+      "state": "blocked",
+      "flowSha256": "71807b4283991681a88f4a1da2527b17dc467b4f9ec6940e90c551c1a9e60795",
+      "observed": {"entryTaps": 0, "decisionScreens": 2, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "decision-screen", "label": "Choose Create private wallet"},
+        {"kind": "decision-screen", "label": "Confirm Create and continue"}
+      ]
+    },
+    {
+      "id": "wallet-restore-safe-entry",
+      "useCaseId": "wallet-recovery",
+      "scenarioId": "onboarding-restore-boundary",
+      "state": "recovery",
+      "flowSha256": "508f38682e875e0d6209b16c7c08e34284e8f5626f6f04895b2bcc06c14a2e0e",
+      "observed": {"entryTaps": 1, "decisionScreens": 1, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "entry-tap", "label": "Restore 24-word recovery phrase"},
+        {"kind": "decision-screen", "label": "Name this wallet"}
+      ]
+    },
+    {
+      "id": "profile-chooser-entry",
+      "useCaseId": "profile-and-realm-switching",
+      "scenarioId": "profile-realm-switching",
+      "state": "ready",
+      "flowSha256": "cf14302300ae5bb967365da9393d65b63bf6aaad51f4a26fe5a2346c88c4f90a",
+      "observed": {"entryTaps": 1, "decisionScreens": 1, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "entry-tap", "label": "Switch wallet profile"},
+        {"kind": "decision-screen", "label": "Active wallet profile chooser"}
+      ]
+    },
+    {
+      "id": "automatic-wallet-status-observation",
+      "useCaseId": "automatic-account-reconciliation",
+      "scenarioId": "wallet-sync-status",
+      "state": "ready",
+      "flowSha256": "efe87784220b84191ea0ec77d3bb3561027c3150eec6ad97c62a6287c7953d1f",
+      "observed": {"entryTaps": 0, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": []
+    },
+    {
+      "id": "receive-entry",
+      "useCaseId": "receive-and-fund-night",
+      "scenarioId": "home-receive-send-blocked",
+      "state": "ready",
+      "flowSha256": "57a4038f207036aadba7847a46f006a5c2d928e61ba26a8a8f9c90d4dc11aab7",
+      "observed": {"entryTaps": 1, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "entry-tap", "label": "Receive"}
+      ]
+    },
+    {
+      "id": "send-blocked-entry",
+      "useCaseId": "send-night",
+      "scenarioId": "home-receive-send-blocked",
+      "state": "blocked",
+      "flowSha256": "57a4038f207036aadba7847a46f006a5c2d928e61ba26a8a8f9c90d4dc11aab7",
+      "observed": {"entryTaps": 1, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "entry-tap", "label": "Send"}
+      ]
+    },
+    {
+      "id": "did-create-and-copy",
+      "useCaseId": "did-inventory-and-creation",
+      "scenarioId": "did-inventory-copy",
+      "state": "ready",
+      "flowSha256": "7d940f9a06785103566d113b8d18cd8ebf875346c67b090366c1870736817261",
+      "observed": {"entryTaps": 1, "decisionScreens": 2, "authorizationPrompts": 1, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "entry-tap", "label": "Identity"},
+        {"kind": "decision-screen", "label": "Choose Create a DID"},
+        {"kind": "decision-screen", "label": "Choose Off-chain and create DID"},
+        {"kind": "authorization-prompt", "label": "Create DID invokes protected custody"}
+      ]
+    },
+    {
+      "id": "credential-offer-refusal",
+      "useCaseId": "oid4vci-issuance",
+      "scenarioId": "credential-offer-refusal",
+      "state": "refusal",
+      "flowSha256": "0d47038ac6ebcac165810af1bf607a8fb4be398c6fa0af13441ae4eea763c011",
+      "observed": {"entryTaps": 0, "decisionScreens": 1, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "decision-screen", "label": "Credential offer preview and refusal"}
+      ]
+    },
+    {
+      "id": "credential-presentation-refusal",
+      "useCaseId": "oid4vp-presentation",
+      "scenarioId": "credential-presentation-refusal",
+      "state": "refusal",
+      "flowSha256": "dcb2c2252820b679aad6cbd8e3526ceb6dc6ea5fbf05e7d03317060cff1677c5",
+      "observed": {"entryTaps": 0, "decisionScreens": 1, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "decision-screen", "label": "Presentation preview and refusal"}
+      ]
+    },
+    {
+      "id": "activity-entry",
+      "useCaseId": "activity-and-transaction-detail",
+      "scenarioId": "activity-fixture-history",
+      "state": "ready",
+      "flowSha256": "04a4135f4791b63f2ae002cb3903b1d30fdcd51749e6119c76725c032026fb98",
+      "observed": {"entryTaps": 1, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "entry-tap", "label": "Activity"}
+      ]
+    },
+    {
+      "id": "settings-backup-entry",
+      "useCaseId": "security-and-backup-settings",
+      "scenarioId": "settings-security-backup-entry",
+      "state": "blocked",
+      "flowSha256": "d648e9676711ee93389f8906784df2ef5612f7ff71c9826798137497b7a1885d",
+      "observed": {"entryTaps": 2, "decisionScreens": 0, "authorizationPrompts": 0, "routineManualSyncActions": 0},
+      "countedActions": [
+        {"kind": "entry-tap", "label": "Open global menu"},
+        {"kind": "entry-tap", "label": "Settings"}
+      ]
+    }
+  ]
+}

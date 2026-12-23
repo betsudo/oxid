@@ -2,15 +2,102 @@
 
 #![forbid(unsafe_code)]
 
+mod activity_page;
+#[cfg(any(target_os = "android", test))]
+mod android_platform;
+mod assets_page;
 mod brand;
+mod credential_inventory;
+#[cfg(feature = "standalone-deployment-profile")]
+mod deployment_profile;
+#[cfg(feature = "desktop-developer-pager-driver")]
+mod desktop_developer_pager_driver;
+#[cfg(feature = "desktop-test-click-driver")]
+mod desktop_test_driver;
+mod developer_notices;
+#[cfg(feature = "ui-profile-dev")]
+mod developer_tools;
+mod diagnostics;
+mod dids;
+mod header_menu;
+mod identity_management;
+mod identity_primitives;
+mod identity_scan;
 mod labels;
-mod profile_guard;
+mod network_compatibility;
+pub use network_compatibility::{
+    ComponentVersions, NetworkCheck, NetworkCompatibility, NetworkCompatibilityPage,
+    NetworkCompatibilityUi,
+};
 
+mod passport_vault;
+mod profile_guard;
+mod profile_quick_switcher;
+#[cfg(feature = "proof-benchmark")]
+mod proof_benchmark;
+mod receive;
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod screen_privacy;
+mod secret_mode;
+mod selected_realm_sync;
+mod send_recipient;
+mod settings_pages;
+use settings_pages::{SettingsAbout, SettingsSection, SettingsTasks};
+mod wallet_onboarding;
+mod wallet_realm_lifecycle;
+mod wallet_realm_sync_services;
+pub use wallet_realm_sync_services::{WalletAccountUiServices, WalletRealmSyncUiServices};
+#[cfg(feature = "preprod-observation")]
+mod wallet_root_recovery;
+
+use activity_page::{ActivityPage, PassportVaultActivitySection, RecentWalletActivity};
+#[cfg(target_os = "android")]
+pub use android_platform::{AndroidPlatformInitialization, App};
+use assets_page::{AssetsPage, load_account_page};
+#[cfg(test)]
+use assets_page::{
+    account_placeholder_recovery_required, has_protected_account, protected_account_placeholder,
+    wallet_account_activation_available, wallet_write_actions_available,
+};
 pub use brand::{BrandProfile, SecurityCopySnapshot, security_copy_snapshot};
+use credential_inventory::CredentialInventoryCard;
+#[cfg(feature = "standalone-deployment-profile")]
+use deployment_profile::DeploymentProfileCard;
+use developer_notices::{
+    DeveloperProfileBanner, PublicStandaloneGenesisBanner, SessionNoticeState,
+};
+pub use diagnostics::DiagnosticsUiServices;
+use dids::DidsPage;
+use identity_management::IdentityManagementPage;
+use identity_primitives::{IdentityEmptyState, IdentityReviewSheet};
+#[cfg(test)]
+use identity_scan::identity_scan_is_admitted;
+use identity_scan::{IdentityScanDependencies, IdentityScanSignals, start_identity_scan};
 #[cfg(feature = "ui-profile-dev")]
 pub use oxid_capabilities_application::CapabilityManifestContext;
+pub use passport_vault::{
+    PassportVaultContractCallRecoveryUiServices, PassportVaultContractCallUiServices,
+    PassportVaultLockUiServices, PassportVaultUiServices,
+};
+#[cfg(feature = "standalone-deployment-profile")]
+use receive::standalone_funding_action;
+use receive::{
+    default_receive_kind, grouped_address_preview, protected_receive_addresses,
+    public_export_message, receive_address_is_exportable, render_qr_svg,
+};
+use selected_realm_sync::action_watch::{
+    WalletActionWatchContext, WalletActionWatchStatus, reset_receive_watch, start_receive_watch,
+    use_action_watch_projection,
+};
+use send_recipient::{
+    SendWizardProgress, SendWizardStep, is_public_recipient_candidate, scanned_recipient_update,
+    start_recipient_scan,
+};
+use wallet_onboarding::{WalletOnboarding, WalletOnboardingIntent};
+#[cfg(feature = "preprod-observation")]
+use wallet_root_recovery::WalletRootRecoveryForm;
 
-use std::{fmt, future::Future, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, fmt, future::Future, sync::Arc, time::Duration};
 
 use dioxus::prelude::*;
 #[cfg(feature = "ui-profile-dev")]
@@ -24,41 +111,35 @@ use oxid_credential_application::{
     RevealCredentialClaimUseCase, ReverifyCredentialUseCase,
 };
 use oxid_diagnostics_application::{
-    CLEAR_LOCAL_DIAGNOSTICS_INTENT, ClearDiagnosticsCommand, ClearDiagnosticsUseCase,
-    DiagnosticSnapshotView, GetDiagnosticSnapshotUseCase,
+    ClearDiagnosticsUseCase, DiagnosticCode, DiagnosticEventSinkPort, DiagnosticSeverity,
+    GetDiagnosticSnapshotUseCase,
 };
 use oxid_identity_application::{
     CreateDidCommand, CreateDidUseCase, DeactivateDidCommand, DeactivateDidUseCase,
-    DidKeyAlgorithm, DidOperationConfirmation, DidOperationError, DidRecordQuery, DidRecordView,
-    DidUpdate, ForgetDidUseCase, ListDidRecordsQuery, ListDidRecordsUseCase, ResolveDidCommand,
-    ResolveDidUseCase, SignDidPayloadCommand, SignDidPayloadUseCase, UpdateDidCommand,
-    UpdateDidUseCase,
+    DeployDidCommand, DeployDidUseCase, DidDeploymentState, DidKeyAlgorithm, DidOperationError,
+    DidRecordQuery, DidRecordView, DidRefreshAvailability, DidUpdate, ForgetDidUseCase,
+    IdentityProfileId, ListDidRecordsQuery, ListDidRecordsUseCase, MidnightNetwork,
+    PUBLISH_DID_TO_TEST_ISSUER_INTENT, PublishDidCommand, PublishDidUseCase, ResolveDidCommand,
+    ResolveDidUseCase, SaveDidDetailsUseCase, SignDidPayloadCommand, SignDidPayloadUseCase,
+    UpdateDidCommand, UpdateDidUseCase,
 };
 use oxid_identity_domain::VerificationRelationship;
 use oxid_passport_vault_application::{
-    AUTHORIZE_PASSPORT_VAULT_CALL_INTENT, AuthorizePassportVaultCallCommand,
-    AuthorizePassportVaultCallUseCase, CLAIM_INTENT, CREATE_LOCK_INTENT,
-    CancelPassportVaultCallSubmissionUseCase, ClaimPassportVaultLockCommand,
-    ClaimPassportVaultLockUseCase, CreatePassportVaultLockCommand, CreatePassportVaultLockUseCase,
-    DEPOSIT_INTENT, DepositPassportVaultLockUseCase, GetPassportVaultCallSubmissionStatusUseCase,
-    GetPassportVaultCallUseCase, ListPassportVaultCallSubmissionsUseCase,
-    ListPassportVaultLocksUseCase, PassportVaultAmountCommand, PassportVaultCallPreviewView,
-    PassportVaultCallQuery, PassportVaultCallSubmissionStatusView, PassportVaultCallSubmissionView,
-    PassportVaultLockView, PassportVaultView, PreparePassportVaultCallAction,
-    PreparePassportVaultCallCommand, PreparePassportVaultCallUseCase,
-    ReadPassportVaultContractStateCommand, ReadPassportVaultContractStateUseCase,
-    ReconcilePassportVaultCallSubmissionUseCase, SUBMIT_PASSPORT_VAULT_CALL_INTENT,
-    SubmitPassportVaultCallCommand, SubmitPassportVaultCallUseCase, WITHDRAW_INTENT,
+    ClaimPassportVaultLockUseCase, CreatePassportVaultLockUseCase, DepositPassportVaultLockUseCase,
+    ListPassportVaultActivityUseCase, ListPassportVaultLocksUseCase, PassportVaultView,
     WithdrawPassportVaultLockUseCase,
 };
 use oxid_platform_ports::{
-    IdentityLinkIngressError, IdentityLinkIngressPort, PublicReceiveAddress, PublicTextExportError,
-    PublicTextExportPort, QrScanError, QrScannerPort, ScreenPrivacyPort,
+    IdentityLinkIngressError, IdentityLinkIngressPort, PublicDid, PublicReceiveAddress,
+    PublicTextExportError, PublicTextExportPort, QrScanError, QrScannerPort, ScreenPrivacyPort,
 };
+#[cfg(feature = "proof-benchmark")]
+use oxid_platform_ports::{ProcessResourceSamplerPort, UnavailableProcessResourceSampler};
 use oxid_presentation_application::{
     AcceptCredentialPresentationCommand, AcceptCredentialPresentationUseCase,
     CancelCredentialPresentationCommand, CancelCredentialPresentationUseCase,
-    CredentialPresentationError, CredentialPresentationView, PrepareCredentialPresentationCommand,
+    CredentialPresentationError, CredentialPresentationView,
+    ListCredentialPresentationActivityUseCase, PrepareCredentialPresentationCommand,
     PrepareCredentialPresentationUseCase, PresentationProtocolError,
     RefuseCredentialPresentationCommand, RefuseCredentialPresentationUseCase,
     RequestedPresentationClaimView,
@@ -66,66 +147,88 @@ use oxid_presentation_application::{
 use oxid_protocol_application::{
     AcceptCredentialIssuanceCommand, AcceptCredentialIssuanceUseCase,
     AcceptSelfIssuedAuthenticationCommand, AcceptSelfIssuedAuthenticationUseCase,
-    CredentialIssuanceError, CredentialIssuanceView, IdentityRequestKind,
-    IdentityRequestRoutingError, PrepareCredentialIssuanceCommand,
+    CredentialIssuanceError, CredentialIssuanceProfileQuery, CredentialIssuanceView,
+    IdentityRequestKind, IdentityRequestRoutingError, ListCredentialIssuanceActivityUseCase,
+    ListCredentialIssuancesUseCase, PrepareCredentialIssuanceCommand,
     PrepareCredentialIssuanceUseCase, PrepareSelfIssuedAuthenticationCommand,
     PrepareSelfIssuedAuthenticationUseCase, RefuseCredentialIssuanceCommand,
     RefuseCredentialIssuanceUseCase, RefuseSelfIssuedAuthenticationCommand,
     RefuseSelfIssuedAuthenticationUseCase, RouteIdentityRequestCommand,
     RouteIdentityRequestUseCase, SelfIssuedAuthenticationError, SelfIssuedAuthenticationView,
 };
+#[cfg(feature = "proof-benchmark")]
+use oxid_wallet_application::RunProofBenchmarkUseCase;
+#[cfg(test)]
+use oxid_wallet_application::WalletAddressView;
 use oxid_wallet_application::{
-    AuthorizeWalletDustRegistrationCommand, AuthorizeWalletDustRegistrationUseCase,
-    AuthorizeWalletTransferCommand, AuthorizeWalletTransferUseCase,
-    CancelWalletDustRegistrationSubmissionCommand, CancelWalletDustRegistrationSubmissionUseCase,
-    CancelWalletDustSyncUseCase, CancelWalletShieldedSyncUseCase,
-    CancelWalletTransferSubmissionUseCase, CompleteWalletRecoverySummary,
-    CreateWalletProfileCommand, CreateWalletProfileUseCase, DeriveWalletAccountCommand,
-    DeriveWalletAccountUseCase, EXPORT_COMPLETE_WALLET_BACKUP_SUMMARY,
+    AuthorizeWalletTransferCommand, AuthorizeWalletTransferUseCase, CancelWalletDustSyncUseCase,
+    CancelWalletOnboardingUseCase, CancelWalletShieldedSyncUseCase,
+    CancelWalletTransferSubmissionUseCase, CompleteWalletOnboardingUseCase,
+    CompleteWalletRecoverySummary, CreateWalletProfileCommand, CreateWalletProfileUseCase,
+    DeriveWalletAccountCommand, DeriveWalletAccountUseCase, EXPORT_COMPLETE_WALLET_BACKUP_SUMMARY,
     EXPORT_COMPLETE_WALLET_BACKUP_TITLE, ExportCompleteWalletBackupCommand,
     ExportCompleteWalletBackupUseCase, GetActiveWalletProfileUseCase, GetWalletAccountUseCase,
-    GetWalletBackupReceiptUseCase, GetWalletDustRegistrationCommand,
-    GetWalletDustRegistrationStatusCommand, GetWalletDustRegistrationStatusUseCase,
-    GetWalletDustRegistrationUseCase, GetWalletDustSyncStatusUseCase,
-    GetWalletSecurityStatusUseCase, GetWalletShieldedSyncStatusUseCase,
-    GetWalletTransferDraftUseCase, GetWalletTransferSubmissionStatusUseCase,
-    InitializeWalletSecurityUseCase, ListWalletNetworksUseCase, ListWalletProfilesUseCase,
-    ListWalletTransferSubmissionsUseCase, LockWalletUseCase, MAX_WALLET_RECOVERY_SECRET_CHARACTERS,
-    PortableWalletBackupDocumentError, PortableWalletBackupDocumentKind,
-    PortableWalletBackupDocumentPort, PrepareShieldedWalletTransferCommand,
-    PrepareShieldedWalletTransferUseCase, PrepareWalletDustRegistrationCommand,
-    PrepareWalletDustRegistrationUseCase, PrepareWalletTransferCommand,
-    PrepareWalletTransferUseCase, RECOVER_COMPLETE_WALLET_BACKUP_SUMMARY,
-    RECOVER_COMPLETE_WALLET_BACKUP_TITLE, RECOVER_PORTABLE_WALLET_BACKUP_SUMMARY,
-    RECOVER_PORTABLE_WALLET_BACKUP_TITLE, ReconcileWalletDustRegistrationSubmissionCommand,
-    ReconcileWalletDustRegistrationSubmissionUseCase, ReconcileWalletTransferSubmissionUseCase,
-    RecordWalletBackupReceiptUseCase, RecoverCompleteWalletBackupCommand,
-    RecoverCompleteWalletBackupUseCase, RecoverPortableWalletBackupCommand,
-    RecoverPortableWalletBackupUseCase, SelectWalletNetworkCommand, SelectWalletNetworkUseCase,
-    SelectWalletProfileCommand, SelectWalletProfileUseCase, SensitiveOperationConfirmation,
-    StartWalletDustSyncUseCase, StartWalletShieldedSyncUseCase,
-    SubmitWalletDustRegistrationCommand, SubmitWalletDustRegistrationUseCase,
-    SubmitWalletTransferCommand, SubmitWalletTransferUseCase, SyncWalletAccountUseCase,
-    UnlockWalletUseCase, WalletAccountError, WalletAccountPortError, WalletAccountQuery,
-    WalletAccountView, WalletAddressView, WalletBackupReceiptCommand, WalletBackupReceiptView,
-    WalletDustRegistrationAssetView, WalletDustRegistrationPreviewView,
-    WalletDustRegistrationSubmissionStatusView, WalletDustSyncCommand, WalletDustSyncView,
-    WalletNetworkListView, WalletProfileSecurityCommand, WalletProfileView, WalletRecoverySecret,
-    WalletSecurityStatusView, WalletShieldedSyncCommand, WalletShieldedSyncView,
-    WalletSyncStatusView, WalletTransferDraftQuery, WalletTransferPreviewView,
-    WalletTransferSubmissionQuery, WalletTransferSubmissionStatusView,
-    WalletTransferSubmissionView,
+    GetWalletBackupReceiptUseCase, GetWalletDustSyncStatusUseCase, GetWalletSecurityStatusUseCase,
+    GetWalletShieldedSyncStatusUseCase, GetWalletTransferDraftUseCase,
+    GetWalletTransferSubmissionStatusUseCase, InitializeWalletSecurityUseCase,
+    ListWalletNetworksUseCase, ListWalletProfilesUseCase, ListWalletTransferSubmissionsUseCase,
+    LockWalletUseCase, MAX_WALLET_RECOVERY_SECRET_CHARACTERS, PortableWalletBackupDocumentError,
+    PortableWalletBackupDocumentKind, PortableWalletBackupDocumentPort,
+    PrepareShieldedWalletTransferCommand, PrepareShieldedWalletTransferUseCase,
+    PrepareWalletOnboardingUseCase, PrepareWalletTransferCommand, PrepareWalletTransferUseCase,
+    RECOVER_COMPLETE_WALLET_BACKUP_SUMMARY, RECOVER_COMPLETE_WALLET_BACKUP_TITLE,
+    RECOVER_PORTABLE_WALLET_BACKUP_SUMMARY, RECOVER_PORTABLE_WALLET_BACKUP_TITLE,
+    ReconcileWalletTransferSubmissionUseCase, RecordWalletBackupReceiptUseCase,
+    RecoverCompleteWalletBackupCommand, RecoverCompleteWalletBackupUseCase,
+    RecoverPortableWalletBackupCommand, RecoverPortableWalletBackupUseCase,
+    SelectWalletNetworkCommand, SelectWalletNetworkUseCase, SelectWalletProfileCommand,
+    SelectWalletProfileUseCase, SelectedWalletRealmProjection, SelectedWalletRealmSyncCommand,
+    SelectedWalletRealmSyncView, SensitiveOperationConfirmation, StartWalletDustSyncUseCase,
+    StartWalletShieldedSyncUseCase, SubmitWalletTransferCommand, SubmitWalletTransferUseCase,
+    SyncWalletAccountUseCase, UnlockWalletUseCase, WalletAccountError, WalletAccountPortError,
+    WalletAccountQuery, WalletAccountSource, WalletAccountView, WalletBackupReceiptCommand,
+    WalletBackupReceiptView, WalletDustSyncView, WalletNetworkListView,
+    WalletProfileSecurityCommand, WalletProfileView, WalletRealmFamilyView, WalletRecoverySecret,
+    WalletSecurityStatusView, WalletShieldedSyncView, WalletSyncState, WalletSyncStatusView,
+    WalletTransferDraftQuery, WalletTransferPreviewView, WalletTransferSubmissionQuery,
+    WalletTransferSubmissionStatusView, WalletTransferSubmissionView,
 };
-use zeroize::Zeroizing;
+#[cfg(feature = "preprod-observation")]
+use oxid_wallet_application::{
+    RECOVER_WALLET_ROOT_SUMMARY, RECOVER_WALLET_ROOT_TITLE, RecoverWalletRootCommand,
+    RecoverWalletRootUseCase, WalletRootSeed,
+};
+use zeroize::{Zeroize, Zeroizing};
 
+#[cfg(feature = "ui-profile-dev")]
+use developer_tools::{
+    DeveloperCapabilitiesPage, DeveloperProofBenchmarkPage, DeveloperSectionNav,
+    DeveloperSectionPager, DeveloperToolsHub, is_developer_route, is_developer_section,
+};
+#[cfg(feature = "ui-profile-dev")]
+use diagnostics::DeveloperDiagnosticsPage;
+use diagnostics::DiagnosticsPage;
+use header_menu::{GlobalApplicationMenu, GlobalMenuAction, GlobalMenuTrigger, HeaderMenu};
 use labels as ui;
+use passport_vault::PassportVaultPage;
+use profile_quick_switcher::{ProfilePage, ProfileSwitcherMenu, profile_switch_is_allowed};
+use secret_mode::{SecretModeController, SessionPrivacyCard};
+#[cfg(test)]
+use selected_realm_sync::{
+    dust_progress_percent, dust_sync_note, non_native_shielded_balances, selected_realm_chain_tip,
+    selected_realm_dust_balance, selected_realm_dust_note, selected_realm_provenance,
+    selected_realm_sync_progress, selected_realm_sync_state, shielded_progress_percent,
+    shielded_sync_note,
+};
+use wallet_realm_lifecycle::{WalletRealmLifecycleWake, WalletRealmProjectionWake};
 
 const BASE_STYLES: &str = include_str!("../assets/styles.css");
-const DUST_REGISTRATION_CARD_ACCESSIBLE_LABEL: &str = "Protected DUST registration";
-const DUST_REGISTRATION_AUTHORIZE_ACCESSIBLE_LABEL: &str = "Authorize DUST registration";
-const DUST_REGISTRATION_SUBMIT_ACCESSIBLE_LABEL: &str = "Register on Midnight";
-const DUST_REGISTRATION_RECONCILE_ACCESSIBLE_LABEL: &str =
-    "Reconcile DUST registration with Midnight";
+const CREDENTIAL_ISSUANCE_TERMINAL_ERROR_STATUS: &str =
+    "Credential issuance terminal error: protocol unavailable";
+const CREDENTIAL_ISSUANCE_PROTOCOL_ERROR_STATUS: &str =
+    "Credential issuance protocol error: protocol unavailable";
+const NATIVE_SHIELDED_NIGHT_TOKEN_TYPE: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
 #[cfg(not(target_arch = "wasm32"))]
 const UI_BLOCKING_TASK_STACK_BYTES: usize = 8 * 1024 * 1024;
 
@@ -186,7 +289,14 @@ where
     Output: Send + 'static,
     Operation: Future<Output = Output> + Send + 'static,
 {
-    run_ui_blocking(move || futures::executor::block_on(operation)).await
+    run_ui_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| UiBlockingTaskError::WorkerUnavailable)?;
+        Ok(runtime.block_on(operation))
+    })
+    .await?
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -204,8 +314,19 @@ where
 /// Incoming capabilities made available to Dioxus by the composition root.
 #[derive(Clone)]
 pub struct WalletUiServices {
+    proof_service_settings: Option<Arc<dyn oxid_platform_ports::ProofServiceSettingsPort>>,
+    #[cfg(target_os = "android")]
+    android_platform_initializer:
+        Option<Arc<dyn Fn() -> AndroidPlatformInitialization + Send + Sync + 'static>>,
+    #[cfg(feature = "standalone-deployment-profile")]
+    deployment_profile: Option<Arc<dyn oxid_capabilities_application::GetDeploymentProfileUseCase>>,
     #[cfg(feature = "ui-profile-dev")]
     developer_capabilities: Vec<CapabilityView>,
+    #[cfg(feature = "proof-benchmark")]
+    proof_benchmark: Option<Arc<dyn RunProofBenchmarkUseCase>>,
+    #[cfg(feature = "proof-benchmark")]
+    process_resource_sampler: Arc<dyn ProcessResourceSamplerPort>,
+    diagnostic_events: Arc<dyn DiagnosticEventSinkPort>,
     get_diagnostic_snapshot: Arc<dyn GetDiagnosticSnapshotUseCase>,
     clear_diagnostics: Arc<dyn ClearDiagnosticsUseCase>,
     qr_scanner: Arc<dyn QrScannerPort>,
@@ -227,23 +348,19 @@ pub struct WalletUiServices {
     recover_portable_wallet_backup: Arc<dyn RecoverPortableWalletBackupUseCase>,
     export_complete_wallet_backup: Arc<dyn ExportCompleteWalletBackupUseCase>,
     recover_complete_wallet_backup: Arc<dyn RecoverCompleteWalletBackupUseCase>,
+    wallet_onboarding: Option<WalletOnboardingUiServices>,
+    #[cfg(feature = "preprod-observation")]
+    wallet_root_recovery: Option<WalletRootRecoveryUiServices>,
     list_wallet_networks: Arc<dyn ListWalletNetworksUseCase>,
     select_wallet_network: Arc<dyn SelectWalletNetworkUseCase>,
     derive_wallet_account: Arc<dyn DeriveWalletAccountUseCase>,
     get_wallet_account: Arc<dyn GetWalletAccountUseCase>,
     sync_wallet_account: Arc<dyn SyncWalletAccountUseCase>,
+    realm_sync: WalletRealmSyncUiServices,
     get_wallet_dust_sync_status: Arc<dyn GetWalletDustSyncStatusUseCase>,
     start_wallet_dust_sync: Arc<dyn StartWalletDustSyncUseCase>,
     cancel_wallet_dust_sync: Arc<dyn CancelWalletDustSyncUseCase>,
-    prepare_wallet_dust_registration: Arc<dyn PrepareWalletDustRegistrationUseCase>,
-    authorize_wallet_dust_registration: Arc<dyn AuthorizeWalletDustRegistrationUseCase>,
-    submit_wallet_dust_registration: Arc<dyn SubmitWalletDustRegistrationUseCase>,
-    get_wallet_dust_registration: Arc<dyn GetWalletDustRegistrationUseCase>,
-    get_wallet_dust_registration_status: Arc<dyn GetWalletDustRegistrationStatusUseCase>,
-    cancel_wallet_dust_registration_submission:
-        Arc<dyn CancelWalletDustRegistrationSubmissionUseCase>,
-    reconcile_wallet_dust_registration_submission:
-        Arc<dyn ReconcileWalletDustRegistrationSubmissionUseCase>,
+    wallet_dust_settlement: WalletDustSettlementUiServices,
     get_wallet_shielded_sync_status: Arc<dyn GetWalletShieldedSyncStatusUseCase>,
     start_wallet_shielded_sync: Arc<dyn StartWalletShieldedSyncUseCase>,
     cancel_wallet_shielded_sync: Arc<dyn CancelWalletShieldedSyncUseCase>,
@@ -257,8 +374,11 @@ pub struct WalletUiServices {
     list_wallet_transfer_submissions: Arc<dyn ListWalletTransferSubmissionsUseCase>,
     reconcile_wallet_transfer_submission: Arc<dyn ReconcileWalletTransferSubmissionUseCase>,
     create_did: Arc<dyn CreateDidUseCase>,
+    deploy_did: Arc<dyn DeployDidUseCase>,
     resolve_did: Arc<dyn ResolveDidUseCase>,
     list_did_records: Arc<dyn ListDidRecordsUseCase>,
+    save_did_details: Arc<dyn SaveDidDetailsUseCase>,
+    publish_did: Option<Arc<dyn PublishDidUseCase>>,
     update_did: Arc<dyn UpdateDidUseCase>,
     deactivate_did: Arc<dyn DeactivateDidUseCase>,
     sign_did_payload: Arc<dyn SignDidPayloadUseCase>,
@@ -274,17 +394,22 @@ pub struct WalletUiServices {
     prepare_credential_issuance: Arc<dyn PrepareCredentialIssuanceUseCase>,
     accept_credential_issuance: Arc<dyn AcceptCredentialIssuanceUseCase>,
     refuse_credential_issuance: Arc<dyn RefuseCredentialIssuanceUseCase>,
+    list_credential_issuances: Arc<dyn ListCredentialIssuancesUseCase>,
+    list_credential_issuance_activity: Arc<dyn ListCredentialIssuanceActivityUseCase>,
     standalone_credential_offer: Option<String>,
+    credential_issuance_ready: bool,
     prepare_credential_presentation: Arc<dyn PrepareCredentialPresentationUseCase>,
     accept_credential_presentation: Arc<dyn AcceptCredentialPresentationUseCase>,
     cancel_credential_presentation: Arc<dyn CancelCredentialPresentationUseCase>,
     refuse_credential_presentation: Arc<dyn RefuseCredentialPresentationUseCase>,
+    list_credential_presentation_activity: Arc<dyn ListCredentialPresentationActivityUseCase>,
     standalone_openid4vp_request: Option<String>,
     prepare_self_issued_authentication: Arc<dyn PrepareSelfIssuedAuthenticationUseCase>,
     accept_self_issued_authentication: Arc<dyn AcceptSelfIssuedAuthenticationUseCase>,
     refuse_self_issued_authentication: Arc<dyn RefuseSelfIssuedAuthenticationUseCase>,
     standalone_self_issued_request: Option<String>,
     list_passport_vault_locks: Arc<dyn ListPassportVaultLocksUseCase>,
+    list_passport_vault_activity: Arc<dyn ListPassportVaultActivityUseCase>,
     create_passport_vault_lock: Arc<dyn CreatePassportVaultLockUseCase>,
     deposit_passport_vault_lock: Arc<dyn DepositPassportVaultLockUseCase>,
     claim_passport_vault_lock: Arc<dyn ClaimPassportVaultLockUseCase>,
@@ -293,133 +418,11 @@ pub struct WalletUiServices {
     passport_vault_contract_calls: PassportVaultContractCallUiServices,
 }
 
-/// Process-local, payload-free diagnostic use cases consumed by the
-/// Diagnostics page.
-pub struct DiagnosticsUiServices {
-    get: Arc<dyn GetDiagnosticSnapshotUseCase>,
-    clear: Arc<dyn ClearDiagnosticsUseCase>,
-}
-
-impl DiagnosticsUiServices {
-    #[must_use]
-    pub const fn new(
-        get: Arc<dyn GetDiagnosticSnapshotUseCase>,
-        clear: Arc<dyn ClearDiagnosticsUseCase>,
-    ) -> Self {
-        Self { get, clear }
-    }
-}
-
-/// Product-specific Passport Vault capabilities consumed only by the Vault page.
-pub struct PassportVaultUiServices {
-    list: Arc<dyn ListPassportVaultLocksUseCase>,
-    create: Arc<dyn CreatePassportVaultLockUseCase>,
-    deposit: Arc<dyn DepositPassportVaultLockUseCase>,
-    claim: Arc<dyn ClaimPassportVaultLockUseCase>,
-    withdraw: Arc<dyn WithdrawPassportVaultLockUseCase>,
-    state_persistence: String,
-    contract_calls: PassportVaultContractCallUiServices,
-}
-
-impl PassportVaultUiServices {
-    #[must_use]
-    pub fn new(
-        list: Arc<dyn ListPassportVaultLocksUseCase>,
-        create: Arc<dyn CreatePassportVaultLockUseCase>,
-        deposit: Arc<dyn DepositPassportVaultLockUseCase>,
-        claim: Arc<dyn ClaimPassportVaultLockUseCase>,
-        withdraw: Arc<dyn WithdrawPassportVaultLockUseCase>,
-        state_persistence: impl Into<String>,
-        contract_calls: PassportVaultContractCallUiServices,
-    ) -> Self {
-        Self {
-            list,
-            create,
-            deposit,
-            claim,
-            withdraw,
-            state_persistence: state_persistence.into(),
-            contract_calls,
-        }
-    }
-}
-
-/// Public recovery operations for a retained or ambiguously submitted vault call.
-pub struct PassportVaultContractCallRecoveryUiServices {
-    get_draft: Arc<dyn GetPassportVaultCallUseCase>,
-    get_status: Arc<dyn GetPassportVaultCallSubmissionStatusUseCase>,
-    cancel: Arc<dyn CancelPassportVaultCallSubmissionUseCase>,
-    list: Arc<dyn ListPassportVaultCallSubmissionsUseCase>,
-    reconcile: Arc<dyn ReconcilePassportVaultCallSubmissionUseCase>,
-}
-
-impl PassportVaultContractCallRecoveryUiServices {
-    #[must_use]
-    pub fn new(
-        get_draft: Arc<dyn GetPassportVaultCallUseCase>,
-        get_status: Arc<dyn GetPassportVaultCallSubmissionStatusUseCase>,
-        cancel: Arc<dyn CancelPassportVaultCallSubmissionUseCase>,
-        list: Arc<dyn ListPassportVaultCallSubmissionsUseCase>,
-        reconcile: Arc<dyn ReconcilePassportVaultCallSubmissionUseCase>,
-    ) -> Self {
-        Self {
-            get_draft,
-            get_status,
-            cancel,
-            list,
-            reconcile,
-        }
-    }
-}
-
-/// Production-shaped Passport Vault call lifecycle exposed to the mobile page.
-#[derive(Clone)]
-pub struct PassportVaultContractCallUiServices {
-    read_state: Arc<dyn ReadPassportVaultContractStateUseCase>,
-    prepare: Arc<dyn PreparePassportVaultCallUseCase>,
-    authorize: Arc<dyn AuthorizePassportVaultCallUseCase>,
-    submit: Arc<dyn SubmitPassportVaultCallUseCase>,
-    get_draft: Arc<dyn GetPassportVaultCallUseCase>,
-    get_status: Arc<dyn GetPassportVaultCallSubmissionStatusUseCase>,
-    cancel: Arc<dyn CancelPassportVaultCallSubmissionUseCase>,
-    list: Arc<dyn ListPassportVaultCallSubmissionsUseCase>,
-    reconcile: Arc<dyn ReconcilePassportVaultCallSubmissionUseCase>,
-    mode: String,
-    configured_contract_address_hex: Option<String>,
-}
-
-impl PassportVaultContractCallUiServices {
-    #[must_use]
-    pub fn new(
-        read_state: Arc<dyn ReadPassportVaultContractStateUseCase>,
-        prepare: Arc<dyn PreparePassportVaultCallUseCase>,
-        authorize: Arc<dyn AuthorizePassportVaultCallUseCase>,
-        submit: Arc<dyn SubmitPassportVaultCallUseCase>,
-        recovery: PassportVaultContractCallRecoveryUiServices,
-        mode: impl Into<String>,
-        configured_contract_address_hex: Option<String>,
-    ) -> Self {
-        Self {
-            read_state,
-            prepare,
-            authorize,
-            submit,
-            get_draft: recovery.get_draft,
-            get_status: recovery.get_status,
-            cancel: recovery.cancel,
-            list: recovery.list,
-            reconcile: recovery.reconcile,
-            mode: mode.into(),
-            configured_contract_address_hex,
-        }
-    }
-}
-
 /// Runtime wallet flows kept separate from profile, security, and identity
 /// service bundles at the incoming composition boundary.
 pub struct WalletOperationalUiServices {
     dust: WalletDustSyncUiServices,
-    dust_registration: WalletDustRegistrationUiServices,
+    dust_settlement: WalletDustSettlementUiServices,
     shielded: WalletShieldedSyncUiServices,
     transactions: WalletTransactionUiServices,
     vault: PassportVaultUiServices,
@@ -429,14 +432,14 @@ impl WalletOperationalUiServices {
     #[must_use]
     pub const fn new(
         dust: WalletDustSyncUiServices,
-        dust_registration: WalletDustRegistrationUiServices,
+        dust_settlement: WalletDustSettlementUiServices,
         shielded: WalletShieldedSyncUiServices,
         transactions: WalletTransactionUiServices,
         vault: PassportVaultUiServices,
     ) -> Self {
         Self {
             dust,
-            dust_registration,
+            dust_settlement,
             shielded,
             transactions,
             vault,
@@ -444,11 +447,19 @@ impl WalletOperationalUiServices {
     }
 }
 
+pub use selected_realm_sync::dust_authorization::{
+    WalletDustProtectedReview, WalletDustSettlementProjection, WalletDustSettlementSubscription,
+    WalletDustSettlementUiPort, WalletDustSettlementUiServices,
+};
+
 /// DID inventory and resolution use cases consumed by the DIDs page.
 pub struct DidUiServices {
     create_did: Arc<dyn CreateDidUseCase>,
+    deploy_did: Arc<dyn DeployDidUseCase>,
     resolve_did: Arc<dyn ResolveDidUseCase>,
     list_did_records: Arc<dyn ListDidRecordsUseCase>,
+    save_did_details: Arc<dyn SaveDidDetailsUseCase>,
+    publish_did: Option<Arc<dyn PublishDidUseCase>>,
     update_did: Arc<dyn UpdateDidUseCase>,
     deactivate_did: Arc<dyn DeactivateDidUseCase>,
     sign_did_payload: Arc<dyn SignDidPayloadUseCase>,
@@ -468,11 +479,15 @@ pub struct CredentialUiServices {
     prepare_credential_issuance: Arc<dyn PrepareCredentialIssuanceUseCase>,
     accept_credential_issuance: Arc<dyn AcceptCredentialIssuanceUseCase>,
     refuse_credential_issuance: Arc<dyn RefuseCredentialIssuanceUseCase>,
+    list_credential_issuances: Arc<dyn ListCredentialIssuancesUseCase>,
+    list_credential_issuance_activity: Arc<dyn ListCredentialIssuanceActivityUseCase>,
     standalone_credential_offer: Option<String>,
+    credential_issuance_ready: bool,
     prepare_credential_presentation: Arc<dyn PrepareCredentialPresentationUseCase>,
     accept_credential_presentation: Arc<dyn AcceptCredentialPresentationUseCase>,
     cancel_credential_presentation: Arc<dyn CancelCredentialPresentationUseCase>,
     refuse_credential_presentation: Arc<dyn RefuseCredentialPresentationUseCase>,
+    list_credential_presentation_activity: Arc<dyn ListCredentialPresentationActivityUseCase>,
     standalone_openid4vp_request: Option<String>,
 }
 
@@ -509,7 +524,10 @@ pub struct CredentialIssuanceUiServices {
     prepare_credential_issuance: Arc<dyn PrepareCredentialIssuanceUseCase>,
     accept_credential_issuance: Arc<dyn AcceptCredentialIssuanceUseCase>,
     refuse_credential_issuance: Arc<dyn RefuseCredentialIssuanceUseCase>,
+    list_credential_issuances: Arc<dyn ListCredentialIssuancesUseCase>,
+    list_credential_issuance_activity: Arc<dyn ListCredentialIssuanceActivityUseCase>,
     standalone_credential_offer: Option<String>,
+    credential_issuance_ready: bool,
 }
 
 /// Consent-driven OpenID4VP capabilities consumed by the Credentials page.
@@ -518,6 +536,7 @@ pub struct CredentialPresentationUiServices {
     accept: Arc<dyn AcceptCredentialPresentationUseCase>,
     cancel: Arc<dyn CancelCredentialPresentationUseCase>,
     refuse: Arc<dyn RefuseCredentialPresentationUseCase>,
+    activity: Arc<dyn ListCredentialPresentationActivityUseCase>,
     standalone_request: Option<String>,
 }
 
@@ -528,6 +547,7 @@ impl CredentialPresentationUiServices {
         accept: Arc<dyn AcceptCredentialPresentationUseCase>,
         cancel: Arc<dyn CancelCredentialPresentationUseCase>,
         refuse: Arc<dyn RefuseCredentialPresentationUseCase>,
+        activity: Arc<dyn ListCredentialPresentationActivityUseCase>,
         standalone_request: Option<String>,
     ) -> Self {
         Self {
@@ -535,6 +555,7 @@ impl CredentialPresentationUiServices {
             accept,
             cancel,
             refuse,
+            activity,
             standalone_request,
         }
     }
@@ -593,13 +614,19 @@ impl CredentialIssuanceUiServices {
         prepare_credential_issuance: Arc<dyn PrepareCredentialIssuanceUseCase>,
         accept_credential_issuance: Arc<dyn AcceptCredentialIssuanceUseCase>,
         refuse_credential_issuance: Arc<dyn RefuseCredentialIssuanceUseCase>,
+        list_credential_issuances: Arc<dyn ListCredentialIssuancesUseCase>,
+        list_credential_issuance_activity: Arc<dyn ListCredentialIssuanceActivityUseCase>,
         standalone_credential_offer: Option<String>,
+        credential_issuance_ready: bool,
     ) -> Self {
         Self {
             prepare_credential_issuance,
             accept_credential_issuance,
             refuse_credential_issuance,
+            list_credential_issuances,
+            list_credential_issuance_activity,
             standalone_credential_offer,
+            credential_issuance_ready,
         }
     }
 }
@@ -624,11 +651,15 @@ impl CredentialUiServices {
             prepare_credential_issuance: issuance.prepare_credential_issuance,
             accept_credential_issuance: issuance.accept_credential_issuance,
             refuse_credential_issuance: issuance.refuse_credential_issuance,
+            list_credential_issuances: issuance.list_credential_issuances,
+            list_credential_issuance_activity: issuance.list_credential_issuance_activity,
             standalone_credential_offer: issuance.standalone_credential_offer,
+            credential_issuance_ready: issuance.credential_issuance_ready,
             prepare_credential_presentation: presentation.prepare,
             accept_credential_presentation: presentation.accept,
             cancel_credential_presentation: presentation.cancel,
             refuse_credential_presentation: presentation.refuse,
+            list_credential_presentation_activity: presentation.activity,
             standalone_openid4vp_request: presentation.standalone_request,
         }
     }
@@ -685,8 +716,10 @@ impl DidUiServices {
     #[must_use]
     pub const fn new(
         create_did: Arc<dyn CreateDidUseCase>,
+        deploy_did: Arc<dyn DeployDidUseCase>,
         resolve_did: Arc<dyn ResolveDidUseCase>,
         list_did_records: Arc<dyn ListDidRecordsUseCase>,
+        save_did_details: Arc<dyn SaveDidDetailsUseCase>,
         update_did: Arc<dyn UpdateDidUseCase>,
         deactivate_did: Arc<dyn DeactivateDidUseCase>,
         sign_did_payload: Arc<dyn SignDidPayloadUseCase>,
@@ -694,13 +727,22 @@ impl DidUiServices {
     ) -> Self {
         Self {
             create_did,
+            deploy_did,
             resolve_did,
             list_did_records,
+            save_did_details,
+            publish_did: None,
             update_did,
             deactivate_did,
             sign_did_payload,
             forget_did,
         }
+    }
+
+    #[must_use]
+    pub fn with_publisher(mut self, publish_did: Option<Arc<dyn PublishDidUseCase>>) -> Self {
+        self.publish_did = publish_did;
+        self
     }
 }
 
@@ -736,6 +778,55 @@ pub struct WalletSecurityUiServices {
     unlock_wallet: Arc<dyn UnlockWalletUseCase>,
     lock_wallet: Arc<dyn LockWalletUseCase>,
     backup: WalletBackupUiServices,
+    onboarding: Option<WalletOnboardingUiServices>,
+    #[cfg(feature = "preprod-observation")]
+    root_recovery: Option<WalletRootRecoveryUiServices>,
+}
+
+/// Secret-safe private-wallet onboarding supplied by composition.
+#[derive(Clone)]
+pub struct WalletOnboardingUiServices {
+    network_id: String,
+    prepare: Arc<dyn PrepareWalletOnboardingUseCase>,
+    complete: Arc<dyn CompleteWalletOnboardingUseCase>,
+    cancel: Arc<dyn CancelWalletOnboardingUseCase>,
+}
+
+impl WalletOnboardingUiServices {
+    #[must_use]
+    pub fn new(
+        network_id: String,
+        prepare: Arc<dyn PrepareWalletOnboardingUseCase>,
+        complete: Arc<dyn CompleteWalletOnboardingUseCase>,
+        cancel: Arc<dyn CancelWalletOnboardingUseCase>,
+    ) -> Self {
+        Self {
+            network_id,
+            prepare,
+            complete,
+            cancel,
+        }
+    }
+}
+
+/// Explicit owner-root recovery capability supplied only by an authenticated,
+/// observation-only production deployment composition.
+#[cfg(feature = "preprod-observation")]
+#[derive(Clone)]
+pub struct WalletRootRecoveryUiServices {
+    network_id: String,
+    recover: Arc<dyn RecoverWalletRootUseCase>,
+}
+
+#[cfg(feature = "preprod-observation")]
+impl WalletRootRecoveryUiServices {
+    #[must_use]
+    pub fn new(network_id: String, recover: Arc<dyn RecoverWalletRootUseCase>) -> Self {
+        Self {
+            network_id,
+            recover,
+        }
+    }
 }
 
 /// Complete and legacy custody-only backup use cases plus native document transport.
@@ -784,38 +875,23 @@ impl WalletSecurityUiServices {
             unlock_wallet,
             lock_wallet,
             backup,
+            onboarding: None,
+            #[cfg(feature = "preprod-observation")]
+            root_recovery: None,
         }
     }
-}
 
-/// Midnight account use cases consumed by the Assets page.
-pub struct WalletAccountUiServices {
-    list_wallet_networks: Arc<dyn ListWalletNetworksUseCase>,
-    select_wallet_network: Arc<dyn SelectWalletNetworkUseCase>,
-    derive_wallet_account: Arc<dyn DeriveWalletAccountUseCase>,
-    get_wallet_account: Arc<dyn GetWalletAccountUseCase>,
-    sync_wallet_account: Arc<dyn SyncWalletAccountUseCase>,
-    public_text_exporter: Arc<dyn PublicTextExportPort>,
-}
-
-impl WalletAccountUiServices {
     #[must_use]
-    pub const fn new(
-        list_wallet_networks: Arc<dyn ListWalletNetworksUseCase>,
-        select_wallet_network: Arc<dyn SelectWalletNetworkUseCase>,
-        derive_wallet_account: Arc<dyn DeriveWalletAccountUseCase>,
-        get_wallet_account: Arc<dyn GetWalletAccountUseCase>,
-        sync_wallet_account: Arc<dyn SyncWalletAccountUseCase>,
-        public_text_exporter: Arc<dyn PublicTextExportPort>,
-    ) -> Self {
-        Self {
-            list_wallet_networks,
-            select_wallet_network,
-            derive_wallet_account,
-            get_wallet_account,
-            sync_wallet_account,
-            public_text_exporter,
-        }
+    pub fn with_onboarding(mut self, onboarding: WalletOnboardingUiServices) -> Self {
+        self.onboarding = Some(onboarding);
+        self
+    }
+
+    #[cfg(feature = "preprod-observation")]
+    #[must_use]
+    pub fn with_root_recovery(mut self, recovery: WalletRootRecoveryUiServices) -> Self {
+        self.root_recovery = Some(recovery);
+        self
     }
 }
 
@@ -837,66 +913,6 @@ impl WalletDustSyncUiServices {
             get_wallet_dust_sync_status,
             start_wallet_dust_sync,
             cancel_wallet_dust_sync,
-        }
-    }
-}
-
-/// Protected DUST-key registration lifecycle consumed beside account sync.
-///
-/// This remains separate from transfer preparation and submission so an
-/// incoming adapter cannot accidentally present registration as a payment.
-pub struct WalletDustRegistrationUiServices {
-    prepare: Arc<dyn PrepareWalletDustRegistrationUseCase>,
-    authorize: Arc<dyn AuthorizeWalletDustRegistrationUseCase>,
-    submit: Arc<dyn SubmitWalletDustRegistrationUseCase>,
-    get: Arc<dyn GetWalletDustRegistrationUseCase>,
-    get_status: Arc<dyn GetWalletDustRegistrationStatusUseCase>,
-    cancel: Arc<dyn CancelWalletDustRegistrationSubmissionUseCase>,
-    reconcile: Arc<dyn ReconcileWalletDustRegistrationSubmissionUseCase>,
-}
-
-/// Public recovery operations for a retained or ambiguously submitted DUST
-/// registration.
-pub struct WalletDustRegistrationRecoveryUiServices {
-    get: Arc<dyn GetWalletDustRegistrationUseCase>,
-    get_status: Arc<dyn GetWalletDustRegistrationStatusUseCase>,
-    cancel: Arc<dyn CancelWalletDustRegistrationSubmissionUseCase>,
-    reconcile: Arc<dyn ReconcileWalletDustRegistrationSubmissionUseCase>,
-}
-
-impl WalletDustRegistrationRecoveryUiServices {
-    #[must_use]
-    pub const fn new(
-        get: Arc<dyn GetWalletDustRegistrationUseCase>,
-        get_status: Arc<dyn GetWalletDustRegistrationStatusUseCase>,
-        cancel: Arc<dyn CancelWalletDustRegistrationSubmissionUseCase>,
-        reconcile: Arc<dyn ReconcileWalletDustRegistrationSubmissionUseCase>,
-    ) -> Self {
-        Self {
-            get,
-            get_status,
-            cancel,
-            reconcile,
-        }
-    }
-}
-
-impl WalletDustRegistrationUiServices {
-    #[must_use]
-    pub fn new(
-        prepare: Arc<dyn PrepareWalletDustRegistrationUseCase>,
-        authorize: Arc<dyn AuthorizeWalletDustRegistrationUseCase>,
-        submit: Arc<dyn SubmitWalletDustRegistrationUseCase>,
-        recovery: WalletDustRegistrationRecoveryUiServices,
-    ) -> Self {
-        Self {
-            prepare,
-            authorize,
-            submit,
-            get: recovery.get,
-            get_status: recovery.get_status,
-            cancel: recovery.cancel,
-            reconcile: recovery.reconcile,
         }
     }
 }
@@ -1001,6 +1017,15 @@ impl WalletTransactionUiServices {
 
 impl WalletUiServices {
     #[must_use]
+    pub fn with_proof_service_settings(
+        mut self,
+        settings: Option<Arc<dyn oxid_platform_ports::ProofServiceSettingsPort>>,
+    ) -> Self {
+        self.proof_service_settings = settings;
+        self
+    }
+
+    #[must_use]
     pub fn new(
         profiles: WalletProfileUiServices,
         security: WalletSecurityUiServices,
@@ -1011,7 +1036,7 @@ impl WalletUiServices {
         screen_privacy: Arc<dyn ScreenPrivacyPort>,
     ) -> Self {
         let dust = operations.dust;
-        let dust_registration = operations.dust_registration;
+        let dust_settlement = operations.dust_settlement;
         let shielded = operations.shielded;
         let transactions = operations.transactions;
         let vault = operations.vault;
@@ -1020,8 +1045,18 @@ impl WalletUiServices {
         let authentication = identity.authentication;
         let ingress = identity.ingress;
         Self {
+            proof_service_settings: None,
+            #[cfg(target_os = "android")]
+            android_platform_initializer: None,
+            #[cfg(feature = "standalone-deployment-profile")]
+            deployment_profile: None,
             #[cfg(feature = "ui-profile-dev")]
             developer_capabilities: Vec::new(),
+            #[cfg(feature = "proof-benchmark")]
+            proof_benchmark: None,
+            #[cfg(feature = "proof-benchmark")]
+            process_resource_sampler: Arc::new(UnavailableProcessResourceSampler),
+            diagnostic_events: diagnostics.events,
             get_diagnostic_snapshot: diagnostics.get,
             clear_diagnostics: diagnostics.clear,
             qr_scanner: ingress.qr_scanner,
@@ -1043,21 +1078,19 @@ impl WalletUiServices {
             recover_portable_wallet_backup: security.backup.recover_custody,
             export_complete_wallet_backup: security.backup.export_complete,
             recover_complete_wallet_backup: security.backup.recover_complete,
+            wallet_onboarding: security.onboarding,
+            #[cfg(feature = "preprod-observation")]
+            wallet_root_recovery: security.root_recovery,
             list_wallet_networks: account.list_wallet_networks,
             select_wallet_network: account.select_wallet_network,
             derive_wallet_account: account.derive_wallet_account,
             get_wallet_account: account.get_wallet_account,
             sync_wallet_account: account.sync_wallet_account,
+            realm_sync: account.realm_sync,
             get_wallet_dust_sync_status: dust.get_wallet_dust_sync_status,
             start_wallet_dust_sync: dust.start_wallet_dust_sync,
             cancel_wallet_dust_sync: dust.cancel_wallet_dust_sync,
-            prepare_wallet_dust_registration: dust_registration.prepare,
-            authorize_wallet_dust_registration: dust_registration.authorize,
-            submit_wallet_dust_registration: dust_registration.submit,
-            get_wallet_dust_registration: dust_registration.get,
-            get_wallet_dust_registration_status: dust_registration.get_status,
-            cancel_wallet_dust_registration_submission: dust_registration.cancel,
-            reconcile_wallet_dust_registration_submission: dust_registration.reconcile,
+            wallet_dust_settlement: dust_settlement,
             get_wallet_shielded_sync_status: shielded.get_wallet_shielded_sync_status,
             start_wallet_shielded_sync: shielded.start_wallet_shielded_sync,
             cancel_wallet_shielded_sync: shielded.cancel_wallet_shielded_sync,
@@ -1072,8 +1105,11 @@ impl WalletUiServices {
             list_wallet_transfer_submissions: transactions.list_wallet_transfer_submissions,
             reconcile_wallet_transfer_submission: transactions.reconcile_wallet_transfer_submission,
             create_did: dids.create_did,
+            deploy_did: dids.deploy_did,
             resolve_did: dids.resolve_did,
             list_did_records: dids.list_did_records,
+            save_did_details: dids.save_did_details,
+            publish_did: dids.publish_did,
             update_did: dids.update_did,
             deactivate_did: dids.deactivate_did,
             sign_did_payload: dids.sign_did_payload,
@@ -1089,17 +1125,23 @@ impl WalletUiServices {
             prepare_credential_issuance: credentials.prepare_credential_issuance,
             accept_credential_issuance: credentials.accept_credential_issuance,
             refuse_credential_issuance: credentials.refuse_credential_issuance,
+            list_credential_issuances: credentials.list_credential_issuances,
+            list_credential_issuance_activity: credentials.list_credential_issuance_activity,
             standalone_credential_offer: credentials.standalone_credential_offer,
+            credential_issuance_ready: credentials.credential_issuance_ready,
             prepare_credential_presentation: credentials.prepare_credential_presentation,
             accept_credential_presentation: credentials.accept_credential_presentation,
             cancel_credential_presentation: credentials.cancel_credential_presentation,
             refuse_credential_presentation: credentials.refuse_credential_presentation,
+            list_credential_presentation_activity: credentials
+                .list_credential_presentation_activity,
             standalone_openid4vp_request: credentials.standalone_openid4vp_request,
             prepare_self_issued_authentication: authentication.prepare,
             accept_self_issued_authentication: authentication.accept,
             refuse_self_issued_authentication: authentication.refuse,
             standalone_self_issued_request: authentication.standalone_request,
             list_passport_vault_locks: vault.list,
+            list_passport_vault_activity: vault.activity,
             create_passport_vault_lock: vault.create,
             deposit_passport_vault_lock: vault.deposit,
             claim_passport_vault_lock: vault.claim,
@@ -1107,6 +1149,38 @@ impl WalletUiServices {
             passport_vault_state_persistence: vault.state_persistence,
             passport_vault_contract_calls: vault.contract_calls,
         }
+    }
+
+    /// Delays the Android UI tree until platform TLS is ready. The incoming
+    /// adapter supplies a payload-free capability so this UI crate remains
+    /// independent of JNI and certificate-verifier implementations.
+    #[cfg(target_os = "android")]
+    #[must_use]
+    pub fn with_android_platform_initializer(
+        mut self,
+        initializer: Arc<dyn Fn() -> AndroidPlatformInitialization + Send + Sync + 'static>,
+    ) -> Self {
+        self.android_platform_initializer = Some(initializer);
+        self
+    }
+
+    /// Attaches the read-only profile selected by the application build.
+    #[cfg(feature = "standalone-deployment-profile")]
+    #[must_use]
+    pub fn with_deployment_profile(
+        mut self,
+        deployment_profile: Arc<dyn oxid_capabilities_application::GetDeploymentProfileUseCase>,
+    ) -> Self {
+        self.deployment_profile = Some(deployment_profile);
+        self
+    }
+
+    #[cfg(feature = "standalone-deployment-profile")]
+    #[must_use]
+    pub fn deployment_profile(
+        &self,
+    ) -> Option<Arc<dyn oxid_capabilities_application::GetDeploymentProfileUseCase>> {
+        self.deployment_profile.as_ref().map(Arc::clone)
     }
 
     /// Adds the public, shared capability manifest to a developer-profile UI.
@@ -1124,9 +1198,40 @@ impl WalletUiServices {
         &self.developer_capabilities
     }
 
+    /// Attaches the explicit development proof benchmark. Distributed user
+    /// profiles do not compile this builder or its service field.
+    #[cfg(feature = "proof-benchmark")]
+    #[must_use]
+    pub fn with_proof_benchmark(
+        mut self,
+        proof_benchmark: Arc<dyn RunProofBenchmarkUseCase>,
+        process_resource_sampler: Arc<dyn ProcessResourceSamplerPort>,
+    ) -> Self {
+        self.proof_benchmark = Some(proof_benchmark);
+        self.process_resource_sampler = process_resource_sampler;
+        self
+    }
+
+    #[cfg(feature = "proof-benchmark")]
+    #[must_use]
+    pub fn proof_benchmark(&self) -> Option<Arc<dyn RunProofBenchmarkUseCase>> {
+        self.proof_benchmark.as_ref().map(Arc::clone)
+    }
+
+    #[cfg(feature = "proof-benchmark")]
+    #[must_use]
+    pub fn process_resource_sampler(&self) -> Arc<dyn ProcessResourceSamplerPort> {
+        Arc::clone(&self.process_resource_sampler)
+    }
+
     #[must_use]
     pub fn get_diagnostic_snapshot(&self) -> Arc<dyn GetDiagnosticSnapshotUseCase> {
         Arc::clone(&self.get_diagnostic_snapshot)
+    }
+
+    #[must_use]
+    pub fn diagnostic_events(&self) -> Arc<dyn DiagnosticEventSinkPort> {
+        Arc::clone(&self.diagnostic_events)
     }
 
     #[must_use]
@@ -1240,48 +1345,8 @@ impl WalletUiServices {
     }
 
     #[must_use]
-    pub fn prepare_wallet_dust_registration(
-        &self,
-    ) -> Arc<dyn PrepareWalletDustRegistrationUseCase> {
-        Arc::clone(&self.prepare_wallet_dust_registration)
-    }
-
-    #[must_use]
-    pub fn authorize_wallet_dust_registration(
-        &self,
-    ) -> Arc<dyn AuthorizeWalletDustRegistrationUseCase> {
-        Arc::clone(&self.authorize_wallet_dust_registration)
-    }
-
-    #[must_use]
-    pub fn submit_wallet_dust_registration(&self) -> Arc<dyn SubmitWalletDustRegistrationUseCase> {
-        Arc::clone(&self.submit_wallet_dust_registration)
-    }
-
-    #[must_use]
-    pub fn get_wallet_dust_registration(&self) -> Arc<dyn GetWalletDustRegistrationUseCase> {
-        Arc::clone(&self.get_wallet_dust_registration)
-    }
-
-    #[must_use]
-    pub fn get_wallet_dust_registration_status(
-        &self,
-    ) -> Arc<dyn GetWalletDustRegistrationStatusUseCase> {
-        Arc::clone(&self.get_wallet_dust_registration_status)
-    }
-
-    #[must_use]
-    pub fn cancel_wallet_dust_registration_submission(
-        &self,
-    ) -> Arc<dyn CancelWalletDustRegistrationSubmissionUseCase> {
-        Arc::clone(&self.cancel_wallet_dust_registration_submission)
-    }
-
-    #[must_use]
-    pub fn reconcile_wallet_dust_registration_submission(
-        &self,
-    ) -> Arc<dyn ReconcileWalletDustRegistrationSubmissionUseCase> {
-        Arc::clone(&self.reconcile_wallet_dust_registration_submission)
+    pub fn wallet_dust_settlement(&self) -> Arc<dyn WalletDustSettlementUiPort> {
+        self.wallet_dust_settlement.port()
     }
 
     #[must_use]
@@ -1365,6 +1430,11 @@ impl WalletUiServices {
     }
 
     #[must_use]
+    pub fn deploy_did(&self) -> Arc<dyn DeployDidUseCase> {
+        Arc::clone(&self.deploy_did)
+    }
+
+    #[must_use]
     pub fn list_did_records(&self) -> Arc<dyn ListDidRecordsUseCase> {
         Arc::clone(&self.list_did_records)
     }
@@ -1445,8 +1515,25 @@ impl WalletUiServices {
     }
 
     #[must_use]
+    pub fn list_credential_issuances(&self) -> Arc<dyn ListCredentialIssuancesUseCase> {
+        Arc::clone(&self.list_credential_issuances)
+    }
+
+    #[must_use]
+    pub fn list_credential_issuance_activity(
+        &self,
+    ) -> Arc<dyn ListCredentialIssuanceActivityUseCase> {
+        Arc::clone(&self.list_credential_issuance_activity)
+    }
+
+    #[must_use]
     pub fn standalone_credential_offer(&self) -> Option<String> {
         self.standalone_credential_offer.clone()
+    }
+
+    #[must_use]
+    pub const fn credential_issuance_ready(&self) -> bool {
+        self.credential_issuance_ready
     }
 
     #[must_use]
@@ -1467,6 +1554,13 @@ impl WalletUiServices {
     #[must_use]
     pub fn refuse_credential_presentation(&self) -> Arc<dyn RefuseCredentialPresentationUseCase> {
         Arc::clone(&self.refuse_credential_presentation)
+    }
+
+    #[must_use]
+    pub fn list_credential_presentation_activity(
+        &self,
+    ) -> Arc<dyn ListCredentialPresentationActivityUseCase> {
+        Arc::clone(&self.list_credential_presentation_activity)
     }
 
     #[must_use]
@@ -1499,41 +1593,6 @@ impl WalletUiServices {
     pub fn standalone_self_issued_request(&self) -> Option<String> {
         self.standalone_self_issued_request.clone()
     }
-
-    #[must_use]
-    pub fn list_passport_vault_locks(&self) -> Arc<dyn ListPassportVaultLocksUseCase> {
-        Arc::clone(&self.list_passport_vault_locks)
-    }
-
-    #[must_use]
-    pub fn create_passport_vault_lock(&self) -> Arc<dyn CreatePassportVaultLockUseCase> {
-        Arc::clone(&self.create_passport_vault_lock)
-    }
-
-    #[must_use]
-    pub fn deposit_passport_vault_lock(&self) -> Arc<dyn DepositPassportVaultLockUseCase> {
-        Arc::clone(&self.deposit_passport_vault_lock)
-    }
-
-    #[must_use]
-    pub fn claim_passport_vault_lock(&self) -> Arc<dyn ClaimPassportVaultLockUseCase> {
-        Arc::clone(&self.claim_passport_vault_lock)
-    }
-
-    #[must_use]
-    pub fn withdraw_passport_vault_lock(&self) -> Arc<dyn WithdrawPassportVaultLockUseCase> {
-        Arc::clone(&self.withdraw_passport_vault_lock)
-    }
-
-    #[must_use]
-    pub fn passport_vault_contract_calls(&self) -> PassportVaultContractCallUiServices {
-        self.passport_vault_contract_calls.clone()
-    }
-
-    #[must_use]
-    pub fn passport_vault_state_persistence(&self) -> String {
-        self.passport_vault_state_persistence.clone()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1549,14 +1608,13 @@ enum HomeQuickAction {
     Receive,
     Send,
     Present,
-    Scan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HomeQuickActionTarget {
     ReceiveSheet,
-    Primary(PrimaryDestination),
-    Scan,
+    Send,
+    Present,
 }
 
 impl HomeQuickAction {
@@ -1565,7 +1623,6 @@ impl HomeQuickAction {
             Self::Receive => "Receive",
             Self::Send => "Send",
             Self::Present => "Present",
-            Self::Scan => "Scan",
         }
     }
 
@@ -1574,25 +1631,22 @@ impl HomeQuickAction {
             Self::Receive => LUCIDE_RECEIVE,
             Self::Send => LUCIDE_SEND,
             Self::Present => LUCIDE_BADGE_CHECK,
-            Self::Scan => LUCIDE_SCAN_LINE,
         }
     }
 
     const fn target(self) -> HomeQuickActionTarget {
         match self {
             Self::Receive => HomeQuickActionTarget::ReceiveSheet,
-            Self::Send => HomeQuickActionTarget::Primary(PrimaryDestination::Wallet),
-            Self::Present => HomeQuickActionTarget::Primary(PrimaryDestination::Documents),
-            Self::Scan => HomeQuickActionTarget::Scan,
+            Self::Send => HomeQuickActionTarget::Send,
+            Self::Present => HomeQuickActionTarget::Present,
         }
     }
 }
 
-const HOME_QUICK_ACTIONS: [HomeQuickAction; 4] = [
+const HOME_QUICK_ACTIONS: [HomeQuickAction; 3] = [
     HomeQuickAction::Receive,
     HomeQuickAction::Send,
     HomeQuickAction::Present,
-    HomeQuickAction::Scan,
 ];
 
 impl PrimaryDestination {
@@ -1602,6 +1656,15 @@ impl PrimaryDestination {
             Self::Wallet => "Wallet",
             Self::Documents => "Documents",
             Self::Activity => "Activity",
+        }
+    }
+
+    const fn accessibility_id(self) -> &'static str {
+        match self {
+            Self::Home => "nav-home",
+            Self::Wallet => "nav-wallet",
+            Self::Documents => "nav-documents",
+            Self::Activity => "nav-activity",
         }
     }
 
@@ -1635,17 +1698,32 @@ const PRIMARY_DESTINATIONS: [PrimaryDestination; 4] = [
 enum Route {
     Home,
     Receive,
+    Send,
+    Present,
     Wallet,
     Documents,
     Activity,
     PassportVault,
-    ManageIdentities,
     CredentialRequest,
     DidAuthenticationRequest,
     Settings,
+    Security,
+    Backup,
+    Recovery,
+    Preferences,
+    About,
+    BackupRecovery,
     Diagnostics,
+    NetworkCompatibility,
+    ProofService,
     #[cfg(feature = "ui-profile-dev")]
     Developer,
+    #[cfg(feature = "ui-profile-dev")]
+    DeveloperManifest,
+    #[cfg(feature = "ui-profile-dev")]
+    DeveloperProofBenchmark,
+    #[cfg(feature = "ui-profile-dev")]
+    DeveloperDiagnostics,
     Profile,
 }
 
@@ -1654,17 +1732,32 @@ impl Route {
         match self {
             Self::Home => "Home",
             Self::Receive => "Receive",
+            Self::Send => "Send",
+            Self::Present => "Present",
             Self::Wallet => "Wallet",
-            Self::Documents => "Documents",
+            Self::Documents => "Identity & Credentials",
             Self::Activity => "Activity",
             Self::PassportVault => "Passport Vault",
-            Self::ManageIdentities => "Manage identities",
             Self::CredentialRequest => "Review document request",
             Self::DidAuthenticationRequest => "Review login request",
             Self::Settings => "Settings",
+            Self::Security => "Security",
+            Self::Backup => "Backup",
+            Self::Recovery => "Recovery",
+            Self::Preferences => "Preferences",
+            Self::About => "About",
+            Self::BackupRecovery => "Backup & recovery",
             Self::Diagnostics => "Diagnostics",
+            Self::NetworkCompatibility => "Network compatibility",
+            Self::ProofService => "Proof service",
             #[cfg(feature = "ui-profile-dev")]
-            Self::Developer => "Developer capabilities",
+            Self::Developer => "Developer tools",
+            #[cfg(feature = "ui-profile-dev")]
+            Self::DeveloperManifest => "Capability manifest",
+            #[cfg(feature = "ui-profile-dev")]
+            Self::DeveloperProofBenchmark => "Proof benchmark",
+            #[cfg(feature = "ui-profile-dev")]
+            Self::DeveloperDiagnostics => "Event log",
             Self::Profile => "Wallet profiles",
         }
     }
@@ -1676,28 +1769,74 @@ impl Route {
             Self::Documents => Some(PrimaryDestination::Documents),
             Self::Activity => Some(PrimaryDestination::Activity),
             Self::Receive
+            | Self::Send
+            | Self::Present
             | Self::PassportVault
-            | Self::ManageIdentities
             | Self::CredentialRequest
             | Self::DidAuthenticationRequest
             | Self::Settings
+            | Self::Security
+            | Self::Backup
+            | Self::Recovery
+            | Self::Preferences
+            | Self::About
+            | Self::BackupRecovery
             | Self::Diagnostics
+            | Self::NetworkCompatibility
+            | Self::ProofService
             | Self::Profile => None,
             #[cfg(feature = "ui-profile-dev")]
-            Self::Developer => None,
+            Self::Developer
+            | Self::DeveloperManifest
+            | Self::DeveloperProofBenchmark
+            | Self::DeveloperDiagnostics => None,
         }
+    }
+}
+
+const fn review_route_title(
+    route: Route,
+    pending_kind: Option<IdentityRequestKind>,
+) -> &'static str {
+    match (route, pending_kind) {
+        (Route::Send, _) => "Review NIGHT payment",
+        (Route::CredentialRequest, Some(IdentityRequestKind::CredentialIssuance)) => {
+            "Review credential offer"
+        }
+        (Route::CredentialRequest, Some(IdentityRequestKind::CredentialPresentation)) => {
+            "Review presentation request"
+        }
+        (Route::DidAuthenticationRequest, Some(IdentityRequestKind::SelfIssuedAuthentication)) => {
+            "Review login request"
+        }
+        _ => route.title(),
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RouteStack {
     routes: Vec<Route>,
+    transition: RouteTransition,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RouteTransition {
+    #[default]
+    ResetPageContentToTopAndFocusDestination,
+    BackRestoresOriginAtTop,
+}
+
+impl RouteTransition {
+    const fn resets_page_content_to_top(self) -> bool {
+        true
+    }
 }
 
 impl Default for RouteStack {
     fn default() -> Self {
         Self {
             routes: vec![Route::Home],
+            transition: RouteTransition::ResetPageContentToTopAndFocusDestination,
         }
     }
 }
@@ -1711,6 +1850,7 @@ impl RouteStack {
         self.routes.last().copied().unwrap_or(Route::Home)
     }
 
+    #[cfg(test)]
     fn active_primary(&self) -> PrimaryDestination {
         self.routes
             .first()
@@ -1725,6 +1865,7 @@ impl RouteStack {
     fn select_primary(&mut self, destination: PrimaryDestination) {
         self.routes.clear();
         self.routes.push(destination.route());
+        self.transition = RouteTransition::ResetPageContentToTopAndFocusDestination;
     }
 
     fn push(&mut self, route: Route) {
@@ -1740,6 +1881,7 @@ impl RouteStack {
         } else {
             self.routes.push(route);
         }
+        self.transition = RouteTransition::ResetPageContentToTopAndFocusDestination;
     }
 
     fn push_from(&mut self, destination: PrimaryDestination, route: Route) {
@@ -1747,13 +1889,30 @@ impl RouteStack {
         self.push(route);
     }
 
+    #[cfg(feature = "ui-profile-dev")]
+    fn replace_secondary(&mut self, route: Route) {
+        debug_assert!(is_developer_section(route));
+        if self.routes.len() > 1 {
+            if let Some(current) = self.routes.last_mut() {
+                *current = route;
+            }
+        } else {
+            self.push(route);
+        }
+    }
+
     fn pop(&mut self) -> bool {
         if self.can_go_back() {
             self.routes.pop();
+            self.transition = RouteTransition::BackRestoresOriginAtTop;
             true
         } else {
             false
         }
+    }
+
+    fn transition(&self) -> RouteTransition {
+        self.transition
     }
 
     fn route_identity_request(&mut self, kind: IdentityRequestKind) {
@@ -1763,6 +1922,15 @@ impl RouteStack {
             | IdentityRequestKind::CredentialPresentation => Route::CredentialRequest,
         };
         self.push_from(PrimaryDestination::Documents, route);
+    }
+
+    fn route_scanned_identity_request(&mut self, kind: IdentityRequestKind) {
+        let route = match kind {
+            IdentityRequestKind::SelfIssuedAuthentication => Route::DidAuthenticationRequest,
+            IdentityRequestKind::CredentialIssuance
+            | IdentityRequestKind::CredentialPresentation => Route::CredentialRequest,
+        };
+        self.push(route);
     }
 
     fn dismiss_identity_request(&mut self) {
@@ -1796,15 +1964,66 @@ enum ProfileSessionState {
 enum OnboardingStep {
     Welcome,
     Create,
-    Protect(WalletProfileView),
-    Restore,
+    RestorePhraseProfile,
+    Private(WalletProfileView, WalletOnboardingIntent),
+    RestoreBackup,
+    #[cfg(feature = "public-standalone-genesis")]
+    SharedDeveloper(WalletProfileView),
+    #[cfg(feature = "preprod-observation")]
+    RecoverRootProfile,
+    #[cfg(feature = "preprod-observation")]
+    RecoverRoot(WalletProfileView),
 }
 
+#[cfg(feature = "public-standalone-genesis")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum OnboardingProtectionState {
     Idle,
     Working,
     Failed(String),
+}
+
+#[cfg(feature = "preprod-observation")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WalletRootRecoveryUiState {
+    Idle,
+    Working,
+    Failed(String),
+}
+
+#[cfg(feature = "preprod-observation")]
+#[derive(Default)]
+struct WalletRootInput(Zeroizing<String>);
+
+#[cfg(feature = "preprod-observation")]
+impl WalletRootInput {
+    fn new(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
+
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn take(&mut self) -> Zeroizing<String> {
+        std::mem::replace(&mut self.0, Zeroizing::new(String::new()))
+    }
+
+    fn clear(&mut self) {
+        self.0.zeroize();
+        self.0.clear();
+    }
+}
+
+#[cfg(feature = "preprod-observation")]
+impl fmt::Debug for WalletRootInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("WalletRootInput([REDACTED])")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1820,7 +2039,7 @@ enum PortableBackupUiState {
     Working(&'static str),
     Succeeded(String),
     CompleteExported(WalletBackupReceiptView),
-    Cancelled,
+    Cancelled(&'static str),
     Failed(String),
 }
 
@@ -1830,6 +2049,18 @@ enum BackupReceiptState {
     Ready(Option<WalletBackupReceiptView>),
     Failed,
 }
+
+const fn backup_receipt_label(export_recorded: bool, supported: bool) -> &'static str {
+    if export_recorded {
+        "Export recorded"
+    } else if supported {
+        "Available"
+    } else {
+        "Fail closed"
+    }
+}
+
+const BACKUP_EXPORT_EVIDENCE: &str = "The app recorded this export, but has not tested recovery and cannot guarantee that the external document remains available. Store the document and recovery secret separately.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DidPageState {
@@ -1847,16 +2078,360 @@ enum CredentialPageState {
     Loading,
     Ready {
         credentials: Vec<CredentialView>,
-        receiving: bool,
         operation_error: Option<String>,
+        reverification_applied: bool,
     },
     Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DidCreationState {
+    Ready,
+    Creating,
+    Created,
+    Failed,
+    AwaitingConfirmation,
+}
+
+fn begin_did_creation_value(state: &mut DidCreationState) -> bool {
+    if *state != DidCreationState::Ready {
+        return false;
+    }
+    *state = DidCreationState::Creating;
+    true
+}
+
+fn arm_another_did_creation_value(state: &mut DidCreationState) -> bool {
+    if !matches!(*state, DidCreationState::Created | DidCreationState::Failed) {
+        return false;
+    }
+    *state = DidCreationState::AwaitingConfirmation;
+    true
+}
+
+fn confirm_another_did_creation_value(state: &mut DidCreationState) -> bool {
+    if *state != DidCreationState::AwaitingConfirmation {
+        return false;
+    }
+    *state = DidCreationState::Ready;
+    true
+}
+
+fn did_record_management_label(source: &str, managed_method_ids: &[String]) -> &'static str {
+    if !managed_method_ids.is_empty() {
+        "Wallet-managed record"
+    } else if source == "standalone" {
+        "Standalone example / resolved external — not wallet-managed"
+    } else {
+        "Resolved external record — not wallet-managed"
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CredentialIssuanceAction {
+    Idle,
+    Previewing,
+    Accepting,
+    Refusing,
+    Cleaning,
+}
+
+fn begin_credential_issuance_action_value(
+    action: &mut CredentialIssuanceAction,
+    requested: CredentialIssuanceAction,
+) -> bool {
+    if *action != CredentialIssuanceAction::Idle || requested == CredentialIssuanceAction::Idle {
+        return false;
+    }
+    *action = requested;
+    true
+}
+
+fn credential_issuance_action_label(action: CredentialIssuanceAction) -> &'static str {
+    match action {
+        CredentialIssuanceAction::Idle => "",
+        CredentialIssuanceAction::Previewing => "Checking offer…",
+        CredentialIssuanceAction::Accepting => "Issuing credential…",
+        CredentialIssuanceAction::Refusing => "Refusing offer…",
+        CredentialIssuanceAction::Cleaning => "Discarding credential review…",
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CredentialIssuanceTerminalError {
+    ProtocolUnavailable,
+}
+
+impl CredentialIssuanceTerminalError {
+    const fn message(self) -> &'static str {
+        match self {
+            Self::ProtocolUnavailable => "This protocol is unavailable in the current build",
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct PendingIdentityRequest {
     kind: IdentityRequestKind,
     request_uri: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingPaymentRequest {
+    recipient: String,
+}
+
+impl PendingIdentityRequest {
+    fn importable_uri(&self, expected: IdentityRequestKind) -> Option<&str> {
+        (self.kind == expected && !self.request_uri.is_empty()).then_some(self.request_uri.as_str())
+    }
+
+    fn has_raw_uri(&self) -> bool {
+        !self.request_uri.is_empty()
+    }
+}
+
+#[derive(Default)]
+struct CredentialOfferDraft {
+    value: Zeroizing<String>,
+    imported: bool,
+}
+
+impl CredentialOfferDraft {
+    fn editable(value: String) -> Self {
+        Self {
+            value: Zeroizing::new(value),
+            imported: false,
+        }
+    }
+
+    fn imported(value: String) -> Self {
+        Self {
+            value: Zeroizing::new(value),
+            imported: true,
+        }
+    }
+
+    fn import(&mut self, value: String) {
+        *self = Self::imported(value);
+    }
+
+    fn has_imported_offer(&self) -> bool {
+        self.imported
+    }
+
+    fn rendered_editable_value(&self) -> &str {
+        if self.imported {
+            ""
+        } else {
+            self.value.as_str()
+        }
+    }
+
+    fn offer_for_prepare(&self) -> &str {
+        self.value.as_str()
+    }
+
+    fn clear_imported(&mut self) {
+        self.value.zeroize();
+        self.value = Zeroizing::new(String::new());
+        self.imported = false;
+    }
+}
+
+/// Scrubs the raw imported request URI after the protocol adapter has prepared
+/// its private session while retaining the payload-free pending marker. The
+/// marker keeps the one-active-review guard closed until terminal consent or
+/// refusal clears it.
+fn scrub_pending_identity_request_value(
+    pending: &mut Option<PendingIdentityRequest>,
+    kind: IdentityRequestKind,
+) -> bool {
+    let Some(request) = pending
+        .as_mut()
+        .filter(|request| request.kind == kind && request.has_raw_uri())
+    else {
+        return false;
+    };
+    request.request_uri.zeroize();
+    request.request_uri.clear();
+    true
+}
+
+fn scrub_pending_identity_request(
+    pending_identity_request: &mut Signal<Option<PendingIdentityRequest>>,
+    kind: IdentityRequestKind,
+) {
+    let mut guard = pending_identity_request.write();
+    scrub_pending_identity_request_value(&mut guard, kind);
+}
+
+/// Synchronously reserves the process-local admission guard before a manual
+/// credential offer is prepared. Imported reviews keep using their pending
+/// request marker instead, including its existing pre-prepare behavior.
+fn reserve_manual_credential_review_admission_lock_value(
+    manual_review_lock: &mut bool,
+    has_imported_pending_marker: bool,
+) -> bool {
+    if has_imported_pending_marker || *manual_review_lock {
+        return false;
+    }
+    *manual_review_lock = true;
+    true
+}
+
+/// Returns whether this attempt owns a manual reservation. An imported
+/// credential-issuance marker remains the owner for native ingress; every
+/// other pending request kind is cross-kind exclusive with manual issuance.
+fn reserve_credential_preview_review_admission_value(
+    pending: &Option<PendingIdentityRequest>,
+    manual_review_lock: &mut bool,
+) -> Option<bool> {
+    if let Some(request) = pending.as_ref() {
+        return (request.kind == IdentityRequestKind::CredentialIssuance && !*manual_review_lock)
+            .then_some(false);
+    }
+    reserve_manual_credential_review_admission_lock_value(manual_review_lock, false).then_some(true)
+}
+
+fn reserve_credential_preview_review_admission(
+    pending_identity_request: &Signal<Option<PendingIdentityRequest>>,
+    manual_review_lock: &mut Signal<bool>,
+) -> Option<bool> {
+    let pending = pending_identity_request.read();
+    let mut manual_review_lock = manual_review_lock.write();
+    reserve_credential_preview_review_admission_value(&pending, &mut manual_review_lock)
+}
+
+/// A protocol-level preparation error confirms that no prepared manual
+/// session survived. Worker failure is not confirmation and must leave the
+/// reservation closed because the adapter may still hold a session.
+fn release_manual_credential_review_after_confirmed_prepare_failure_value(
+    manual_review_lock: &mut bool,
+    manual_review_reserved: bool,
+) -> bool {
+    if !manual_review_reserved {
+        return false;
+    }
+    *manual_review_lock = false;
+    true
+}
+
+fn release_manual_credential_review_after_confirmed_prepare_failure(
+    manual_review_lock: &mut Signal<bool>,
+    manual_review_reserved: bool,
+) {
+    let mut guard = manual_review_lock.write();
+    release_manual_credential_review_after_confirmed_prepare_failure_value(
+        &mut guard,
+        manual_review_reserved,
+    );
+}
+
+/// Clears a pending identity review and zeroizes any raw URI still present.
+/// This is used only for explicit pre-prepare dismissal or after a prepared
+/// issuance reaches successful acceptance/refusal.
+fn wipe_pending_identity_request_value(
+    pending: &mut Option<PendingIdentityRequest>,
+    kind: Option<IdentityRequestKind>,
+) -> bool {
+    let matches_kind = match kind {
+        Some(expected) => pending
+            .as_ref()
+            .is_some_and(|request| request.kind == expected),
+        None => pending.is_some(),
+    };
+    if matches_kind && let Some(mut request) = pending.take() {
+        request.request_uri.zeroize();
+        return true;
+    }
+    false
+}
+
+fn wipe_pending_identity_request(
+    pending_identity_request: &mut Signal<Option<PendingIdentityRequest>>,
+    kind: Option<IdentityRequestKind>,
+) {
+    let mut guard = pending_identity_request.write();
+    wipe_pending_identity_request_value(&mut guard, kind);
+}
+
+fn clear_credential_issuance_review_admission_value(
+    pending: &mut Option<PendingIdentityRequest>,
+    manual_review_lock: &mut bool,
+) {
+    wipe_pending_identity_request_value(pending, Some(IdentityRequestKind::CredentialIssuance));
+    *manual_review_lock = false;
+}
+
+fn clear_credential_issuance_review_admission(
+    pending_identity_request: &mut Signal<Option<PendingIdentityRequest>>,
+    manual_review_lock: &mut Signal<bool>,
+) {
+    let mut pending = pending_identity_request.write();
+    let mut manual_review_lock = manual_review_lock.write();
+    clear_credential_issuance_review_admission_value(&mut pending, &mut manual_review_lock);
+}
+
+fn credential_issuance_review_blocks_replacement(
+    prepared: Option<&CredentialIssuanceView>,
+) -> bool {
+    prepared.is_some_and(|review| review.state == "awaiting_consent")
+}
+
+fn credential_issuance_review_is_terminal(prepared: Option<&CredentialIssuanceView>) -> bool {
+    prepared.is_some_and(|review| {
+        matches!(
+            review.state.as_str(),
+            "succeeded" | "refused" | "failed" | "expired" | "outcome_unknown"
+        )
+    })
+}
+
+fn credential_issuance_terminal_heading(state: &str) -> &'static str {
+    match state {
+        "succeeded" => "Credential added to wallet",
+        "refused" => "Credential offer refused",
+        "expired" => "Credential offer expired",
+        "outcome_unknown" => "Check credential status",
+        "failed" => "Credential was not added",
+        _ => "Credential offer closed",
+    }
+}
+
+fn credential_issuance_terminal_note(state: &str) -> &'static str {
+    match state {
+        "succeeded" => "The credential is in the protected inventory below.",
+        "refused" => "Nothing was issued or stored. You can safely review another offer.",
+        "expired" => "Nothing was issued. Ask the issuer for a fresh offer.",
+        "outcome_unknown" => {
+            "Do not accept the offer again. Reopen Documents to check whether the credential was stored."
+        }
+        "failed" => "Nothing was stored. Review the error before trying a fresh offer.",
+        _ => "No further action is available for this one-time offer.",
+    }
+}
+
+fn retained_identity_review_route(
+    pending: &Option<PendingIdentityRequest>,
+    manual_credential_review_locked: bool,
+) -> Option<Route> {
+    if pending.as_ref().is_some_and(|request| {
+        request.kind == IdentityRequestKind::CredentialIssuance && !request.has_raw_uri()
+    }) {
+        return Some(Route::CredentialRequest);
+    }
+    manual_credential_review_locked.then_some(Route::CredentialRequest)
+}
+
+fn credential_review_escape_is_visible(
+    pending: &Option<PendingIdentityRequest>,
+    manual_credential_review_locked: bool,
+) -> bool {
+    manual_credential_review_locked
+        || pending.as_ref().is_some_and(|request| {
+            request.kind == IdentityRequestKind::CredentialIssuance && !request.has_raw_uri()
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1873,15 +2448,32 @@ enum AccountPageState {
         networks: WalletNetworkListView,
         account: Box<WalletAccountView>,
         security: WalletSecurityStatusView,
+        custody_recovery_required: bool,
         busy: Option<AccountOperation>,
     },
-    Failed(String),
+    Failed {
+        error: String,
+        networks: Option<WalletNetworkListView>,
+    },
+}
+
+impl AccountPageState {
+    fn failed(error: String) -> Self {
+        Self::Failed {
+            error,
+            networks: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ReceiveSheetState {
     Loading,
-    Ready(Box<WalletAccountView>),
+    Ready {
+        account: Box<WalletAccountView>,
+        #[cfg(feature = "standalone-deployment-profile")]
+        deployment: Option<oxid_capabilities_application::DeploymentProfileView>,
+    },
     Failed,
 }
 
@@ -1896,7 +2488,6 @@ struct HomePageProjection {
     account: Box<WalletAccountView>,
     security: WalletSecurityStatusView,
     backup_receipt: HomeResource<Option<WalletBackupReceiptView>>,
-    shielded: HomeResource<WalletShieldedSyncView>,
     credentials: HomeResource<Vec<CredentialView>>,
     vault: HomeResource<Box<PassportVaultView>>,
 }
@@ -1908,162 +2499,12 @@ enum HomePageState {
     Failed,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PassportVaultPageState {
-    Loading,
-    Ready {
-        vault: Box<PassportVaultView>,
-        credentials: Vec<CredentialView>,
-        busy: bool,
-        operation_error: Option<String>,
-    },
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PassportVaultLocalOperation {
-    Invalid(String),
-    Deposit {
-        lock_id: u64,
-        amount: u128,
-    },
-    Claim {
-        lock_id: u64,
-        credential_id: String,
-        amount: u128,
-    },
-    Withdraw {
-        lock_id: u64,
-        amount: u128,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PassportVaultContractPanelState {
-    Editing,
-    Preparing,
-    Prepared(Box<PassportVaultCallPreviewView>),
-    Authorizing(Box<PassportVaultCallPreviewView>),
-    Authorized(Box<PassportVaultCallPreviewView>),
-    Submitting(Box<PassportVaultCallPreviewView>),
-    Cancelling(Box<PassportVaultCallPreviewView>),
-    Submitted(Box<PassportVaultCallSubmissionView>),
-    Resolved(Box<PassportVaultCallSubmissionStatusView>),
-    Failed {
-        message: String,
-        retained: Option<Box<PassportVaultCallPreviewView>>,
-        recovery: PassportVaultCallRecovery,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PassportVaultCallRecovery {
-    Edit,
-    RetryAuthorized,
-    ReconcileUnknown,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PassportVaultContractStatePaneState {
-    Idle,
-    Loading,
-    Ready(Box<PassportVaultView>),
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PassportVaultCallRecoveryPaneState {
-    Loading,
-    Ready {
-        latest: Option<Box<PassportVaultCallSubmissionStatusView>>,
-        reconciling: bool,
-        operation_error: Option<String>,
-    },
-    Failed(String),
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AccountOperation {
     Initializing,
     Unlocking,
     Deriving,
     Syncing,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum AccountSyncCardState {
-    Loading,
-    Ready {
-        dust: WalletDustSyncView,
-        shielded: Box<WalletShieldedSyncView>,
-        action_busy: bool,
-        operation_error: Option<String>,
-    },
-    Failed(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DustRegistrationAvailability {
-    Ready,
-    ProtectionLocked,
-    AccountNotDerived,
-    AccountNotSynchronized,
-    Unavailable,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DustRegistrationPublicStatus {
-    state: String,
-    registration_observation: String,
-    dust_readiness: String,
-    cancellation_allowed: bool,
-    reconciliation_allowed: bool,
-}
-
-impl From<&WalletDustRegistrationSubmissionStatusView> for DustRegistrationPublicStatus {
-    fn from(status: &WalletDustRegistrationSubmissionStatusView) -> Self {
-        Self {
-            state: status.state.clone(),
-            registration_observation: status.registration_observation.clone(),
-            dust_readiness: status.dust_readiness.clone(),
-            cancellation_allowed: status.cancellation_allowed,
-            reconciliation_allowed: status.reconciliation_allowed,
-        }
-    }
-}
-
-#[derive(Clone)]
-enum DustRegistrationPanelState {
-    Idle,
-    Preparing,
-    Prepared(Box<WalletDustRegistrationPreviewView>),
-    Authorizing(Box<WalletDustRegistrationPreviewView>),
-    Authorized(Box<WalletDustRegistrationPreviewView>),
-    Submitting(Box<WalletDustRegistrationPreviewView>),
-    Cancelling,
-    Pending {
-        preview: Box<WalletDustRegistrationPreviewView>,
-        status: DustRegistrationPublicStatus,
-        reconciling: bool,
-        operation_error: Option<String>,
-    },
-    Registered(Box<WalletDustRegistrationPreviewView>),
-    Cancelled(Box<WalletDustRegistrationPreviewView>),
-    Failed {
-        message: String,
-        retained: Option<Box<WalletDustRegistrationPreviewView>>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum SubmissionRecoveryPaneState {
-    Loading,
-    Ready {
-        latest: Option<Box<WalletTransferSubmissionStatusView>>,
-        reconciling: bool,
-        operation_error: Option<String>,
-    },
-    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2084,103 +2525,10 @@ enum TransferPanelState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SendWizardStep {
-    Recipient,
-    Amount,
-}
-
-impl SendWizardStep {
-    const fn number(self) -> u8 {
-        match self {
-            Self::Recipient => 1,
-            Self::Amount => 2,
-        }
-    }
-
-    const fn title(self) -> &'static str {
-        match self {
-            Self::Recipient => "Recipient",
-            Self::Amount => "Amount",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TransferRecovery {
     Edit,
     RetryAuthorized,
     ReconcileUnknown,
-}
-
-const SECRET_MODE_REVEAL_TIMEOUT: Duration = Duration::from_secs(30);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SecretModeState {
-    masked: bool,
-    reveal_generation: u64,
-}
-
-impl Default for SecretModeState {
-    fn default() -> Self {
-        Self {
-            masked: true,
-            reveal_generation: 0,
-        }
-    }
-}
-
-impl SecretModeState {
-    fn toggle(&mut self) -> Option<u64> {
-        self.reveal_generation = self.reveal_generation.wrapping_add(1);
-        self.masked = !self.masked;
-        (!self.masked).then_some(self.reveal_generation)
-    }
-
-    fn rearm(&mut self) {
-        self.reveal_generation = self.reveal_generation.wrapping_add(1);
-        self.masked = true;
-    }
-
-    fn timeout(&mut self, generation: u64) {
-        if self.reveal_generation == generation {
-            self.rearm();
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct SecretModeController {
-    state: Signal<SecretModeState>,
-}
-
-impl SecretModeController {
-    fn rearm(mut self) {
-        let mut state = (self.state)();
-        state.rearm();
-        self.state.set(state);
-    }
-
-    fn toggle(mut self) {
-        let mut state = (self.state)();
-        let timeout_generation = state.toggle();
-        self.state.set(state);
-        if let Some(generation) = timeout_generation {
-            let mut signal = self.state;
-            spawn(async move {
-                tokio::time::sleep(SECRET_MODE_REVEAL_TIMEOUT).await;
-                let mut state = signal();
-                state.timeout(generation);
-                signal.set(state);
-            });
-        }
-    }
-}
-
-const fn route_forces_screen_privacy(route: Route) -> bool {
-    matches!(
-        route,
-        Route::Settings | Route::Documents | Route::CredentialRequest
-    )
 }
 
 #[cfg(feature = "ui-profile-demo")]
@@ -2188,7 +2536,7 @@ const DEMO_PROFILE_MARKER: &str = "OXID_UI_PROFILE_DEMO";
 #[cfg(feature = "ui-profile-demo")]
 const DEMO_DRAWER_MARKER: &str = "OXID_DEMO_BOOTSTRAP_DRAWER";
 #[cfg(feature = "ui-profile-demo")]
-const DEMO_PROFILE_NAME: &str = "Oxid Demo Wallet";
+const DEMO_PROFILE_NAME: &str = "Demo Wallet";
 
 #[cfg(feature = "ui-profile-demo")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2197,7 +2545,6 @@ enum DemoBootstrapAction {
     Protection,
     Account,
     ManagedDid,
-    InboxFixture,
     SimulatedFunding,
     CredentialOffer,
     LoginRequest,
@@ -2212,7 +2559,6 @@ impl DemoBootstrapAction {
             Self::Protection => "Initialize or unlock wallet",
             Self::Account => "Derive Midnight account",
             Self::ManagedDid => "Create managed DID",
-            Self::InboxFixture => "Receive inbox fixture",
             Self::SimulatedFunding => "Load simulated funding",
             Self::CredentialOffer => "Review credential offer",
             Self::LoginRequest => "Review login request",
@@ -2229,12 +2575,11 @@ impl DemoBootstrapAction {
 }
 
 #[cfg(feature = "ui-profile-demo")]
-const DEMO_BOOTSTRAP_ACTIONS: [DemoBootstrapAction; 9] = [
+const DEMO_BOOTSTRAP_ACTIONS: [DemoBootstrapAction; 8] = [
     DemoBootstrapAction::Profile,
     DemoBootstrapAction::Protection,
     DemoBootstrapAction::Account,
     DemoBootstrapAction::ManagedDid,
-    DemoBootstrapAction::InboxFixture,
     DemoBootstrapAction::SimulatedFunding,
     DemoBootstrapAction::CredentialOffer,
     DemoBootstrapAction::LoginRequest,
@@ -2242,12 +2587,11 @@ const DEMO_BOOTSTRAP_ACTIONS: [DemoBootstrapAction; 9] = [
 ];
 
 #[cfg(feature = "ui-profile-demo")]
-const DEMO_SAFE_SETUP_ACTIONS: [DemoBootstrapAction; 6] = [
+const DEMO_SAFE_SETUP_ACTIONS: [DemoBootstrapAction; 5] = [
     DemoBootstrapAction::Profile,
     DemoBootstrapAction::Protection,
     DemoBootstrapAction::Account,
     DemoBootstrapAction::ManagedDid,
-    DemoBootstrapAction::InboxFixture,
     DemoBootstrapAction::SimulatedFunding,
 ];
 
@@ -2546,25 +2890,6 @@ async fn execute_demo_data_action(
             .await
             .map_err(|error| error.to_string())?
         }
-        DemoBootstrapAction::InboxFixture => {
-            let profile = require_demo_profile(profile)?;
-            let operation_profile = profile.clone();
-            let service = services.receive_credential();
-            run_ui_future(async move {
-                service
-                    .execute(CredentialProfileQuery {
-                        profile_id: operation_profile.id,
-                    })
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| error.to_string())??;
-            Ok(DemoActionOutcome {
-                profile,
-                detail: "Verified and upserted the public standalone inbox fixture.".to_owned(),
-            })
-        }
         DemoBootstrapAction::SimulatedFunding => {
             let profile = require_demo_profile(profile)?;
             let operation_profile = profile.clone();
@@ -2581,7 +2906,7 @@ async fn execute_demo_data_action(
             .await
             .map_err(|error| error.to_string())??;
             if !demo_funding_source_is_safe(
-                &account.source,
+                account.source.as_str(),
                 &account.network_id,
                 &account.network_environment,
             ) {
@@ -2621,7 +2946,7 @@ fn route_demo_review(
     services: &WalletUiServices,
     pending_identity_request: &mut Signal<Option<PendingIdentityRequest>>,
     navigation: &mut Signal<RouteStack>,
-    profile_menu_open: &mut Signal<bool>,
+    header_menu: &mut Signal<HeaderMenu>,
     identity_ingress_notice: &mut Signal<Option<String>>,
 ) -> Result<String, String> {
     if pending_identity_request.read().is_some() {
@@ -2634,7 +2959,7 @@ fn route_demo_review(
         DemoBootstrapAction::CredentialOffer => (
             services
                 .standalone_credential_offer()
-                .ok_or_else(|| "Standalone credential offer is unavailable.".to_owned())?,
+                .ok_or_else(|| "OID4VCI demo offer is unavailable.".to_owned())?,
             IdentityRequestKind::CredentialIssuance,
         ),
         DemoBootstrapAction::LoginRequest => (
@@ -2662,7 +2987,7 @@ fn route_demo_review(
     }
     pending_identity_request.set(Some(PendingIdentityRequest { kind, request_uri }));
     navigation.write().route_identity_request(kind);
-    profile_menu_open.set(false);
+    header_menu.set(HeaderMenu::Closed);
     identity_ingress_notice.set(Some(
         "Demo fixture loaded for review. Dismiss it without consent or continue on the existing review screen."
             .to_owned(),
@@ -2675,7 +3000,7 @@ fn route_demo_review(
 #[derive(Clone, Copy)]
 struct DemoActionSignals {
     navigation: Signal<RouteStack>,
-    profile_menu_open: Signal<bool>,
+    header_menu: Signal<HeaderMenu>,
     pending_identity_request: Signal<Option<PendingIdentityRequest>>,
     drawer_open: Signal<bool>,
     identity_ingress_notice: Signal<Option<String>>,
@@ -2702,7 +3027,7 @@ fn start_demo_action(
             &services,
             &mut signals.pending_identity_request,
             &mut signals.navigation,
-            &mut signals.profile_menu_open,
+            &mut signals.header_menu,
             &mut signals.identity_ingress_notice,
         );
         let mut next = state();
@@ -2813,7 +3138,7 @@ fn start_demo_full_setup(
             &services,
             &mut signals.pending_identity_request,
             &mut signals.navigation,
-            &mut signals.profile_menu_open,
+            &mut signals.header_menu,
             &mut signals.identity_ingress_notice,
         );
         let mut next = state();
@@ -2870,7 +3195,7 @@ fn demo_bootstrap_drawer(
 ) -> Element {
     let DemoActionSignals {
         navigation,
-        profile_menu_open,
+        header_menu,
         pending_identity_request,
         mut drawer_open,
         identity_ingress_notice,
@@ -2932,7 +3257,7 @@ fn demo_bootstrap_drawer(
                                 profile_session,
                                 DemoActionSignals {
                                     navigation,
-                                    profile_menu_open,
+                                    header_menu,
                                     pending_identity_request,
                                     drawer_open,
                                     identity_ingress_notice,
@@ -3005,7 +3330,7 @@ fn demo_bootstrap_drawer(
                                         profile_session,
                                         DemoActionSignals {
                                             navigation,
-                                            profile_menu_open,
+                                            header_menu,
                                             pending_identity_request,
                                             drawer_open,
                                             identity_ingress_notice,
@@ -3039,51 +3364,100 @@ const fn html_boolean_attribute(enabled: bool) -> Option<&'static str> {
     if enabled { Some("true") } else { None }
 }
 
-const fn identity_request_dismiss_is_visible(has_notice: bool, request_waiting: bool) -> bool {
-    has_notice && request_waiting
+const fn identity_request_admits_new_link(
+    request_waiting: bool,
+    manual_credential_review_locked: bool,
+) -> bool {
+    !request_waiting && !manual_credential_review_locked
 }
 
-#[cfg(feature = "ui-profile-dev")]
-fn developer_profile_banner() -> Element {
-    rsx! {
-        aside {
-            class: "developer-profile-banner",
-            role: "status",
-            "data-ui-profile": "OXID_UI_PROFILE_DEVELOPMENT",
-            strong { "Developer profile" }
-            span { "Standalone composition · public capability facts only · telemetry off" }
-        }
+#[cfg(feature = "public-standalone-genesis")]
+const PUBLIC_STANDALONE_GENESIS_MARKER: &str = "OXID_PUBLIC_STANDALONE_GENESIS_WALLET";
+#[cfg(feature = "public-standalone-genesis")]
+const PUBLIC_STANDALONE_PROFILE_NAME: &str = "Demo Wallet";
+
+fn profile_creation_default_name() -> String {
+    "My wallet".to_owned()
+}
+
+#[cfg(feature = "public-standalone-genesis")]
+fn public_fixture_profile_exists(profiles: &[WalletProfileView]) -> bool {
+    profiles
+        .iter()
+        .any(|profile| profile.display_name == PUBLIC_STANDALONE_PROFILE_NAME)
+}
+
+#[cfg(feature = "public-standalone-genesis")]
+fn public_fixture_choice_label(fixture_exists: bool, fixture_selected: bool) -> &'static str {
+    if fixture_exists {
+        "Public demo wallet already exists"
+    } else if fixture_selected {
+        "Public demo wallet selected"
+    } else {
+        "Use public demo wallet"
     }
 }
 
-#[cfg(not(feature = "ui-profile-dev"))]
-fn developer_profile_banner() -> Element {
-    rsx! {}
+fn public_fixture_name_conflicts(profiles: &[WalletProfileView], candidate: &str) -> bool {
+    #[cfg(feature = "public-standalone-genesis")]
+    {
+        // `ProfileName::parse` applies the same trim before persistence.
+        candidate.trim() == PUBLIC_STANDALONE_PROFILE_NAME
+            && public_fixture_profile_exists(profiles)
+    }
+    #[cfg(not(feature = "public-standalone-genesis"))]
+    {
+        let _ = (profiles, candidate);
+        false
+    }
 }
 
 /// Brand-agnostic Dioxus incoming adapter and mobile-first application shell.
+#[cfg(not(target_os = "android"))]
 #[component]
 pub fn App() -> Element {
+    rsx! { WalletApp {} }
+}
+
+#[component]
+fn WalletApp() -> Element {
     let services = consume_context::<WalletUiServices>();
     let brand = consume_context::<BrandProfile>();
+    #[cfg(feature = "desktop-developer-pager-driver")]
+    desktop_developer_pager_driver::use_desktop_developer_pager_driver();
+    #[cfg(feature = "desktop-test-click-driver")]
+    desktop_test_driver::use_desktop_test_driver();
     let mut profile_session = use_signal(|| ProfileSessionState::Loading);
     let mut navigation = use_signal(RouteStack::default);
-    let mut profile_menu_open = use_signal(|| false);
+    let mut header_menu = use_signal(HeaderMenu::default);
+    let developer_notice_state = use_signal(SessionNoticeState::default);
+    let public_genesis_notice_state = use_signal(SessionNoticeState::default);
     #[cfg(feature = "ui-profile-demo")]
     let demo_drawer_open = use_signal(|| false);
     #[cfg(feature = "ui-profile-demo")]
     let demo_bootstrap_state = use_signal(DemoBootstrapState::default);
-    let secret_mode_state = use_signal(SecretModeState::default);
-    let secret_mode = SecretModeController {
-        state: secret_mode_state,
-    };
+    let secret_mode = SecretModeController::new(use_signal(|| false));
     let mut pending_identity_request = use_signal(|| None::<PendingIdentityRequest>);
+    let pending_payment_request = use_signal(|| None::<PendingPaymentRequest>);
+    let manual_credential_review_lock = use_signal(|| false);
     let mut identity_ingress_notice = use_signal(|| None::<String>);
     let identity_scan_busy = use_signal(|| false);
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let mut identity_link_wake = use_signal(|| 0_u64);
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let identity_link_wake = use_signal(|| 0_u64);
+    let mut realm_lifecycle_wake = use_signal(|| WalletRealmLifecycleWake::INITIAL);
+    let realm_projection_wake = use_signal(|| 0_u64);
+    network_compatibility::use_network_compatibility_wake(realm_lifecycle_wake);
+
+    use_context_provider(|| realm_lifecycle_wake);
+    use_context_provider(|| WalletRealmProjectionWake(realm_projection_wake));
+    wallet_realm_lifecycle::use_wallet_realm_lifecycle_driver(
+        services.clone(),
+        profile_session,
+        realm_lifecycle_wake,
+        realm_projection_wake,
+    );
     let services_for_load = services.clone();
     use_effect(move || {
         let services = services_for_load.clone();
@@ -3096,56 +3470,69 @@ pub fn App() -> Element {
         });
     });
 
-    let screen_privacy = services.screen_privacy();
-    #[cfg(any(target_os = "ios", target_os = "android"))]
-    let screen_privacy_for_lifecycle = Arc::clone(&screen_privacy);
-    use_effect(move || {
-        let screen_privacy_enabled =
-            secret_mode_state().masked || route_forces_screen_privacy(navigation.read().current());
-        // Snapshot protection is best-effort on unsupported desktop/web
-        // targets. The render-only mask remains effective independently.
-        let _ = screen_privacy.set_protected(screen_privacy_enabled);
-    });
-
     #[cfg(any(target_os = "ios", target_os = "android"))]
     {
-        dioxus::mobile::use_wry_event_handler(move |event, _target| {
-            match event {
-                dioxus::mobile::tao::event::Event::Opened { .. } => {
-                    identity_link_wake.set(identity_link_wake().wrapping_add(1));
-                }
-                dioxus::mobile::tao::event::Event::Suspended => {
-                    // Protect the OS snapshot immediately. Dioxus signal writes
-                    // wait until Resumed, when the WebView is active again.
-                    let _ = screen_privacy_for_lifecycle.set_protected(true);
-                }
-                dioxus::mobile::tao::event::Event::Resumed => {
-                    identity_link_wake.set(identity_link_wake().wrapping_add(1));
-                    secret_mode.rearm();
-                }
-                _ => {}
+        let screen_privacy = services.screen_privacy();
+        let diagnostic_events = Arc::clone(&services.diagnostic_events);
+        use_effect(move || {
+            screen_privacy::apply_screen_privacy(
+                screen_privacy.as_ref(),
+                diagnostic_events.as_ref(),
+                secret_mode.is_masked(),
+            );
+        });
+
+        let diagnostic_events_for_lifecycle = Arc::clone(&services.diagnostic_events);
+        let realm_lifecycle_for_app_events = services.reconcile_wallet_realm_lifecycle();
+        dioxus::mobile::use_wry_event_handler(move |event, _target| match event {
+            dioxus::mobile::tao::event::Event::Opened { .. } => {
+                identity_link_wake.set(identity_link_wake().wrapping_add(1));
             }
+            dioxus::mobile::tao::event::Event::Suspended => {
+                diagnostic_events_for_lifecycle.record(
+                    DiagnosticCode::WalletLifecycleSuspended,
+                    DiagnosticSeverity::Info,
+                );
+                wallet_realm_lifecycle::background(&realm_lifecycle_for_app_events);
+                let next_wake = realm_lifecycle_wake.peek().suspended();
+                realm_lifecycle_wake.set(next_wake);
+            }
+            dioxus::mobile::tao::event::Event::Resumed => {
+                diagnostic_events_for_lifecycle.record(
+                    DiagnosticCode::WalletLifecycleResumed,
+                    DiagnosticSeverity::Info,
+                );
+                identity_link_wake.set(identity_link_wake().wrapping_add(1));
+                realm_lifecycle_wake.set(realm_lifecycle_wake().resumed());
+                #[cfg(all(target_os = "android", debug_assertions))]
+                eprintln!("oxid_wallet_lifecycle android_foreground_dispatched");
+            }
+            _ => {}
         });
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     {
         let services_for_native_links = services.clone();
         use_future(move || {
             let services = services_for_native_links.clone();
             async move {
                 // Wry does not surface Android onNewIntent as a Tao Opened
-                // event. Poll only the bounded one-item native handoff; the
-                // task is paused automatically while this component is not
-                // being rendered.
+                // event, while an iOS Portal trigger can finish its worker
+                // after the corresponding Opened wake has been handled. Poll
+                // only the bounded one-item native handoff; no link payload or
+                // routing authority moves into this task. Sleeping first
+                // avoids a busy loop, and the task is paused automatically
+                // while this component is not being rendered.
                 loop {
                     tokio::time::sleep(Duration::from_millis(250)).await;
                     if matches!(*profile_session.read(), ProfileSessionState::Active(_)) {
                         route_pending_identity_link(
                             &services,
                             pending_identity_request,
+                            manual_credential_review_lock,
                             navigation,
-                            profile_menu_open,
+                            header_menu,
                             identity_ingress_notice,
                         );
                     }
@@ -3161,8 +3548,9 @@ pub fn App() -> Element {
             route_pending_identity_link(
                 &services_for_links,
                 pending_identity_request,
+                manual_credential_review_lock,
                 navigation,
-                profile_menu_open,
+                header_menu,
                 identity_ingress_notice,
             );
         }
@@ -3180,7 +3568,7 @@ pub fn App() -> Element {
         profile_session,
         DemoActionSignals {
             navigation,
-            profile_menu_open,
+            header_menu,
             pending_identity_request,
             drawer_open: demo_drawer_open,
             identity_ingress_notice,
@@ -3202,15 +3590,24 @@ pub fn App() -> Element {
             style { {BASE_STYLES} }
             {demo_gateway_drawer}
             div {
+                class: "profile-gateway-frame",
                 aria_hidden: if demo_gateway_hidden { "true" } else { "false" },
                 inert: html_boolean_attribute(demo_gateway_inert),
-                {developer_profile_banner()}
+                DeveloperProfileBanner { state: developer_notice_state }
+                PublicStandaloneGenesisBanner { state: public_genesis_notice_state }
                 {demo_gateway_banner}
                 ProfileGateway {
                     state: session,
+                    lifecycle_wake: identity_link_wake,
                     on_selected: move |profile| {
                         profile_session.set(ProfileSessionState::Active(profile));
+                        realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
                         navigation.write().select_primary(PrimaryDestination::Home);
+                    },
+                    on_root_recovered: move |profile| {
+                        profile_session.set(ProfileSessionState::Active(profile));
+                        realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
+                        navigation.write().select_primary(PrimaryDestination::Wallet);
                     },
                     on_retry: move |_| {
                         let services = services.clone();
@@ -3231,40 +3628,51 @@ pub fn App() -> Element {
     };
 
     let active_route = navigation.read().current();
+    let active_route_title = review_route_title(
+        active_route,
+        pending_identity_request
+            .read()
+            .as_ref()
+            .map(|request| request.kind),
+    );
+    use_effect(move || {
+        apply_route_transition(navigation.read().transition());
+    });
     let receive_sheet_open = active_route == Route::Receive;
-    let content_route = if receive_sheet_open {
-        navigation.read().root()
-    } else {
-        active_route
-    };
-    let active_primary = navigation.read().active_primary();
+    let content_route = retained_identity_review_route(
+        &pending_identity_request.read(),
+        manual_credential_review_lock(),
+    )
+    .unwrap_or_else(|| {
+        if receive_sheet_open {
+            navigation.read().root()
+        } else {
+            active_route
+        }
+    });
     let can_go_back = navigation.read().can_go_back();
     let profile_monogram = profile_monogram(&active_profile.display_name, brand.wordmark());
-    let identity_request_waiting = pending_identity_request.read().is_some();
+    let identity_request_dismiss_visible = pending_identity_request
+        .read()
+        .as_ref()
+        .is_some_and(PendingIdentityRequest::has_raw_uri);
     let identity_ingress_notice_snapshot = identity_ingress_notice.read().clone();
-    let identity_request_dismiss_visible = identity_request_dismiss_is_visible(
-        identity_ingress_notice_snapshot.is_some(),
-        identity_request_waiting,
-    );
-    let home_scanner = services.qr_scanner();
-    let home_router = services.route_identity_request();
+    let on_select_primary = move |destination| {
+        navigation.write().select_primary(destination);
+        header_menu.set(HeaderMenu::Closed);
+    };
+    let on_receive = move |_| {
+        navigation.write().push(Route::Receive);
+        header_menu.set(HeaderMenu::Closed);
+    };
+    let on_send = move |_| {
+        navigation.write().push(Route::Send);
+        header_menu.set(HeaderMenu::Closed);
+    };
     let navigation_scanner = services.qr_scanner();
     let navigation_router = services.route_identity_request();
-    #[cfg(feature = "ui-profile-dev")]
-    let developer_profile_shortcut = rsx! {
-        button {
-            class: "profile-sheet__item",
-            r#type: "button",
-            aria_label: "Open developer capabilities",
-            onclick: move |_| {
-                navigation.write().push(Route::Developer);
-                profile_menu_open.set(false);
-            },
-            "Developer capabilities"
-        }
-    };
-    #[cfg(not(feature = "ui-profile-dev"))]
-    let developer_profile_shortcut = rsx! {};
+    let navigation_scan_services = services.clone();
+    let navigation_scan_profile_id = active_profile.id.clone();
     #[cfg(feature = "ui-profile-demo")]
     let demo_shell_banner = demo_profile_banner(demo_drawer_open);
     #[cfg(not(feature = "ui-profile-demo"))]
@@ -3276,7 +3684,7 @@ pub fn App() -> Element {
         profile_session,
         DemoActionSignals {
             navigation,
-            profile_menu_open,
+            header_menu,
             pending_identity_request,
             drawer_open: demo_drawer_open,
             identity_ingress_notice,
@@ -3298,42 +3706,15 @@ pub fn App() -> Element {
         style { {BASE_STYLES} }
         {demo_shell_drawer}
         div {
-            class: if secret_mode_state().masked { "app-shell privacy-masked" } else { "app-shell" },
-            "data-secret-mode": if secret_mode_state().masked { "masked" } else { "revealed" },
+            class: if secret_mode.is_masked() { "app-shell privacy-masked" } else { "app-shell" },
+            "data-secret-mode": if secret_mode.is_masked() { "masked" } else { "revealed" },
             aria_hidden: if demo_shell_hidden { "true" } else { "false" },
             inert: html_boolean_attribute(demo_shell_inert),
-            {developer_profile_banner()}
+            DeveloperProfileBanner { state: developer_notice_state }
+            PublicStandaloneGenesisBanner { state: public_genesis_notice_state }
             {demo_shell_banner}
             header { class: "app-header",
-                button {
-                    class: if *profile_menu_open.read() { "profile-shortcut active" } else { "profile-shortcut" },
-                    r#type: "button",
-                    aria_label: "Open profile menu",
-                    aria_expanded: if *profile_menu_open.read() { "true" } else { "false" },
-                    title: "Profile and settings",
-                    onclick: move |_| {
-                        let next = !*profile_menu_open.read();
-                        profile_menu_open.set(next);
-                    },
-                    "{profile_monogram}"
-                }
-                div { class: "app-header__title",
-                    strong { "{active_route.title()}" }
-                    small { "{brand.product_name()} {brand.tagline()}" }
-                }
-                div { class: "app-header__actions",
-                    button {
-                        class: if secret_mode_state().masked { "privacy-toggle is-masked" } else { "privacy-toggle" },
-                        r#type: "button",
-                        aria_label: if secret_mode_state().masked { "Show private values for 30 seconds" } else { "Hide private values" },
-                        aria_pressed: if secret_mode_state().masked { "true" } else { "false" },
-                        title: if secret_mode_state().masked { "Show private values for 30 seconds" } else { "Hide private values" },
-                        onclick: move |_| secret_mode.toggle(),
-                        span {
-                            aria_hidden: "true",
-                            dangerous_inner_html: if secret_mode_state().masked { LUCIDE_EYE_OFF } else { LUCIDE_EYE },
-                        }
-                    }
+                div { class: "app-header__leading",
                     if can_go_back {
                         button {
                             class: "back-action",
@@ -3341,77 +3722,88 @@ pub fn App() -> Element {
                             aria_label: "Go back",
                             onclick: move |_| {
                                 navigation.write().pop();
-                                profile_menu_open.set(false);
+                                header_menu.set(HeaderMenu::Closed);
                             },
-                            span { aria_hidden: "true", "←" }
-                            span { "Back" }
+                            span { class: "back-action__icon", aria_hidden: "true", "←" }
+                            span { class: "back-action__label", "Back" }
                         }
-                    } else {
-                        span {
-                            class: "app-header__mark brand-mark",
-                            aria_hidden: "true",
-                            dangerous_inner_html: "{brand.logo_svg()}",
-                        }
+                    }
+                }
+                div { class: "app-header__title",
+                    strong {
+                        id: "destination-heading",
+                        role: "heading",
+                        aria_level: "1",
+                        tabindex: "-1",
+                        "{active_route_title}"
+                    }
+                    small { "{brand.product_name()} {brand.tagline()}" }
+                }
+                div { class: "app-header__actions",
+                    button {
+                        class: if header_menu() == HeaderMenu::ProfileSwitcher { "profile-shortcut active" } else { "profile-shortcut" },
+                        r#type: "button",
+                        aria_label: "Switch wallet profile",
+                        aria_controls: "profile-switcher-menu",
+                        aria_expanded: if header_menu() == HeaderMenu::ProfileSwitcher { "true" } else { "false" },
+                        aria_haspopup: "menu",
+                        title: "Switch wallet profile",
+                        onclick: move |_| header_menu.set(header_menu().toggle_profile_switcher()),
+                        span { class: "visually-hidden", "Switch wallet profile" }
+                        span { aria_hidden: "true", "{profile_monogram}" }
+                    }
+                    GlobalMenuTrigger {
+                        open: header_menu() == HeaderMenu::Global,
+                        on_toggle: move |_| header_menu.set(header_menu().toggle_global()),
                     }
                 }
             }
 
-            div { class: "page-context",
-                span { class: "connection-state",
-                    span { class: "status-dot" }
-                    "{active_profile.display_name}"
-                }
-                span { class: "page-context__title", "{active_primary.label()}" }
-            }
-
-            if *profile_menu_open.read() {
-                nav { class: "profile-sheet", aria_label: "Profile and settings",
-                    div { class: "profile-sheet__identity",
-                        span { class: "profile-avatar", aria_hidden: "true", "{profile_monogram}" }
-                        div {
-                            strong { "{active_profile.display_name}" }
-                            small { "Active wallet profile" }
-                        }
-                    }
-                    button {
-                        class: "profile-sheet__item",
-                        r#type: "button",
-                        aria_label: "Open wallet profiles",
-                        onclick: move |_| {
-                            navigation.write().push(Route::Profile);
-                            profile_menu_open.set(false);
-                        },
-                        "Wallet profiles"
-                    }
-                    button {
-                        class: "profile-sheet__item",
-                        r#type: "button",
-                        aria_label: "Open settings",
-                        onclick: move |_| {
-                            navigation.write().push(Route::Settings);
-                            profile_menu_open.set(false);
-                        },
-                        "Settings & backup"
-                    }
-                    {developer_profile_shortcut}
-                    button {
-                        class: "profile-sheet__dismiss",
-                        r#type: "button",
-                        onclick: move |_| profile_menu_open.set(false),
-                        "Close"
+            if !matches!(content_route, Route::Wallet | Route::Send) {
+                div { class: "page-context",
+                    span { class: "connection-state",
+                        span { class: "status-dot" }
+                        "{active_profile.display_name}"
                     }
                 }
             }
 
-            if let Some(message) = identity_ingress_notice_snapshot.as_deref() {
-                div { class: "identity-ingress-notice", role: "status",
-                    "{message}"
+            if header_menu() == HeaderMenu::ProfileSwitcher {
+                ProfileSwitcherMenu {
+                    active_profile: active_profile.clone(),
+                    profile_monogram,
+                    switching_allowed: profile_switch_is_allowed(active_route),
+                    on_selected: move |profile| {
+                        profile_session.set(ProfileSessionState::Active(profile));
+                        realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
+                        navigation.write().select_primary(PrimaryDestination::Home);
+                        header_menu.set(HeaderMenu::Closed);
+                    },
+                    on_close: move |_| header_menu.set(HeaderMenu::Closed),
+                }
+            }
+
+            if header_menu() == HeaderMenu::Global {
+                GlobalApplicationMenu {
+                    on_action: move |action: GlobalMenuAction| {
+                        header_menu.set(HeaderMenu::Closed);
+                        navigation.write().push(action.route());
+                    },
+                }
+            }
+
+            if identity_ingress_notice_snapshot.is_some() || identity_request_dismiss_visible {
+                div {
+                    class: if identity_ingress_notice_snapshot.is_some() { "identity-ingress-notice" } else { "identity-ingress-actions" },
+                    if let Some(message) = identity_ingress_notice_snapshot.as_deref() {
+                        span { role: "status", "{message}" }
+                    }
                     if identity_request_dismiss_visible {
                         button {
                             class: "identity-ingress-dismiss",
                             r#type: "button",
                             onclick: move |_| {
-                                pending_identity_request.set(None);
+                                wipe_pending_identity_request(&mut pending_identity_request, None);
                                 navigation.write().dismiss_identity_request();
                                 identity_ingress_notice.set(Some(
                                     "Identity request dismissed without consent.".to_owned(),
@@ -3424,46 +3816,82 @@ pub fn App() -> Element {
             }
 
             main { class: "page-content",
+                if matches!(content_route, Route::Wallet | Route::Send) {
+                    network_compatibility::NetworkCompatibilityNotice {
+                        on_open: move |_| navigation.write().push(Route::NetworkCompatibility),
+                    }
+                }
                 match content_route {
                     Route::Home => rsx! {
                         HomePage {
+                            key: "{active_profile.id}",
                             active_profile: active_profile.clone(),
-                            scan_busy: identity_scan_busy(),
-                            on_select_primary: move |destination| {
-                                navigation.write().select_primary(destination);
-                                profile_menu_open.set(false);
+                            on_select_primary,
+                            on_open_vault: move |_| {
+                                navigation.write().push(Route::PassportVault);
+                                header_menu.set(HeaderMenu::Closed);
                             },
-                            on_open_vault: move |_| navigation.write().push(Route::PassportVault),
-                            on_open_settings: move |_| navigation.write().push(Route::Settings),
-                            on_receive: move |_| {
-                                navigation.write().push(Route::Receive);
-                                profile_menu_open.set(false);
+                            on_open_settings: move |_| {
+                                navigation.write().push(Route::Settings);
+                                header_menu.set(HeaderMenu::Closed);
                             },
-                            on_scan: move |_| {
-                                start_identity_scan(
-                                    Arc::clone(&home_scanner),
-                                    Arc::clone(&home_router),
-                                    identity_scan_busy,
-                                    identity_ingress_notice,
-                                    pending_identity_request,
-                                    navigation,
-                                    profile_menu_open,
-                                );
+                            on_receive,
+                            on_send,
+                            on_present: move |_| {
+                                navigation.write().push(Route::Present);
+                                header_menu.set(HeaderMenu::Closed);
                             },
                         }
                     },
                     Route::Receive => rsx! {},
-                    Route::Wallet => rsx! { AssetsPage { active_profile: active_profile.clone(), secret_mode } },
-                    Route::Documents => rsx! {
-                        DocumentsPage {
+                    Route::Wallet | Route::Send => rsx! { AssetsPage {
+                        key: "{active_profile.id}",
+                        active_profile: active_profile.clone(),
+                        secret_mode,
+                        send_entry: content_route == Route::Send,
+                        pending_payment_request,
+                        on_receive,
+                        on_send,
+                        on_select_primary,
+                        on_realm_changed: move |_| {
+                            realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
+                        },
+                    } },
+                    Route::Present => rsx! {
+                        PresentationPage {
                             active_profile: active_profile.clone(),
                             pending_identity_request,
-                            on_manage_identities: move |_| navigation.write().push(Route::ManageIdentities),
                         }
                     },
-                    Route::Activity => rsx! { ActivityPage { active_profile: active_profile.clone() } },
-                    Route::PassportVault => rsx! { PassportVaultPage { active_profile: active_profile.clone() } },
-                    Route::ManageIdentities | Route::DidAuthenticationRequest => rsx! {
+                    Route::Documents => rsx! {
+                        IdentityManagementPage {
+                            key: "{active_profile.id}",
+                            active_profile: active_profile.clone(),
+                            pending_identity_request,
+                            on_add_document: move |_| {
+                                navigation.write().push(Route::CredentialRequest);
+                                header_menu.set(HeaderMenu::Closed);
+                            },
+                            on_present: move |_| {
+                                navigation.write().push(Route::Present);
+                                header_menu.set(HeaderMenu::Closed);
+                            },
+                            on_open_network_compatibility: move |_| {
+                                navigation.write().push(Route::NetworkCompatibility);
+                                header_menu.set(HeaderMenu::Closed);
+                            },
+                        }
+                    },
+                    Route::Activity => rsx! { ActivityPage { key: "{active_profile.id}", profile_id: active_profile.id.clone() } },
+                    Route::PassportVault => rsx! {
+                        PassportVaultPage { active_profile: active_profile.clone() }
+                        if brand.show_vault_card() {
+                            section { class: "page-stack", aria_label: "Passport Vault history",
+                                PassportVaultActivitySection { profile_id: active_profile.id.clone() }
+                            }
+                        }
+                    },
+                    Route::DidAuthenticationRequest => rsx! {
                         DidsPage {
                             active_profile: active_profile.clone(),
                             pending_identity_request,
@@ -3473,18 +3901,94 @@ pub fn App() -> Element {
                         CredentialsPage {
                             active_profile: active_profile.clone(),
                             pending_identity_request,
+                            manual_credential_review_lock,
                         }
                     },
                     Route::Diagnostics => rsx! { DiagnosticsPage { active_profile: active_profile.clone() } },
+                    Route::NetworkCompatibility => rsx! { NetworkCompatibilityPage {} },
+                    Route::ProofService => rsx! { settings_pages::ProofServicePage {} },
                     #[cfg(feature = "ui-profile-dev")]
-                    Route::Developer => rsx! { DeveloperCapabilitiesPage {} },
-                    Route::Settings => rsx! {
+                    Route::Developer => rsx! {
+                        DeveloperToolsHub {
+                            on_open_manifest: move |_| {
+                                navigation.write().push(Route::DeveloperManifest);
+                                header_menu.set(HeaderMenu::Closed);
+                            },
+                            on_open_benchmark: move |_| {
+                                navigation.write().push(Route::DeveloperProofBenchmark);
+                                header_menu.set(HeaderMenu::Closed);
+                            },
+                            on_open_diagnostics: move |_| {
+                                navigation.write().push(Route::DeveloperDiagnostics);
+                                header_menu.set(HeaderMenu::Closed);
+                            },
+                        }
+                    },
+                    #[cfg(feature = "ui-profile-dev")]
+                    Route::DeveloperManifest
+                    | Route::DeveloperProofBenchmark
+                    | Route::DeveloperDiagnostics => rsx! {
+                        DeveloperSectionNav {
+                            current: content_route,
+                            on_select: move |route| navigation.write().replace_secondary(route),
+                        }
+                        DeveloperSectionPager {
+                            current: content_route,
+                            on_select: move |route| navigation.write().replace_secondary(route),
+                            section {
+                                class: "developer-section-pager__page",
+                                tabindex: -1,
+                                aria_hidden: if content_route == Route::DeveloperManifest { "false" } else { "true" },
+                                inert: html_boolean_attribute(content_route != Route::DeveloperManifest),
+                                DeveloperCapabilitiesPage {}
+                            }
+                            section {
+                                class: "developer-section-pager__page",
+                                tabindex: -1,
+                                aria_hidden: if content_route == Route::DeveloperProofBenchmark { "false" } else { "true" },
+                                inert: html_boolean_attribute(content_route != Route::DeveloperProofBenchmark),
+                                DeveloperProofBenchmarkPage {}
+                            }
+                            section {
+                                class: "developer-section-pager__page",
+                                tabindex: -1,
+                                aria_hidden: if content_route == Route::DeveloperDiagnostics { "false" } else { "true" },
+                                inert: html_boolean_attribute(content_route != Route::DeveloperDiagnostics),
+                                DeveloperDiagnosticsPage {}
+                            }
+                        }
+                    },
+                    Route::Settings
+                    | Route::Security
+                    | Route::Backup
+                    | Route::Recovery
+                    | Route::Preferences
+                    | Route::About
+                    | Route::BackupRecovery => rsx! {
                         SettingsPage {
                             active_profile: active_profile.clone(),
                             lifecycle_wake: identity_link_wake,
                             secret_mode,
+                            section: match content_route {
+                                Route::Security => SettingsSection::Security,
+                                Route::Backup | Route::BackupRecovery => SettingsSection::Backup,
+                                Route::Recovery => SettingsSection::Recovery,
+                                Route::Preferences => SettingsSection::Preferences,
+                                Route::About => SettingsSection::About,
+                                _ => SettingsSection::Hub,
+                            },
+                            on_root_recovered: move |_| {
+                                navigation.write().select_primary(PrimaryDestination::Wallet);
+                            },
+                            on_open_section: move |section: SettingsSection| navigation.write().push(section.route()),
                             on_open_profile: move |_| navigation.write().push(Route::Profile),
                             on_open_diagnostics: move |_| navigation.write().push(Route::Diagnostics),
+                            on_open_network_compatibility: move |_| navigation.write().push(Route::NetworkCompatibility),
+                            on_open_proof_service: move |_| navigation.write().push(Route::ProofService),
+                            on_open_developer: move |_| {
+                                #[cfg(feature = "ui-profile-dev")]
+                                navigation.write().push(Route::Developer);
+                            },
                         }
                     },
                     Route::Profile => rsx! {
@@ -3492,6 +3996,7 @@ pub fn App() -> Element {
                             active_profile: active_profile.clone(),
                             on_selected: move |profile| {
                                 profile_session.set(ProfileSessionState::Active(profile));
+                                realm_lifecycle_wake.set(realm_lifecycle_wake().realm_changed());
                                 navigation.write().select_primary(PrimaryDestination::Home);
                             },
                         }
@@ -3499,10 +4004,11 @@ pub fn App() -> Element {
                 }
             }
 
-            nav { class: "bottom-nav", aria_label: "Primary wallet destinations",
+            if !is_developer_route(content_route) {
+                nav { class: "bottom-nav", aria_label: "Primary wallet destinations",
                 for destination in PRIMARY_DESTINATIONS[..2].iter().copied() {
                     {
-                        let is_active = active_primary == destination;
+                        let is_active = primary_destination_is_active(content_route, destination);
                         rsx! {
                             PrimaryNavigationButton {
                                 key: "{destination.label()}",
@@ -3510,30 +4016,38 @@ pub fn App() -> Element {
                                 active: is_active,
                                 on_select: move |destination| {
                                     navigation.write().select_primary(destination);
-                                    profile_menu_open.set(false);
+                                    header_menu.set(HeaderMenu::Closed);
                                 },
                             }
                         }
                     }
                 }
                 button {
+                    id: "nav-scan",
                     class: "bottom-nav__scan",
                     r#type: "button",
-                    aria_label: "Scan identity QR code",
-                    title: "Scan identity QR code",
+                    aria_label: "Scan QR code",
+                    title: "Scan QR code",
                     disabled: identity_scan_busy(),
                     onclick: {
                         let scanner = Arc::clone(&navigation_scanner);
                         let router = Arc::clone(&navigation_router);
                         move |_| {
                             start_identity_scan(
-                                Arc::clone(&scanner),
-                                Arc::clone(&router),
-                                identity_scan_busy,
-                                identity_ingress_notice,
-                                pending_identity_request,
-                                navigation,
-                                profile_menu_open,
+                                IdentityScanDependencies {
+                                    services: navigation_scan_services.clone(),
+                                    profile_id: navigation_scan_profile_id.clone(),
+                                    scanner: Arc::clone(&scanner),
+                                    router: Arc::clone(&router),
+                                },
+                                IdentityScanSignals {
+                                    busy: identity_scan_busy,
+                                    notice: identity_ingress_notice,
+                                    pending_request: pending_identity_request,
+                                    pending_payment: pending_payment_request,
+                                    navigation,
+                                    header_menu,
+                                },
                             );
                         }
                     },
@@ -3546,7 +4060,7 @@ pub fn App() -> Element {
                 }
                 for destination in PRIMARY_DESTINATIONS[2..].iter().copied() {
                     {
-                        let is_active = active_primary == destination;
+                        let is_active = primary_destination_is_active(content_route, destination);
                         rsx! {
                             PrimaryNavigationButton {
                                 key: "{destination.label()}",
@@ -3554,25 +4068,26 @@ pub fn App() -> Element {
                                 active: is_active,
                                 on_select: move |destination| {
                                     navigation.write().select_primary(destination);
-                                    profile_menu_open.set(false);
+                                    header_menu.set(HeaderMenu::Closed);
                                 },
                             }
                         }
                     }
+                }
                 }
             }
         }
         if receive_sheet_open {
             ReceiveSheet {
                 active_profile: active_profile.clone(),
-                masked: secret_mode_state().masked,
+                masked: secret_mode.is_masked(),
                 on_close: move |_| {
                     navigation.write().pop();
-                    profile_menu_open.set(false);
+                    header_menu.set(HeaderMenu::Closed);
                 },
                 on_open_wallet: move |_| {
                     navigation.write().select_primary(PrimaryDestination::Wallet);
-                    profile_menu_open.set(false);
+                    header_menu.set(HeaderMenu::Closed);
                 },
             }
         }
@@ -3587,6 +4102,7 @@ fn PrimaryNavigationButton(
 ) -> Element {
     rsx! {
         button {
+            id: "{destination.accessibility_id()}",
             class: if active { "bottom-nav__item active" } else { "bottom-nav__item" },
             r#type: "button",
             aria_label: "{destination.label()}",
@@ -3600,49 +4116,6 @@ fn PrimaryNavigationButton(
             span { class: "bottom-nav__label", "{destination.label()}" }
         }
     }
-}
-
-fn start_identity_scan(
-    scanner: Arc<dyn QrScannerPort>,
-    router: Arc<dyn RouteIdentityRequestUseCase>,
-    mut busy: Signal<bool>,
-    mut notice: Signal<Option<String>>,
-    mut pending_request: Signal<Option<PendingIdentityRequest>>,
-    mut navigation: Signal<RouteStack>,
-    mut profile_menu_open: Signal<bool>,
-) {
-    if busy() {
-        return;
-    }
-    busy.set(true);
-    notice.set(None);
-    profile_menu_open.set(false);
-    spawn(async move {
-        match scanner.scan().await {
-            Ok(payload) => {
-                let request_uri = payload.into_inner();
-                match router.execute(RouteIdentityRequestCommand {
-                    request_uri: request_uri.clone(),
-                }) {
-                    Ok(kind) => {
-                        pending_request.set(Some(PendingIdentityRequest { kind, request_uri }));
-                        navigation.write().route_identity_request(kind);
-                        notice.set(Some(format!(
-                            "QR recognized as {}. Review the request before consent.",
-                            ui::identity_request_kind(kind)
-                        )));
-                    }
-                    Err(error) => {
-                        notice.set(Some(identity_request_routing_message(error)));
-                    }
-                }
-            }
-            Err(error) => {
-                notice.set(Some(qr_scan_message(error)));
-            }
-        }
-        busy.set(false);
-    });
 }
 
 fn load_profile_session(services: &WalletUiServices) -> ProfileSessionState {
@@ -3684,7 +4157,9 @@ fn profile_monogram(display_name: &str, fallback: &str) -> String {
 #[component]
 fn ProfileGateway(
     state: ProfileSessionState,
+    lifecycle_wake: Signal<u64>,
     on_selected: EventHandler<WalletProfileView>,
+    on_root_recovered: EventHandler<WalletProfileView>,
     on_retry: EventHandler<MouseEvent>,
 ) -> Element {
     let brand = consume_context::<BrandProfile>();
@@ -3701,7 +4176,7 @@ fn ProfileGateway(
             }
         },
         ProfileSessionState::Onboarding => rsx! {
-            OnboardingFlow { on_selected }
+            OnboardingFlow { lifecycle_wake, on_selected, on_root_recovered }
         },
         ProfileSessionState::Choosing(profiles) => rsx! {
             section { class: "page-heading onboarding-heading",
@@ -3713,6 +4188,7 @@ fn ProfileGateway(
                 profiles,
                 active_profile_id: None,
                 onboarding: true,
+                allow_public_fixture: true,
                 on_selected,
             }
         },
@@ -3753,30 +4229,66 @@ fn ProfileGateway(
 }
 
 #[component]
-fn OnboardingFlow(on_selected: EventHandler<WalletProfileView>) -> Element {
+fn OnboardingFlow(
+    lifecycle_wake: Signal<u64>,
+    on_selected: EventHandler<WalletProfileView>,
+    on_root_recovered: EventHandler<WalletProfileView>,
+) -> Element {
+    let services = consume_context::<WalletUiServices>();
     let brand = consume_context::<BrandProfile>();
     let mut step = use_signal(|| OnboardingStep::Welcome);
+    #[cfg(feature = "preprod-observation")]
+    let root_recovery_choice = if services.wallet_root_recovery.is_some() {
+        rsx! {
+            button {
+                class: "secondary-action",
+                r#type: "button",
+                onclick: move |_| step.set(OnboardingStep::RecoverRootProfile),
+                "Recover existing PreProd wallet"
+            }
+        }
+    } else {
+        rsx! {}
+    };
+    #[cfg(not(feature = "preprod-observation"))]
+    let root_recovery_choice = {
+        let _ = (lifecycle_wake, on_root_recovered);
+        rsx! {}
+    };
 
     match step.read().clone() {
         OnboardingStep::Welcome => rsx! {
             section { class: "page-heading onboarding-heading",
                 p { class: "eyebrow", "Welcome to {brand.product_name()}" }
                 h1 { "Your Midnight identity wallet" }
-                p { "Start a new wallet or restore one complete encrypted {brand.product_name()} backup." }
+                p { "Create a private wallet, restore its 24-word recovery phrase, or recover one complete encrypted backup." }
             }
             section { class: "profile-card surface-card onboarding-choice-card",
-                button {
-                    class: "primary-action",
-                    r#type: "button",
-                    onclick: move |_| step.set(OnboardingStep::Create),
-                    "Create new wallet"
+                if services.wallet_onboarding.is_some() {
+                    button {
+                        class: "primary-action",
+                        r#type: "button",
+                        onclick: move |_| step.set(OnboardingStep::Create),
+                        "Create private wallet"
+                    }
+                    button {
+                        class: "secondary-action",
+                        r#type: "button",
+                        onclick: move |_| step.set(OnboardingStep::RestorePhraseProfile),
+                        "Restore 24-word recovery phrase"
+                    }
+                } else {
+                    p { class: "form-hint", role: "status",
+                        "Select an authenticated Midnight network profile before creating or restoring a private wallet."
+                    }
                 }
                 button {
                     class: "secondary-action",
                     r#type: "button",
-                    onclick: move |_| step.set(OnboardingStep::Restore),
+                    onclick: move |_| step.set(OnboardingStep::RestoreBackup),
                     "Restore from backup"
                 }
+                {root_recovery_choice}
             }
         },
         OnboardingStep::Create => rsx! {
@@ -3796,16 +4308,43 @@ fn OnboardingFlow(on_selected: EventHandler<WalletProfileView>) -> Element {
                 profiles: Vec::new(),
                 active_profile_id: None,
                 onboarding: true,
-                on_selected: move |profile| step.set(OnboardingStep::Protect(profile)),
+                allow_public_fixture: true,
+                on_selected: move |profile| step.set(onboarding_step_for_created_profile(profile)),
             }
         },
-        OnboardingStep::Protect(profile) => rsx! {
-            OnboardingProtection {
+        OnboardingStep::RestorePhraseProfile => rsx! {
+            section { class: "page-heading onboarding-heading",
+                button {
+                    class: "text-action",
+                    r#type: "button",
+                    aria_label: "Back to onboarding choices",
+                    onclick: move |_| step.set(OnboardingStep::Welcome),
+                    "← Back"
+                }
+                p { class: "eyebrow", "Existing Midnight wallet" }
+                h1 { "Name this wallet" }
+                p { "Create an empty local profile before entering its recovery phrase." }
+            }
+            ProfileManager {
+                profiles: Vec::new(),
+                active_profile_id: None,
+                onboarding: true,
+                allow_public_fixture: false,
+                on_selected: move |profile| step.set(OnboardingStep::Private(
+                    profile,
+                    WalletOnboardingIntent::RestorePhrase,
+                )),
+            }
+        },
+        OnboardingStep::Private(profile, intent) => rsx! {
+            WalletOnboarding {
                 profile,
-                on_continue: move |profile| on_selected.call(profile),
+                intent,
+                lifecycle_wake,
+                on_complete: move |profile| on_selected.call(profile),
             }
         },
-        OnboardingStep::Restore => rsx! {
+        OnboardingStep::RestoreBackup => rsx! {
             section { class: "page-heading onboarding-heading",
                 button {
                     class: "text-action",
@@ -3815,16 +4354,67 @@ fn OnboardingFlow(on_selected: EventHandler<WalletProfileView>) -> Element {
                     "← Back"
                 }
                 p { class: "eyebrow", "Existing wallet" }
-                h1 { "Restore from backup" }
-                p { "Recovery creates the authenticated wallet from your encrypted document." }
+                h1 { "Restore encrypted backup" }
+                p { "Recover the complete authenticated wallet from an encrypted backup document." }
             }
             FreshInstallRecovery {
                 on_recovered: move |profile| on_selected.call(profile),
             }
         },
+        #[cfg(feature = "public-standalone-genesis")]
+        OnboardingStep::SharedDeveloper(profile) => rsx! {
+            OnboardingProtection {
+                profile,
+                on_continue: move |profile| on_selected.call(profile),
+            }
+        },
+        #[cfg(feature = "preprod-observation")]
+        OnboardingStep::RecoverRootProfile => rsx! {
+            section { class: "page-heading onboarding-heading",
+                button {
+                    class: "text-action",
+                    r#type: "button",
+                    aria_label: "Back to onboarding choices",
+                    onclick: move |_| step.set(OnboardingStep::Welcome),
+                    "← Back"
+                }
+                p { class: "eyebrow", "PreProd recovery" }
+                h1 { "Name this recovered wallet" }
+                p { "Create an empty public profile before installing the owner root behind device protection." }
+            }
+            ProfileManager {
+                profiles: Vec::new(),
+                active_profile_id: None,
+                onboarding: true,
+                allow_public_fixture: false,
+                on_selected: move |profile| step.set(OnboardingStep::RecoverRoot(profile)),
+            }
+        },
+        #[cfg(feature = "preprod-observation")]
+        OnboardingStep::RecoverRoot(profile) => {
+            let recovered_profile = profile.clone();
+            let cancelled_profile = profile.clone();
+            rsx! {
+                WalletRootRecoveryForm {
+                    profile,
+                    lifecycle_wake,
+                    on_recovered: move |_| on_root_recovered.call(recovered_profile.clone()),
+                    on_cancel: move |_| on_selected.call(cancelled_profile.clone()),
+                }
+            }
+        }
     }
 }
 
+fn onboarding_step_for_created_profile(profile: WalletProfileView) -> OnboardingStep {
+    #[cfg(feature = "public-standalone-genesis")]
+    if profile.display_name == PUBLIC_STANDALONE_PROFILE_NAME {
+        return OnboardingStep::SharedDeveloper(profile);
+    }
+    OnboardingStep::Private(profile, WalletOnboardingIntent::Create)
+}
+
+#[cfg(feature = "public-standalone-genesis")]
 #[component]
 fn OnboardingProtection(
     profile: WalletProfileView,
@@ -3839,13 +4429,12 @@ fn OnboardingProtection(
         OnboardingProtectionState::Idle | OnboardingProtectionState::Working => None,
     };
     let protected_profile = profile.clone();
-    let skipped_profile = profile.clone();
 
     rsx! {
         section { class: "page-heading onboarding-heading",
-            p { class: "eyebrow", "Wallet created" }
-            h1 { "Protect this wallet" }
-            p { "Device protection authorizes sensitive wallet actions. You can enable it now or continue and configure it later in Settings." }
+            p { class: "eyebrow", "Shared developer wallet" }
+            h1 { "Enable public test authority" }
+            p { "This undeployed-network fixture is shared and publicly spendable. It provides no privacy or ownership and must never hold assets of value." }
         }
         section { class: "profile-card surface-card",
             div { class: "profile-row__identity",
@@ -3876,18 +4465,11 @@ fn OnboardingProtection(
                 },
                 if busy { "Enabling device protection…" } else { "Enable device protection" }
             }
-            button {
-                class: "secondary-action",
-                r#type: "button",
-                disabled: busy,
-                onclick: move |_| on_continue.call(skipped_profile.clone()),
-                "Skip for now"
-            }
             if let Some(message) = failure {
                 div { class: "result error", role: "alert",
                     strong { "Device protection was not enabled" }
                     p { "{message}" }
-                    p { "You can skip for now and retry from Settings." }
+                    p { "Retry only in the local or Tailnet developer profile." }
                 }
             }
         }
@@ -3920,9 +4502,9 @@ fn FreshInstallRecovery(on_recovered: EventHandler<WalletProfileView>) -> Elemen
                 p { "Backup completed at {ui::format_epoch_millis(receipt.completed_at_millis)}." }
             }
         },
-        PortableBackupUiState::Cancelled => rsx! {
+        PortableBackupUiState::Cancelled(message) => rsx! {
             div { class: "result", role: "status",
-                p { "Document selection cancelled. No recovery was started." }
+                p { "{message}" }
             }
         },
         PortableBackupUiState::Failed(message) => rsx! {
@@ -4003,7 +4585,7 @@ fn FreshInstallRecovery(on_recovered: EventHandler<WalletProfileView>) -> Elemen
                                                 confirmed: true,
                                             },
                                         })
-                                        .map_err(|error| error.to_string())?;
+                                        .map_err(|error| portable_backup_recovery_error_message(&error))?;
                                     let active_profile = services
                                         .get_active_wallet_profile
                                         .execute()
@@ -4017,7 +4599,9 @@ fn FreshInstallRecovery(on_recovered: EventHandler<WalletProfileView>) -> Elemen
                                 }
                             }
                             Err(PortableWalletBackupDocumentError::Cancelled) => {
-                                recovery_state.set(PortableBackupUiState::Cancelled);
+                                recovery_state.set(PortableBackupUiState::Cancelled(
+                                    "Document selection cancelled. Your Restore from backup task is still selected; no recovery was started.",
+                                ));
                                 return;
                             }
                             Err(error) => Err(error.to_string()),
@@ -4052,22 +4636,62 @@ fn complete_recovery_message(summary: &CompleteWalletRecoverySummary) -> String 
     )
 }
 
+fn portable_backup_recovery_error_message(
+    error: &oxid_wallet_application::WalletPortableBackupUseCaseError,
+) -> String {
+    if matches!(
+        error,
+        oxid_wallet_application::WalletPortableBackupUseCaseError::Operation(
+            oxid_wallet_application::WalletPortableBackupPortError::UnsupportedVersion
+        )
+    ) {
+        "This backup appears to use a newer format. Update Oxid and try again. If it still fails, check the file.".to_owned()
+    } else {
+        error.to_string()
+    }
+}
+
 #[component]
 fn ProfileManager(
     profiles: Vec<WalletProfileView>,
     active_profile_id: Option<String>,
     onboarding: bool,
+    allow_public_fixture: bool,
     on_selected: EventHandler<WalletProfileView>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
     let brand = consume_context::<BrandProfile>();
     let create_wallet_profile = services.create_wallet_profile();
     let select_wallet_profile = services.select_wallet_profile();
+    let default_display_name = profile_creation_default_name();
     let mut profile_list = use_signal(|| profiles);
-    let mut display_name = use_signal(|| "My wallet".to_owned());
+    let mut display_name = use_signal(|| default_display_name);
     let mut state = use_signal(|| CreationState::Idle);
     let busy = matches!(*state.read(), CreationState::Working);
-    let can_submit = !busy && !display_name.read().trim().is_empty();
+    let fixture_name_conflict =
+        public_fixture_name_conflicts(&profile_list.read(), display_name.read().trim());
+    let can_submit = !busy && !display_name.read().trim().is_empty() && !fixture_name_conflict;
+    #[cfg(feature = "public-standalone-genesis")]
+    let public_fixture_choice = {
+        let fixture_exists = public_fixture_profile_exists(&profile_list.read());
+        let fixture_selected = display_name.read().trim() == PUBLIC_STANDALONE_PROFILE_NAME;
+        if allow_public_fixture {
+            rsx! {
+                p { class: "form-hint", "For a disposable local demo, explicitly select the shared public wallet. Anyone can spend its funds." }
+                button {
+                    class: "secondary-action",
+                    r#type: "button",
+                    disabled: busy || fixture_exists || fixture_selected,
+                    onclick: move |_| display_name.set(PUBLIC_STANDALONE_PROFILE_NAME.to_owned()),
+                    {public_fixture_choice_label(fixture_exists, fixture_selected)}
+                }
+            }
+        } else {
+            rsx! {}
+        }
+    };
+    #[cfg(not(feature = "public-standalone-genesis"))]
+    let public_fixture_choice = rsx! {};
 
     let feedback = match state.read().clone() {
         CreationState::Idle => rsx! {
@@ -4166,6 +4790,10 @@ fn ProfileManager(
                 value: "{display_name}",
                 oninput: move |event| display_name.set(event.value()),
             }
+            if fixture_name_conflict {
+                p { class: "form-hint", role: "alert", "The public demo profile already exists. Choose a different profile name." }
+            }
+            {public_fixture_choice}
             button {
                 class: "primary-action",
                 r#type: "button",
@@ -4193,6 +4821,7 @@ fn ProfileManager(
                         match result {
                             Ok(Ok((created, selected))) => {
                                 profile_list.write().push(created);
+                                display_name.set(profile_creation_default_name());
                                 state.set(CreationState::Created(selected.clone()));
                                 on_selected.call(selected);
                             }
@@ -4213,14 +4842,16 @@ fn ProfileManager(
 #[component]
 fn HomePage(
     active_profile: WalletProfileView,
-    scan_busy: bool,
     on_select_primary: EventHandler<PrimaryDestination>,
     on_open_vault: EventHandler<MouseEvent>,
     on_open_settings: EventHandler<MouseEvent>,
     on_receive: EventHandler<MouseEvent>,
-    on_scan: EventHandler<MouseEvent>,
+    on_send: EventHandler<MouseEvent>,
+    on_present: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
+    let brand = consume_context::<BrandProfile>();
+    let show_vault = brand.show_vault_card();
     let mut state = use_signal(|| HomePageState::Loading);
     let profile_id = active_profile.id.clone();
     let services_for_load = services.clone();
@@ -4229,57 +4860,21 @@ fn HomePage(
         let profile_id = profile_id.clone();
         spawn(async move {
             state.set(
-                run_ui_blocking(move || load_home_page(&services, &profile_id))
+                run_ui_blocking(move || load_home_page(&services, &profile_id, show_vault))
                     .await
                     .unwrap_or(HomePageState::Failed),
             );
         });
     });
 
-    match state.read().clone() {
+    let overview = match state.read().clone() {
         HomePageState::Loading => rsx! {
-            section { class: "home-hero home-hero--loading", role: "status", aria_busy: "true",
-                p { class: "eyebrow", "Your wallet" }
-                div { class: "home-hero__number-row",
-                    h1 { "…" }
-                    span { "NIGHT" }
-                }
-                p { class: "home-hero__hint", "Loading your wallet overview…" }
-            }
-            HomeQuickActions { scan_busy, on_select_primary, on_receive, on_scan }
-            section { class: "home-card-stack", aria_label: "Loading wallet products", aria_busy: "true",
-                for label in ["NIGHT account", "Shielded account", "Newest document", "Passport Vault"] {
-                    article { class: "home-card home-card--loading", key: "{label}",
-                        p { class: "card-eyebrow", "{label}" }
-                        span { class: "loading-mark", aria_hidden: "true" }
-                    }
-                }
-            }
-            article { class: "home-security-strip surface-card", aria_busy: "true",
-                span { class: "loading-mark", aria_hidden: "true" }
-                span { "Checking wallet security…" }
-            }
-            article { class: "home-activity-preview surface-card", aria_busy: "true",
-                h2 { "Recent activity" }
-                p { "Loading your latest wallet events…" }
-            }
+            p { class: "home-loading", role: "status", aria_busy: "true", "Loading wallet overview…" }
         },
         HomePageState::Failed => rsx! {
-            section { class: "home-hero home-hero--unavailable",
-                div { class: "home-hero__heading-row",
-                    p { class: "eyebrow", "Your wallet" }
-                    span { class: "status-pill warning", "Unavailable" }
-                }
-                div { class: "home-hero__number-row",
-                    h1 { "—" }
-                    span { "NIGHT" }
-                }
-                p { class: "home-hero__hint", "Wallet data could not be loaded safely." }
-            }
-            HomeQuickActions { scan_busy, on_select_primary, on_receive, on_scan }
             article { class: "empty-state surface-card", role: "alert",
-                h2 { "Home is unavailable" }
-                p { "Your complete wallet and documents are still available from their tabs." }
+                h2 { "Wallet overview unavailable" }
+                p { "Open Wallet or Documents to check their latest state." }
                 button {
                     class: "secondary-action",
                     r#type: "button",
@@ -4289,7 +4884,7 @@ fn HomePage(
                         state.set(HomePageState::Loading);
                         spawn(async move {
                             state.set(
-                                run_ui_blocking(move || load_home_page(&services, &profile_id))
+                                run_ui_blocking(move || load_home_page(&services, &profile_id, show_vault))
                                     .await
                                     .unwrap_or(HomePageState::Failed),
                             );
@@ -4304,76 +4899,58 @@ fn HomePage(
                 account,
                 security,
                 backup_receipt,
-                shielded,
                 credentials,
                 vault,
             } = *projection;
+            let (network, status) = home_wallet_summary(&account);
             rsx! {
-                HomeHero { account: (*account).clone() }
-                HomeQuickActions { scan_busy, on_select_primary, on_receive, on_scan }
-                HomeProductStack {
-                    account: (*account).clone(),
-                    shielded,
+                HomeNetworkSummary { network, status, on_select_primary }
+                HomeResources {
                     credentials,
                     vault,
                     on_select_primary,
                     on_open_vault,
                 }
                 HomeSecurityStrip { security, backup_receipt, on_open_settings }
-                HomeActivityPreview { account: *account, on_select_primary }
+                RecentWalletActivity { account: *account, on_select_primary }
             }
         }
+    };
+
+    rsx! {
+        HomeQuickActions { on_receive, on_send, on_present }
+        {overview}
     }
 }
 
 #[component]
-fn HomeHero(account: WalletAccountView) -> Element {
-    let night = balance_for(&account, "NIGHT")
-        .map(|balance| ui::format_atomic_units(&balance.atomic_units, balance.decimals))
-        .unwrap_or_else(|| "—".to_owned());
-    let dust = balance_for(&account, "DUST")
-        .map(|balance| ui::format_atomic_units(&balance.atomic_units, balance.decimals))
-        .unwrap_or_else(|| "—".to_owned());
-    let source = ui::account_source(&account.source);
-    let freshness = ui::sync_state(&account.sync.state);
-    let status_class = if matches!(
-        account.source.as_str(),
-        "simulated" | "cached" | "unavailable"
-    ) {
-        "status-pill warning"
-    } else {
-        "status-pill"
-    };
-
+fn HomeNetworkSummary(
+    network: String,
+    status: String,
+    on_select_primary: EventHandler<PrimaryDestination>,
+) -> Element {
     rsx! {
-        section { class: "home-hero",
-            div { class: "home-hero__heading-row",
-                p { class: "eyebrow", "Your wallet" }
-                span {
-                    class: "{status_class}",
-                    aria_label: "Account source {source}; freshness {freshness}",
-                    "{source} · {freshness}"
-                }
+        button {
+            class: "home-card home-card--assets",
+            r#type: "button",
+            aria_label: "Open Wallet for {network}",
+            aria_describedby: "home-network-status",
+            onclick: move |_| on_select_primary.call(PrimaryDestination::Wallet),
+            span { class: "home-card__body",
+                span { class: "home-card__detail", "Network" }
+                strong { class: "home-card__value", "{network}" }
+                span { id: "home-network-status", class: "home-card__detail", "{status}" }
             }
-            div { class: "home-hero__number-row",
-                h1 { class: "privacy-value", "{night}" }
-                span { "NIGHT" }
-            }
-            div { class: "dust-pill",
-                strong { class: "privacy-value", "{dust}" }
-                span { "DUST" }
-            }
-            p { class: "home-hero__hint", "{ui::account_source_note(&account.source)}" }
+            span { class: "home-card__link", aria_hidden: "true", "›" }
         }
     }
 }
 
 #[component]
 fn HomeQuickActions(
-    scan_busy: bool,
-    on_select_primary: EventHandler<PrimaryDestination>,
     on_receive: EventHandler<MouseEvent>,
-    on_scan: EventHandler<MouseEvent>,
+    on_send: EventHandler<MouseEvent>,
+    on_present: EventHandler<MouseEvent>,
 ) -> Element {
     rsx! {
         section { class: "home-quick-actions", aria_label: "Wallet quick actions",
@@ -4383,14 +4960,11 @@ fn HomeQuickActions(
                     key: "{action.label()}",
                     r#type: "button",
                     aria_label: "{action.label()}",
-                    disabled: home_quick_action_disabled(action, scan_busy),
                     onclick: move |event| {
                         match action.target() {
                             HomeQuickActionTarget::ReceiveSheet => on_receive.call(event),
-                            HomeQuickActionTarget::Primary(destination) => {
-                                on_select_primary.call(destination);
-                            }
-                            HomeQuickActionTarget::Scan => on_scan.call(event),
+                            HomeQuickActionTarget::Send => on_send.call(event),
+                            HomeQuickActionTarget::Present => on_present.call(event),
                         }
                     },
                     span {
@@ -4405,8 +4979,24 @@ fn HomeQuickActions(
     }
 }
 
-const fn home_quick_action_disabled(action: HomeQuickAction, scan_busy: bool) -> bool {
-    matches!(action, HomeQuickAction::Scan) && scan_busy
+#[component]
+fn PresentationPage(
+    active_profile: WalletProfileView,
+    pending_identity_request: Signal<Option<PendingIdentityRequest>>,
+) -> Element {
+    rsx! {
+        section { class: "page-heading",
+            p { class: "eyebrow", "Selective disclosure" }
+            h1 { "Present a document" }
+            p {
+                "Review who is asking and choose exactly what to share. Nothing leaves this wallet without consent."
+            }
+        }
+        CredentialPresentationPanel {
+            profile_id: active_profile.id,
+            pending_identity_request,
+        }
+    }
 }
 
 #[component]
@@ -4420,20 +5010,45 @@ fn ReceiveSheet(
     let mut state = use_signal(|| ReceiveSheetState::Loading);
     let mut selected_kind = use_signal(|| None::<String>);
     let mut export_notice = use_signal(|| None::<String>);
+    let watch_session = use_signal(|| false);
+    let watch_generation = use_signal(|| 0_u64);
     let profile_id = active_profile.id.clone();
+    let action_watch_projection =
+        use_action_watch_projection(services.clone(), WalletActionWatchContext::Receive);
+    use_effect(|| {
+        let _ = dioxus_document::eval(
+            "window.scrollTo({ top: 0, behavior: 'instant' }); document.documentElement.scrollTop = 0; document.body.scrollTop = 0; document.querySelector('.page-content')?.scrollTo({ top: 0, behavior: 'instant' }); window.requestAnimationFrame(() => document.querySelector('.receive-sheet__body')?.scrollTo({ top: 0, behavior: 'instant' }));",
+        );
+    });
     let services_for_load = services.clone();
     use_effect(move || {
         let services = services_for_load.clone();
         let profile_id = profile_id.clone();
         spawn(async move {
-            let next = run_ui_blocking(move || load_receive_sheet(&services, &profile_id))
+            let query_services = services.clone();
+            let query_profile = profile_id.clone();
+            let next = run_ui_blocking(move || load_receive_sheet(&query_services, &query_profile))
                 .await
                 .unwrap_or(ReceiveSheetState::Failed);
-            if let ReceiveSheetState::Ready(account) = &next {
+            record_receive_availability_diagnostic(&services, &next);
+            if let ReceiveSheetState::Ready { account, .. } = &next {
                 selected_kind.set(default_receive_kind(account));
             }
             state.set(next);
         });
+    });
+    let watch_services = services.clone();
+    let watch_profile = active_profile.id.clone();
+    use_effect(move || {
+        if let (Some(_), ReceiveSheetState::Ready { account, .. }) = (selected_kind(), state()) {
+            start_receive_watch(
+                watch_services.clone(),
+                watch_profile.clone(),
+                *account,
+                selected_kind,
+                (watch_session, watch_generation),
+            );
+        }
     });
 
     let content = match state.read().clone() {
@@ -4441,7 +5056,6 @@ fn ReceiveSheet(
             div { class: "receive-sheet__state", role: "status", aria_busy: "true",
                 span { class: "loading-mark", aria_hidden: "true" }
                 strong { "Loading receive addresses…" }
-                p { "Reading the selected protected Midnight account." }
             }
         },
         ReceiveSheetState::Failed => rsx! {
@@ -4455,14 +5069,19 @@ fn ReceiveSheet(
                         let services = services.clone();
                         let profile_id = active_profile.id.clone();
                         export_notice.set(None);
+                        selected_kind.set(None);
+                        reset_receive_watch((watch_session, watch_generation));
                         state.set(ReceiveSheetState::Loading);
                         spawn(async move {
+                            let query_services = services.clone();
+                            let query_profile = profile_id.clone();
                             let next = run_ui_blocking(move || {
-                                load_receive_sheet(&services, &profile_id)
+                                load_receive_sheet(&query_services, &query_profile)
                             })
                             .await
                             .unwrap_or(ReceiveSheetState::Failed);
-                            if let ReceiveSheetState::Ready(account) = &next {
+                            record_receive_availability_diagnostic(&services, &next);
+                            if let ReceiveSheetState::Ready { account, .. } = &next {
                                 selected_kind.set(default_receive_kind(account));
                             }
                             state.set(next);
@@ -4472,7 +5091,11 @@ fn ReceiveSheet(
                 }
             }
         },
-        ReceiveSheetState::Ready(account) => {
+        ReceiveSheetState::Ready {
+            account,
+            #[cfg(feature = "standalone-deployment-profile")]
+            deployment,
+        } => {
             let Some(addresses) = protected_receive_addresses(&account) else {
                 return rsx! {
                     button {
@@ -4489,9 +5112,7 @@ fn ReceiveSheet(
                         div { class: "receive-sheet__handle", aria_hidden: "true" }
                         div { class: "receive-sheet__heading",
                             div {
-                                p { class: "card-eyebrow", "Midnight account" }
-                                h2 { id: "receive-sheet-title", "Receive NIGHT" }
-                                p { "Choose exactly which public receive destination to share." }
+                                h2 { id: "receive-sheet-title", "Receive assets" }
                             }
                             button {
                                 class: "receive-sheet__close",
@@ -4501,14 +5122,16 @@ fn ReceiveSheet(
                                 "Close"
                             }
                         }
-                        div { class: "receive-sheet__state",
-                            strong { "Protected receive addresses are not ready" }
-                            p { "Activate and derive this profile's protected Midnight account before sharing a holder-controlled address." }
-                            button {
-                                class: "primary-action",
-                                r#type: "button",
-                                onclick: move |event| on_open_wallet.call(event),
-                                "Open Wallet to activate"
+                        div { class: "receive-sheet__body",
+                            div { class: "receive-sheet__state",
+                                strong { "Protected receive addresses are not ready" }
+                                p { "Activate and derive this profile's protected Midnight account before sharing a holder-controlled address." }
+                                button {
+                                    class: "primary-action",
+                                    r#type: "button",
+                                    onclick: move |event| on_open_wallet.call(event),
+                                    "Open Wallet to activate"
+                                }
                             }
                         }
                     }
@@ -4521,7 +5144,7 @@ fn ReceiveSheet(
                 .find(|address| Some(address.kind.as_str()) == selected_kind_value.as_deref())
                 .cloned()
                 .unwrap_or_else(|| addresses[0].clone());
-            let source = ui::account_source(&account.source);
+            let source = ui::account_source(account.source);
             let status_class = if matches!(
                 account.source.as_str(),
                 "simulated" | "cached" | "unavailable"
@@ -4530,8 +5153,37 @@ fn ReceiveSheet(
             } else {
                 "status-pill"
             };
-            let qr = render_qr_svg(&selected.value);
+            let receive_request = oxid_wallet_application::encode_midnight_night_receive_request(
+                &account.network_id,
+                &selected,
+            );
+            let address_is_exportable =
+                receive_address_is_exportable(&selected.kind, &account.network_id, &selected.value);
+            let qr_payload = receive_request.as_deref().unwrap_or(&selected.value);
+            let qr = address_is_exportable
+                .then(|| render_qr_svg(qr_payload))
+                .flatten();
+            let address_kind = ui::address_kind(&selected.kind);
+            let qr_label = if receive_request.is_some() {
+                "QR code for public NIGHT receive request".to_owned()
+            } else {
+                format!("QR code for {address_kind} receive address")
+            };
             let preview = grouped_address_preview(&selected.value);
+            #[cfg(feature = "standalone-deployment-profile")]
+            let route_class = Some(
+                deployment
+                    .map(|profile| ui::deployment_route_class(profile.route_class().as_str()))
+                    .unwrap_or("Unavailable"),
+            );
+            #[cfg(not(feature = "standalone-deployment-profile"))]
+            let route_class: Option<&str> = None;
+            #[cfg(feature = "standalone-deployment-profile")]
+            let funding_action = receive_request
+                .is_some()
+                .then(|| standalone_funding_action(deployment));
+            #[cfg(not(feature = "standalone-deployment-profile"))]
+            let funding_action: Option<Element> = None;
             let copy_exporter = services.public_text_exporter();
             let copy_value = selected.value.clone();
             let share_exporter = services.public_text_exporter();
@@ -4539,7 +5191,11 @@ fn ReceiveSheet(
             rsx! {
                 div { class: "receive-sheet__status",
                     span { class: "{status_class}", "{source}" }
-                    span { "{account.network_name}" }
+                    span { "{active_profile.display_name}" }
+                    span { "{ui::midnight_network(&account.network_id)} ({account.network_id}) · {ui::receive_asset(&selected.kind)}" }
+                    if let Some(route_class) = route_class {
+                        span { "{route_class}" }
+                    }
                 }
                 div { class: "receive-sheet__selectors", role: "group", aria_label: "Receive address type",
                     for address in addresses.iter() {
@@ -4564,56 +5220,74 @@ fn ReceiveSheet(
                     }
                 }
                 div { class: "receive-sheet__address",
-                    div {
-                        strong { "{ui::address_kind(&selected.kind)}" }
-                        p { "{ui::address_purpose(&selected.kind)}" }
-                    }
-                    div {
-                        class: "address-qr privacy-qr",
-                        role: "img",
-                        aria_label: "QR code for {ui::address_kind(&selected.kind)} receive address",
-                        if let Some(svg) = qr {
-                            div { class: "address-qr__frame", dangerous_inner_html: "{svg}" }
-                        } else {
-                            p { role: "alert", "This address could not be encoded as a QR code." }
+                        div {
+                            strong { "{ui::address_kind(&selected.kind)} on {ui::midnight_network(&account.network_id)}" }
+                            p { "{ui::address_purpose(&selected.kind)}" }
+                        }
+                        div {
+                            class: "address-qr privacy-qr",
+                            if let Some(svg) = qr {
+                                div {
+                                    class: "address-qr__frame",
+                                    role: "img",
+                                    aria_label: "{qr_label}",
+                                    dangerous_inner_html: "{svg}"
+                                }
+                            } else if address_is_exportable {
+                                p { role: "alert", "This address could not be encoded as a QR code." }
+                            } else {
+                                div { class: "receive-sheet__state", role: "alert",
+                                    p { "This receive address is unavailable. Refresh the account before sharing it." }
+                                    button {
+                                        class: "secondary-action",
+                                        r#type: "button",
+                                        onclick: move |event| on_open_wallet.call(event),
+                                        "Open Wallet"
+                                    }
+                                }
+                            }
+                        }
+                        if address_is_exportable {
+                            code {
+                                class: "receive-sheet__preview privacy-value",
+                                aria_label: "Full validated raw {ui::address_kind(&selected.kind)} receive address {selected.value}",
+                                "{preview}"
+                            }
                         }
                     }
-                    code {
-                        class: "receive-sheet__preview privacy-value",
-                        aria_label: "Full {ui::address_kind(&selected.kind)} receive address {selected.value}",
-                        "{preview}"
+                    div { class: "receive-sheet__actions",
+                        button {
+                            class: "receive-sheet__action",
+                            r#type: "button",
+                            aria_label: "Copy {ui::address_kind(&selected.kind)} receive address",
+                            disabled: !address_is_exportable,
+                            onclick: move |_| {
+                                let result = PublicReceiveAddress::new(copy_value.clone())
+                                    .and_then(|address| copy_exporter.copy_receive_address(address));
+                                export_notice.set(Some(public_export_message(result, false)));
+                            },
+                            "Copy address"
+                        }
+                        button {
+                            class: "receive-sheet__action",
+                            r#type: "button",
+                            aria_label: "Share {ui::address_kind(&selected.kind)} receive address",
+                            disabled: !address_is_exportable,
+                            onclick: move |_| {
+                                let result = PublicReceiveAddress::new(share_value.clone())
+                                    .and_then(|address| share_exporter.share_receive_address(address));
+                                export_notice.set(Some(public_export_message(result, true)));
+                            },
+                            "Share"
+                        }
                     }
-                }
-                div { class: "receive-sheet__actions",
-                    button {
-                        class: "receive-sheet__action",
-                        r#type: "button",
-                        aria_label: "Copy {ui::address_kind(&selected.kind)} receive address",
-                        onclick: move |_| {
-                            let result = PublicReceiveAddress::new(copy_value.clone())
-                                .and_then(|address| copy_exporter.copy_receive_address(address));
-                            export_notice.set(Some(public_export_message(result, false)));
-                        },
-                        "Copy address"
+                    if let Some(message) = export_notice.read().as_deref() {
+                        p { class: "address-export-notice", role: "status", "{message}" }
                     }
-                    button {
-                        class: "receive-sheet__action",
-                        r#type: "button",
-                        aria_label: "Share {ui::address_kind(&selected.kind)} receive address",
-                        onclick: move |_| {
-                            let result = PublicReceiveAddress::new(share_value.clone())
-                                .and_then(|address| share_exporter.share_receive_address(address));
-                            export_notice.set(Some(public_export_message(result, true)));
-                        },
-                        "Share"
-                    }
+                if let Some(action) = funding_action {
+                    {action}
                 }
-                if let Some(message) = export_notice.read().as_deref() {
-                    p { class: "address-export-notice", role: "status", "{message}" }
-                }
-                p { class: "receive-sheet__guarantee",
-                    "Each QR, clipboard copy, and share sheet contains exactly the public receive address shown. The grouped preview is display-only."
-                }
+
             }
         }
     };
@@ -4633,9 +5307,7 @@ fn ReceiveSheet(
             div { class: "receive-sheet__handle", aria_hidden: "true" }
             div { class: "receive-sheet__heading",
                 div {
-                    p { class: "card-eyebrow", "Midnight account" }
-                    h2 { id: "receive-sheet-title", "Receive NIGHT" }
-                    p { "Choose exactly which public receive destination to share." }
+                    h2 { id: "receive-sheet-title", "Receive assets" }
                 }
                 button {
                     class: "receive-sheet__close",
@@ -4645,7 +5317,14 @@ fn ReceiveSheet(
                     "Close"
                 }
             }
-            {content}
+            div { class: "receive-sheet__body",
+                if watch_session() {
+                    if let Some(projection) = action_watch_projection() {
+                        WalletActionWatchStatus { projection }
+                    }
+                }
+                {content}
+            }
         }
     }
 }
@@ -4656,144 +5335,94 @@ fn load_receive_sheet(services: &WalletUiServices, profile_id: &str) -> ReceiveS
         .execute(WalletAccountQuery {
             profile_id: profile_id.to_owned(),
         })
-        .map(|account| ReceiveSheetState::Ready(Box::new(account)))
+        .map(|account| ReceiveSheetState::Ready {
+            account: Box::new(account),
+            #[cfg(feature = "standalone-deployment-profile")]
+            deployment: services
+                .deployment_profile()
+                .map(|profile| profile.execute()),
+        })
         .unwrap_or(ReceiveSheetState::Failed)
 }
 
-fn protected_receive_addresses(account: &WalletAccountView) -> Option<&[WalletAddressView]> {
-    has_protected_account(account).then_some(account.addresses.as_slice())
-}
-
-fn default_receive_kind(account: &WalletAccountView) -> Option<String> {
-    protected_receive_addresses(account)
-        .and_then(|addresses| addresses.first())
-        .map(|address| address.kind.clone())
-}
-
-fn grouped_address_preview(value: &str) -> String {
-    let characters = value.chars().collect::<Vec<_>>();
-    let visible = if characters.len() > 32 {
-        let mut shortened = characters[..20].to_vec();
-        shortened.extend(['…', '…', '…']);
-        shortened.extend_from_slice(&characters[characters.len() - 8..]);
-        shortened
-    } else {
-        characters
+fn record_receive_availability_diagnostic(services: &WalletUiServices, state: &ReceiveSheetState) {
+    let code = match state {
+        ReceiveSheetState::Failed => DiagnosticCode::WalletReceiveAccountReadFailed,
+        ReceiveSheetState::Ready { account, .. }
+            if protected_receive_addresses(account).is_none() =>
+        {
+            DiagnosticCode::WalletReceiveAddressesUnavailable
+        }
+        ReceiveSheetState::Loading | ReceiveSheetState::Ready { .. } => return,
     };
-
-    visible
-        .chunks(4)
-        .map(|chunk| chunk.iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join(" ")
+    services
+        .diagnostic_events()
+        .record(code, DiagnosticSeverity::Warning);
 }
 
 #[component]
-fn HomeProductStack(
-    account: WalletAccountView,
-    shielded: HomeResource<WalletShieldedSyncView>,
+fn HomeResources(
     credentials: HomeResource<Vec<CredentialView>>,
     vault: HomeResource<Box<PassportVaultView>>,
     on_select_primary: EventHandler<PrimaryDestination>,
     on_open_vault: EventHandler<MouseEvent>,
 ) -> Element {
     let brand = consume_context::<BrandProfile>();
-    let night = balance_for(&account, "NIGHT")
-        .map(|balance| ui::format_asset_amount(&balance.atomic_units, balance.decimals, "NIGHT"))
-        .unwrap_or_else(|| "Balance unavailable".to_owned());
 
     rsx! {
-        section { class: "home-section", aria_label: "Wallet products",
-            div { class: "home-section__heading",
-                div {
-                    p { class: "card-eyebrow", "Products" }
-                    h2 { "Everything in one place" }
-                }
-                small { "Swipe" }
-            }
-            div { class: "home-card-stack",
-                button {
-                    class: "home-card home-card--assets",
-                    r#type: "button",
-                    aria_label: "Open Wallet NIGHT account",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Wallet),
-                    p { class: "card-eyebrow", "NIGHT account" }
-                    strong { class: "home-card__value privacy-value", "{night}" }
-                    span { class: "home-card__detail", "{account.network_name} · {ui::sync_state(&account.sync.state)}" }
-                    span { class: "home-card__link", "Open Wallet →" }
-                }
-                button {
-                    class: "home-card home-card--shielded",
-                    r#type: "button",
-                    aria_label: "Open Wallet shielded account",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Wallet),
-                    p { class: "card-eyebrow", "Shielded account" }
-                    match shielded {
-                        HomeResource::Ready(status) => rsx! {
-                            strong { class: "home-card__value privacy-value", "{home_shielded_value(&status)}" }
-                            span { class: "home-card__detail", "{home_shielded_detail(&status)}" }
-                        },
-                        HomeResource::Unavailable => rsx! {
-                            strong { class: "home-card__value", "Unavailable" }
-                            span { class: "home-card__detail", "Open Wallet to activate or retry protected sync." }
-                        },
-                    }
-                    span { class: "home-card__link", "Open Wallet →" }
-                }
-                button {
-                    class: "home-card home-card--identity",
-                    r#type: "button",
-                    aria_label: "Open newest document",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Documents),
-                    p { class: "card-eyebrow", "Newest document" }
-                    match credentials {
-                        HomeResource::Ready(credentials) => {
-                            if let Some(credential) = newest_credential(&credentials) {
-                                rsx! {
-                                    strong { class: "home-card__value", "{credential.display_name}" }
-                                    span { class: "home-card__detail", "{ui::credential_format(&credential.format)} · {ui::verification_outcome(&credential.verification_outcome)}" }
-                                }
-                            } else {
-                                rsx! {
-                                    strong { class: "home-card__value", "No documents yet" }
-                                    span { class: "home-card__detail", "Add a verified document from Documents." }
-                                }
-                            }
-                        },
-                        HomeResource::Unavailable => rsx! {
-                            strong { class: "home-card__value", "Documents unavailable" }
-                            span { class: "home-card__detail", "Open Documents to retry the protected inventory." }
-                        },
-                    }
-                    span { class: "home-card__link", "Open Documents →" }
-                }
-                if brand.show_vault_card() {
-                    button {
-                        class: "home-card home-card--vault",
-                        r#type: "button",
-                        aria_label: "Open Passport Vault",
-                        onclick: move |event| on_open_vault.call(event),
-                        p { class: "card-eyebrow", "Passport Vault" }
-                        match vault {
-                            HomeResource::Ready(vault) => {
-                                let lock_count = vault.locks.len();
-                                let lock_label = if lock_count == 1 { "active lock" } else { "active locks" };
-                                rsx! {
-                                    strong { class: "home-card__value privacy-value", "{ui::format_night_amount(&vault.total_locked)}" }
-                                    span { class: "home-card__detail", "{lock_count} {lock_label} · {ui::vault_contract_source(&vault.source)}" }
-                                }
-                            },
-                            HomeResource::Unavailable => rsx! {
-                                strong { class: "home-card__value", "Vault unavailable" }
-                                span { class: "home-card__detail", "Open Passport Vault to retry its public state." }
-                            },
+        section { class: "home-card-stack", aria_label: "Wallet resources",
+            button {
+                class: "home-card home-card--identity",
+                r#type: "button",
+                aria_label: "Open Documents",
+                onclick: move |_| on_select_primary.call(PrimaryDestination::Documents),
+                span { class: "home-card__body",
+                    span { class: "home-card__detail", "Documents" }
+                    strong { class: "home-card__value",
+                        match &credentials {
+                            HomeResource::Ready(credentials) => newest_credential(credentials)
+                                .map_or("No documents yet", |credential| credential.display_name.as_str()),
+                            HomeResource::Unavailable => "Documents unavailable",
                         }
-                        span { class: "home-card__link", "Open Vault →" }
                     }
+                }
+                span { class: "home-card__link", aria_hidden: "true", "›" }
+            }
+            if brand.show_vault_card() {
+                button {
+                    class: "home-card home-card--vault",
+                    r#type: "button",
+                    aria_label: "Open Passport Vault",
+                    onclick: move |event| on_open_vault.call(event),
+                    span { class: "home-card__body",
+                        strong { class: "home-card__value", "Passport Vault" }
+                        span { class: "home-card__detail",
+                            match &vault {
+                                HomeResource::Ready(vault) => {
+                                    let count = vault.locks.len();
+                                    let label = if count == 1 { "active lock" } else { "active locks" };
+                                    format!("{count} {label} · {}", ui::vault_contract_source(&vault.source))
+                                },
+                                HomeResource::Unavailable => "Vault unavailable".to_owned(),
+                            }
+                        }
+                    }
+                    span { class: "home-card__link", aria_hidden: "true", "›" }
                 }
             }
         }
     }
+}
+
+fn home_wallet_summary(account: &WalletAccountView) -> (String, String) {
+    (
+        account.network_name.clone(),
+        format!(
+            "{} · {}",
+            ui::account_sync_state(account.sync.state),
+            ui::account_source(account.source),
+        ),
+    )
 }
 
 #[component]
@@ -4803,7 +5432,7 @@ fn HomeSecurityStrip(
     on_open_settings: EventHandler<MouseEvent>,
 ) -> Element {
     let backup_status = match backup_receipt {
-        HomeResource::Ready(Some(_)) => "Backed up",
+        HomeResource::Ready(Some(_)) => "Backup exported",
         HomeResource::Ready(None) => ui::backup_capability(security.portable_backup_supported),
         HomeResource::Unavailable => "Backup status unavailable",
     };
@@ -4825,1953 +5454,180 @@ fn HomeSecurityStrip(
 }
 
 #[component]
-fn HomeActivityPreview(
-    account: WalletAccountView,
-    on_select_primary: EventHandler<PrimaryDestination>,
-) -> Element {
-    rsx! {
-        article { class: "home-activity-preview surface-card",
-            div { class: "home-activity-preview__heading",
-                div {
-                    p { class: "card-eyebrow", "Wallet history" }
-                    h2 { "Recent activity" }
-                }
-                button {
-                    class: "text-action",
-                    r#type: "button",
-                    aria_label: "See all activity",
-                    onclick: move |_| on_select_primary.call(PrimaryDestination::Activity),
-                    "See all"
-                }
-            }
-            if account.transactions.is_empty() {
-                div { class: "home-activity-preview__empty",
-                    strong { "Nothing here yet" }
-                    p { "Your latest Midnight transfers will appear here." }
-                }
-            } else {
-                div { class: "activity-list",
-                    for (index, transaction) in account.transactions.iter().take(3).enumerate() {
-                        div { class: "activity-row", key: "{index}",
-                            span { class: "activity-row__mark", aria_hidden: "true", "{ui::transaction_mark(&transaction.direction)}" }
-                            div {
-                                strong { "{ui::transaction_direction(&transaction.direction)}" }
-                                small { "{ui::transaction_status(&transaction.status)}" }
-                            }
-                            span { class: "home-activity-preview__amount privacy-value", "{home_transaction_amount(transaction)}" }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
 fn DocumentsPage(
     active_profile: WalletProfileView,
-    pending_identity_request: Signal<Option<PendingIdentityRequest>>,
-    on_manage_identities: EventHandler<MouseEvent>,
-) -> Element {
-    rsx! {
-        article { class: "documents-identity-card surface-card",
-            div {
-                p { class: "card-eyebrow", "Identity controls" }
-                h2 { "Wallet identities" }
-                p { "DIDs stay available one level below your documents." }
-            }
-            button {
-                class: "secondary-action",
-                r#type: "button",
-                aria_label: "Manage identities",
-                onclick: move |event| on_manage_identities.call(event),
-                "Manage identities"
-            }
-        }
-        CredentialsPage {
-            active_profile,
-            pending_identity_request,
-        }
-    }
-}
-
-#[component]
-fn ActivityPage(active_profile: WalletProfileView) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let mut state = use_signal(|| AccountPageState::Loading);
-    let profile_id = active_profile.id.clone();
-    let services_for_load = services.clone();
-    use_effect(move || {
-        let services = services_for_load.clone();
-        let profile_id = profile_id.clone();
-        spawn(async move {
-            state.set(
-                run_ui_blocking(move || load_account_page(&services, &profile_id))
-                    .await
-                    .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
-            );
-        });
-    });
-
-    rsx! {
-        section { class: "page-heading",
-            p { class: "eyebrow", "Wallet history" }
-            h1 { "Activity" }
-            p { "Midnight transfers and recoverable submissions appear here." }
-        }
-        match state.read().clone() {
-            AccountPageState::Loading => rsx! {
-                article { class: "empty-state surface-card", role: "status", aria_busy: "true",
-                    span { class: "loading-mark", aria_hidden: "true" }
-                    h2 { "Loading activity" }
-                }
-            },
-            AccountPageState::Failed(error) => rsx! {
-                article { class: "empty-state surface-card", role: "alert",
-                    h2 { "Activity unavailable" }
-                    p { "{error}" }
-                    button {
-                        class: "secondary-action",
-                        r#type: "button",
-                        onclick: move |_| {
-                            let services = services.clone();
-                            let profile_id = active_profile.id.clone();
-                            state.set(AccountPageState::Loading);
-                            spawn(async move {
-                                state.set(
-                                    run_ui_blocking(move || load_account_page(&services, &profile_id))
-                                        .await
-                                        .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
-                                );
-                            });
-                        },
-                        "Retry"
-                    }
-                }
-            },
-            AccountPageState::Ready { account, .. } => {
-                let unavailable = account.source == "unavailable";
-                rsx! {
-                    AccountActivityCard { account: *account, unavailable }
-                    SubmissionRecoveryPane { profile_id: active_profile.id.clone() }
-                }
-            },
-        }
-    }
-}
-
-#[component]
-fn AssetsPage(active_profile: WalletProfileView, secret_mode: SecretModeController) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let mut state = use_signal(|| AccountPageState::Loading);
-    let profile_id = active_profile.id.clone();
-    let services_for_load = services.clone();
-    use_effect(move || {
-        let services = services_for_load.clone();
-        let profile_id = profile_id.clone();
-        spawn(async move {
-            state.set(
-                run_ui_blocking(move || load_account_page(&services, &profile_id))
-                    .await
-                    .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
-            );
-        });
-    });
-
-    match state.read().clone() {
-        AccountPageState::Loading => rsx! {
-            section { class: "wallet-hero",
-                p { class: "eyebrow", "Wallet overview" }
-                div { class: "wallet-hero__number-row",
-                    h1 { "…" }
-                    span { "NIGHT" }
-                }
-                p { class: "wallet-hero__hint", "Loading the selected Midnight account boundary…" }
-            }
-        },
-        AccountPageState::Failed(error) => rsx! {
-            section { class: "wallet-hero",
-                p { class: "eyebrow", "Wallet overview" }
-                div { class: "wallet-hero__number-row",
-                    h1 { "—" }
-                    span { "NIGHT" }
-                }
-                p { class: "wallet-hero__hint", "Account state could not be loaded safely." }
-            }
-            article { class: "empty-state surface-card", role: "alert",
-                h2 { "Midnight account unavailable" }
-                p { "{error}" }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    onclick: move |_| {
-                        let services = services.clone();
-                        let profile_id = active_profile.id.clone();
-                        state.set(AccountPageState::Loading);
-                        spawn(async move {
-                            state.set(
-                                run_ui_blocking(move || {
-                                    load_account_page(&services, &profile_id)
-                                })
-                                .await
-                                .unwrap_or_else(|error| {
-                                    AccountPageState::Failed(error.to_string())
-                                }),
-                            );
-                        });
-                    },
-                    "Retry"
-                }
-            }
-        },
-        AccountPageState::Ready {
-            networks,
-            account,
-            security,
-            busy,
-        } => {
-            let night = balance_for(&account, "NIGHT")
-                .map(|balance| ui::format_atomic_units(&balance.atomic_units, balance.decimals))
-                .unwrap_or_else(|| "—".to_owned());
-            let dust = balance_for(&account, "DUST")
-                .map(|balance| ui::format_atomic_units(&balance.atomic_units, balance.decimals))
-                .unwrap_or_else(|| "—".to_owned());
-            let unavailable = account.source == "unavailable";
-            let is_busy = busy.is_some();
-            let account_hint = account_hint(&account, busy);
-            let source_label = ui::account_source(&account.source);
-            let protected_account = has_protected_account(&account);
-            let protection_available = security.is_available();
-            let protection_unlocked = security.state_name() == "Unlocked";
-            let selected_network_id = networks.selected_network_id.clone();
-            let select_services = services.clone();
-            let select_profile_id = active_profile.id.clone();
-            let mut select_state = state;
-            let activate_services = services.clone();
-            let activate_profile_id = active_profile.id.clone();
-            let activate_networks = networks.clone();
-            let activate_account = account.clone();
-            let mut activate_state = state;
-
-            rsx! {
-                section { class: "wallet-hero",
-                    div { class: "wallet-hero__heading-row",
-                        p { class: "eyebrow", "Wallet overview" }
-                        span { class: if account.source == "simulated" { "status-pill warning" } else { "status-pill" },
-                            "{source_label}"
-                        }
-                    }
-                    div { class: "wallet-hero__number-row",
-                        h1 { class: "privacy-value", "{night}" }
-                        span { "NIGHT" }
-                    }
-                    div { class: "dust-pill",
-                        strong { class: "privacy-value", "{dust}" }
-                        span { "DUST" }
-                    }
-                    p { class: "wallet-hero__hint", "{account_hint}" }
-                }
-
-                section { class: "trust-line", role: "status",
-                    span { class: "trust-line__icon", aria_hidden: "true", if unavailable { "○" } else { "◇" } }
-                    div {
-                        strong { "{active_profile.display_name} · {account.network_name}" }
-                        p {
-                            if let Some(height) = account.sync.chain_tip_height {
-                                "{ui::sync_state(&account.sync.state)} · block {height} · {source_label} source"
-                            } else {
-                                "{ui::sync_state(&account.sync.state)} · {source_label} source"
-                            }
-                        }
-                    }
-                }
-
-                label { class: "network-field",
-                    span { "Midnight network" }
-                    select {
-                        value: "{selected_network_id}",
-                        disabled: is_busy,
-                        onchange: move |event| {
-                            let network_id = event.value();
-                            let services = select_services.clone();
-                            let profile_id = select_profile_id.clone();
-                            select_state.set(AccountPageState::Loading);
-                            spawn(async move {
-                                let result = run_ui_blocking(move || {
-                                    services
-                                        .select_wallet_network()
-                                        .execute(SelectWalletNetworkCommand {
-                                            profile_id: profile_id.clone(),
-                                            network_id,
-                                        })
-                                        .and_then(|selected| {
-                                            services
-                                                .get_wallet_account()
-                                                .execute(WalletAccountQuery { profile_id })
-                                                .map(|account| (selected, account))
-                                        })
-                                })
-                                .await;
-                                match result {
-                                    Ok(Ok((networks, account))) => {
-                                        select_state.set(AccountPageState::Ready {
-                                            networks,
-                                            account: Box::new(account),
-                                            security,
-                                            busy: None,
-                                        });
-                                    }
-                                    Ok(Err(error)) => select_state
-                                        .set(AccountPageState::Failed(error.to_string())),
-                                    Err(error) => select_state
-                                        .set(AccountPageState::Failed(error.to_string())),
-                                }
-                            });
-                        },
-                        for network in networks.networks.iter() {
-                            option {
-                                key: "{network.network_id}",
-                                value: "{network.network_id}",
-                                selected: network.selected,
-                                "{network.display_name}"
-                            }
-                        }
-                    }
-                }
-
-                if protection_available && (!protection_unlocked || !protected_account) {
-                    article { class: "surface-card development-card",
-                        p { class: "card-eyebrow", "Standalone development" }
-                        h2 {
-                            if security.state_name() == "Uninitialized" {
-                                "Activate protected test account"
-                            } else if security.state_name() == "Locked" {
-                                "Unlock protected test account"
-                            } else {
-                                "Derive protected NIGHT account"
-                            }
-                        }
-                        p { "This opt-in simulator/emulator mode uses process-local development custody. It is not durable production key protection." }
-                        button {
-                            class: "primary-action",
-                            r#type: "button",
-                            disabled: is_busy,
-                            aria_label: "Activate protected Midnight account",
-                            onclick: move |_| {
-                                activate_state.set(AccountPageState::Ready {
-                                    networks: activate_networks.clone(),
-                                    account: activate_account.clone(),
-                                    security,
-                                    busy: Some(account_activation_operation(security)),
-                                });
-                                let services = activate_services.clone();
-                                let profile_id = activate_profile_id.clone();
-                                let networks = activate_networks.clone();
-                                let account = activate_account.clone();
-                                spawn(async move {
-                                    match activate_protected_account(
-                                        services.clone(),
-                                        profile_id.clone(),
-                                        security,
-                                    )
-                                    .await
-                                    {
-                                        Ok(updated_security) => {
-                                            if matches!(
-                                                security.state_name(),
-                                                "Uninitialized" | "Locked"
-                                            ) {
-                                                secret_mode.rearm();
-                                            }
-                                            let service = services.sync_wallet_account();
-                                            activate_state.set(AccountPageState::Ready {
-                                                networks: networks.clone(),
-                                                account: account.clone(),
-                                                security: updated_security,
-                                                busy: Some(AccountOperation::Syncing),
-                                            });
-                                            match run_ui_future(async move {
-                                                service.execute(WalletAccountQuery { profile_id }).await
-                                            })
-                                            .await
-                                            {
-                                                Ok(Ok(account)) => activate_state.set(AccountPageState::Ready {
-                                                    networks,
-                                                    account: Box::new(account),
-                                                    security: updated_security,
-                                                    busy: None,
-                                                }),
-                                                Ok(Err(error)) => activate_state.set(AccountPageState::Failed(error.to_string())),
-                                                Err(error) => activate_state.set(AccountPageState::Failed(error.to_string())),
-                                            }
-                                        }
-                                        Err(error) => activate_state.set(AccountPageState::Failed(error)),
-                                    }
-                                });
-                            },
-                            if is_busy { "Activating…" } else { "Activate development wallet" }
-                        }
-                    }
-                }
-
-                AccountSyncCard {
-                    profile_id: active_profile.id.clone(),
-                    can_sync: protection_unlocked,
-                    account_unavailable: unavailable,
-                    on_account_updated: move |updated_account| {
-                        state.set(AccountPageState::Ready {
-                            networks: networks.clone(),
-                            account: Box::new(updated_account),
-                            security,
-                            busy: None,
-                        });
-                    },
-                }
-
-                DustRegistrationPanel {
-                    profile_id: active_profile.id.clone(),
-                    availability: dust_registration_availability(
-                        protection_unlocked,
-                        protected_account,
-                        account.sync.state == "synced",
-                        unavailable,
-                    ),
-                }
-
-                div { class: "dashboard-grid",
-                    article { class: "surface-card",
-                        p { class: "card-eyebrow", "Receive" }
-                        if !protected_account || account.addresses.is_empty() {
-                            h2 { "Address unavailable" }
-                            p { "Activate and derive this profile's protected Midnight account before sharing a holder-controlled address." }
-                        } else {
-                            for address in account.addresses.iter() {
-                                ReceiveAddress {
-                                    key: "{address.kind}",
-                                    kind: address.kind.clone(),
-                                    value: address.value.clone(),
-                                }
-                            }
-                            p { "Each QR, clipboard copy, and share sheet contains exactly the public receive address shown." }
-                        }
-                    }
-                    AccountActivityCard { account: (*account).clone(), unavailable }
-                }
-
-                SubmissionRecoveryPane { profile_id: active_profile.id.clone() }
-
-                if protected_account && protection_unlocked && account.sync.state == "synced" {
-                    if let (Some(unshielded), Some(shielded)) = (
-                        account.addresses.iter().find(|address| address.kind == "unshielded"),
-                        account.addresses.iter().find(|address| address.kind == "shielded"),
-                    ) {
-                        SendTransferPanel {
-                            profile_id: active_profile.id.clone(),
-                            unshielded_receive_address: unshielded.value.clone(),
-                            shielded_receive_address: shielded.value.clone(),
-                            night_balance: balance_for(&account, "NIGHT").cloned(),
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn AccountActivityCard(account: WalletAccountView, unavailable: bool) -> Element {
-    rsx! {
-        article { class: "surface-card",
-            p { class: "card-eyebrow", "Activity" }
-            if account.transactions.is_empty() {
-                h2 { "No synced history" }
-                p { if unavailable { "A live Midnight account source is not connected." } else { "Connect the account to synchronize transaction history." } }
-            } else {
-                div { class: "activity-list",
-                    for transaction in account.transactions.iter() {
-                        div { class: "activity-row", key: "{transaction.transaction_id}",
-                            span { class: "activity-row__mark", aria_hidden: "true", "{ui::transaction_mark(&transaction.direction)}" }
-                            div {
-                                strong { "{ui::transaction_direction(&transaction.direction)}" }
-                                small { class: "privacy-value", "{transaction_status_line(transaction)}" }
-                            }
-                            code { class: "privacy-value", "{truncate_middle(&transaction.transaction_id, 12, 6)}" }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn SubmissionRecoveryPane(profile_id: String) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let brand = consume_context::<BrandProfile>();
-    let mut state = use_signal(|| SubmissionRecoveryPaneState::Loading);
-    let load_services = services.clone();
-    let load_profile = profile_id.clone();
-    use_effect(move || {
-        let service = load_services.list_wallet_transfer_submissions();
-        let profile_id = load_profile.clone();
-        spawn(async move {
-            let result = run_ui_blocking(move || service.execute(profile_id)).await;
-            state.set(match result {
-                Ok(Ok(submissions)) => SubmissionRecoveryPaneState::Ready {
-                    latest: submissions.into_iter().next().map(Box::new),
-                    reconciling: false,
-                    operation_error: None,
-                },
-                Ok(Err(error)) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-                Err(error) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-            });
-        });
-    });
-
-    match state.read().clone() {
-        SubmissionRecoveryPaneState::Loading => rsx! {},
-        SubmissionRecoveryPaneState::Failed(error) => rsx! {
-            article { id: "transaction-recovery", class: "surface-card submission-recovery-card", role: "alert",
-                p { class: "card-eyebrow", "Transaction recovery" }
-                h2 { "Submission history unavailable" }
-                p { "{error}" }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    onclick: move |_| {
-                        let service = services.list_wallet_transfer_submissions();
-                        let profile_id = profile_id.clone();
-                        state.set(SubmissionRecoveryPaneState::Loading);
-                        spawn(async move {
-                            let result = run_ui_blocking(move || service.execute(profile_id)).await;
-                            state.set(match result {
-                                Ok(Ok(submissions)) => SubmissionRecoveryPaneState::Ready {
-                                    latest: submissions.into_iter().next().map(Box::new),
-                                    reconciling: false,
-                                    operation_error: None,
-                                },
-                                Ok(Err(error)) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-                                Err(error) => SubmissionRecoveryPaneState::Failed(error.to_string()),
-                            });
-                        });
-                    },
-                    "Retry"
-                }
-            }
-        },
-        SubmissionRecoveryPaneState::Ready { latest: None, .. } => rsx! {},
-        SubmissionRecoveryPaneState::Ready {
-            latest: Some(submission),
-            reconciling,
-            operation_error,
-        } => {
-            let draft_id = submission.draft_id.clone();
-            let current = submission.clone();
-            let reconcile_services = services.clone();
-            let reconcile_profile = profile_id.clone();
-            rsx! {
-                article {
-                    id: "transaction-recovery",
-                    class: "surface-card submission-recovery-card",
-                    role: "status",
-                    aria_live: "polite",
-                    aria_busy: if reconciling { "true" } else { "false" },
-                    p { class: "card-eyebrow", "Latest transaction" }
-                    h2 { "{ui::submission_heading(&submission.state)}" }
-                    p { "{ui::submission_note(&submission.state, brand.product_name())}" }
-                    dl { class: "preview-list",
-                        div { dt { "State" } dd { "{ui::submission_state(&submission.state)}" } }
-                        if let Some(mode) = submission.mode.as_deref() {
-                            div { dt { "Mode" } dd { "{ui::submission_mode(mode)}" } }
-                        }
-                        if let Some(transaction_id) = submission.transaction_id.as_deref() {
-                            div { dt { "Transaction" } dd { title: "{transaction_id}", "{truncate_middle(transaction_id, 16, 8)}" } }
-                        }
-                        if let Some(block_id) = submission.block_id.as_deref() {
-                            div { dt { "Block" } dd { title: "{block_id}", "{truncate_middle(block_id, 16, 8)}" } }
-                        }
-                        if let Some(fee) = submission.fee.as_ref() {
-                            div { dt { "DUST fee" } dd { "{format_transfer_asset(fee)}" } }
-                        }
-                    }
-                    if let Some(error) = operation_error {
-                        p { class: "field-error", role: "alert", "{error}" }
-                    }
-                    if submission.reconciliation_allowed {
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            disabled: reconciling,
-                            aria_label: "Reconcile transaction submission with Midnight",
-                            onclick: move |_| {
-                                let recovery_status = current.clone();
-                                state.set(SubmissionRecoveryPaneState::Ready {
-                                    latest: Some(current.clone()),
-                                    reconciling: true,
-                                    operation_error: None,
-                                });
-                                let service = reconcile_services.reconcile_wallet_transfer_submission();
-                                let profile_id = reconcile_profile.clone();
-                                let draft_id = draft_id.clone();
-                                spawn(async move {
-                                    match run_ui_future(async move {
-                                        service.execute(WalletTransferSubmissionQuery {
-                                            profile_id,
-                                            draft_id,
-                                        }).await
-                                    })
-                                    .await
-                                    {
-                                        Ok(Ok(updated)) => state.set(SubmissionRecoveryPaneState::Ready {
-                                            latest: Some(Box::new(updated)),
-                                            reconciling: false,
-                                            operation_error: None,
-                                        }),
-                                        Ok(Err(error)) => state.set(SubmissionRecoveryPaneState::Ready {
-                                            latest: Some(recovery_status),
-                                            reconciling: false,
-                                            operation_error: Some(error.to_string()),
-                                        }),
-                                        Err(error) => state.set(SubmissionRecoveryPaneState::Ready {
-                                            latest: Some(recovery_status),
-                                            reconciling: false,
-                                            operation_error: Some(error.to_string()),
-                                        }),
-                                    }
-                                });
-                            },
-                            if reconciling { "Reconciling…" } else { "Reconcile with Midnight" }
-                        }
-                    } else if submission.replacement_allowed {
-                        p { class: "consent-copy", "Midnight finalized no inclusion for this attempt. A newly prepared transfer may replace it." }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn AccountSyncCard(
-    profile_id: String,
-    can_sync: bool,
-    account_unavailable: bool,
-    on_account_updated: EventHandler<WalletAccountView>,
+    on_add_document: EventHandler<MouseEvent>,
+    on_present: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
-    let mut state = use_signal(|| AccountSyncCardState::Loading);
+    let mut state = use_signal(|| CredentialPageState::Loading);
+    let mut selected_document = use_signal(|| None::<String>);
+    let profile_id = active_profile.id.clone();
     let load_services = services.clone();
     let load_profile = profile_id.clone();
     use_effect(move || {
         let services = load_services.clone();
         let profile_id = load_profile.clone();
+        selected_document.set(None);
         spawn(async move {
             state.set(
-                run_ui_blocking(move || load_account_sync_card(&services, &profile_id))
+                run_ui_blocking(move || load_credential_page(&services, &profile_id))
                     .await
-                    .unwrap_or_else(|error| AccountSyncCardState::Failed(error.to_string())),
+                    .unwrap_or_else(|error| CredentialPageState::Failed(error.to_string())),
             );
         });
     });
 
-    match state.read().clone() {
-        AccountSyncCardState::Loading => rsx! {
-            article { class: "surface-card account-sync-card", role: "status", aria_busy: "true",
-                p { class: "card-eyebrow", "Account sync" }
-                h2 { "Loading wallet status…" }
+    rsx! {
+        if selected_document.read().is_none() {
+            div { class: "documents-actions",
+                button {
+                    class: "primary-action", r#type: "button",
+                    onclick: move |event| on_add_document.call(event),
+                    "Add document"
+                }
+                button {
+                    class: "secondary-action", r#type: "button",
+                    onclick: move |event| on_present.call(event),
+                    "Present"
+                }
             }
-        },
-        AccountSyncCardState::Failed(message) => {
-            let retry_services = services.clone();
-            let retry_profile = profile_id.clone();
-            rsx! {
-                article { class: "surface-card account-sync-card", role: "alert",
-                    div { class: "wallet-sync-row__heading",
-                        div {
-                            p { class: "card-eyebrow", "Account sync" }
-                            h2 { "Status unavailable" }
-                        }
-                        span { class: "status-pill", "Error" }
-                    }
+        }
+        match state.read().clone() {
+            CredentialPageState::Loading => rsx! {
+                article { class: "empty-state surface-card", role: "status", aria_busy: "true",
+                    span { class: "loading-mark", aria_hidden: "true" }
+                    h2 { "Loading documents" }
+                }
+            },
+            CredentialPageState::Failed(message) => rsx! {
+                article { class: "empty-state surface-card", role: "alert",
+                    span { class: "empty-state__mark", aria_hidden: "true", "◇" }
+                    h2 { "Documents unavailable" }
                     p { "{message}" }
                     button {
-                        class: "secondary-action",
-                        r#type: "button",
+                        class: "secondary-action", r#type: "button",
                         onclick: move |_| {
-                            let services = retry_services.clone();
-                            let profile_id = retry_profile.clone();
-                            state.set(AccountSyncCardState::Loading);
+                            let services = services.clone();
+                            let profile_id = profile_id.clone();
+                            state.set(CredentialPageState::Loading);
                             spawn(async move {
                                 state.set(
-                                    run_ui_blocking(move || load_account_sync_card(&services, &profile_id))
+                                    run_ui_blocking(move || load_credential_page(&services, &profile_id))
                                         .await
-                                        .unwrap_or_else(|error| AccountSyncCardState::Failed(error.to_string())),
+                                        .unwrap_or_else(|error| CredentialPageState::Failed(error.to_string())),
                                 );
                             });
                         },
                         "Retry"
                     }
                 }
-            }
-        }
-        AccountSyncCardState::Ready {
-            dust,
-            shielded,
-            action_busy,
-            operation_error,
-        } => {
-            let syncing = dust.state == "syncing" || shielded.state == "syncing";
-            let overall_state = account_sync_state(&dust, &shielded);
-            let progress = account_sync_progress(&dust, &shielded);
-            let dust_balance = dust
-                .balance_atomic_units
-                .as_deref()
-                .map(|value| ui::format_atomic_units(value, ui::DUST_DECIMALS))
-                .unwrap_or_else(|| "—".to_owned());
-            let owned_notes = shielded
-                .owned_note_count
-                .map_or_else(|| "—".to_owned(), |count| count.to_string());
-            let retained_dust = dust.clone();
-            let retained_shielded = shielded.clone();
-            let action_services = services.clone();
-            let action_profile = profile_id.clone();
-            let mut action_state = state;
-            rsx! {
-                article { class: "surface-card account-sync-card",
-                    div { class: "wallet-sync-row__heading",
-                        div {
-                            p { class: "card-eyebrow", "Account sync" }
-                            h2 { "Midnight account" }
-                        }
-                        span { class: "{dust_status_pill_class(overall_state)}", "{ui::sync_state(overall_state)}" }
-                    }
-                    p { "Refresh the public account, DUST balance, and shielded notes together. Each source retains its own authoritative status." }
-                    div { class: "account-sync-card__rows",
-                        div { class: "account-sync-card__row",
-                            div {
-                                strong { class: "privacy-value", "{dust_balance} DUST" }
-                                small { "{dust_sync_note(&dust)}" }
-                            }
-                            span { class: "{dust_status_pill_class(&dust.state)}", "{ui::sync_state(&dust.state)}" }
-                        }
-                        div { class: "account-sync-card__row",
-                            div {
-                                strong { class: "privacy-value", "{owned_notes} shielded notes" }
-                                small { "{shielded_sync_note(&shielded)}" }
-                            }
-                            span { class: "{dust_status_pill_class(&shielded.state)}", "{ui::sync_state(&shielded.state)}" }
-                        }
-                    }
-                    if !shielded.balances.is_empty() {
-                        div { class: "activity-list", aria_label: "Shielded token balances",
-                            for balance in shielded.balances.iter() {
-                                div { class: "activity-row", key: "{balance.token_type_hex}",
-                                    span { class: "activity-row__mark", aria_hidden: "true", "◈" }
-                                    div {
-                                        strong { class: "privacy-value", "{ui::format_shielded_amount(&balance.token_type_hex, &balance.atomic_units)}" }
-                                        small { title: "{balance.token_type_hex}", "Protected token" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(percent) = progress {
-                        div { class: "wallet-sync-progress", aria_label: "Account synchronization progress",
-                            div { class: "wallet-sync-progress__bar", style: "width: {percent}%" }
-                        }
-                    }
-                    if let Some(message) = operation_error {
-                        p { class: "wallet-sync-error", role: "alert", "{message}" }
-                    }
-                    button {
-                        class: "secondary-action wallet-sync-action",
-                        r#type: "button",
-                        disabled: action_busy || (!syncing && (!can_sync || account_unavailable)),
-                        onclick: move |_| {
-                            action_state.set(AccountSyncCardState::Ready {
-                                dust: retained_dust.clone(),
-                                shielded: retained_shielded.clone(),
-                                action_busy: true,
-                                operation_error: None,
-                            });
-                            let services = action_services.clone();
-                            let profile_id = action_profile.clone();
-                            let dust = retained_dust.clone();
-                            let shielded = retained_shielded.clone();
-                            spawn(async move {
-                                if !syncing {
-                                    let account_service = services.sync_wallet_account();
-                                    let account_profile = profile_id.clone();
-                                    match run_ui_future(async move {
-                                        account_service
-                                            .execute(WalletAccountQuery {
-                                                profile_id: account_profile,
-                                            })
-                                            .await
-                                    })
-                                    .await
-                                    {
-                                        Ok(Ok(account)) => on_account_updated.call(account),
-                                        Ok(Err(error)) => {
-                                            action_state.set(AccountSyncCardState::Ready {
-                                                dust,
-                                                shielded,
-                                                action_busy: false,
-                                                operation_error: Some(error.to_string()),
-                                            });
-                                            return;
-                                        }
-                                        Err(error) => {
-                                            action_state.set(AccountSyncCardState::Ready {
-                                                dust,
-                                                shielded,
-                                                action_busy: false,
-                                                operation_error: Some(error.to_string()),
-                                            });
-                                            return;
-                                        }
-                                    }
-                                }
-                                let worker_services = services.clone();
-                                let worker_profile = profile_id.clone();
-                                let result = run_ui_blocking(move || {
-                                    mutate_account_indexes(
-                                        &worker_services,
-                                        &worker_profile,
-                                        dust,
-                                        shielded,
-                                        syncing,
-                                    )
-                                })
-                                .await;
-                                match result {
-                                    Ok((dust, shielded, operation_error)) => {
-                                        let should_poll = dust.state == "syncing" || shielded.state == "syncing";
-                                        action_state.set(AccountSyncCardState::Ready {
-                                            dust,
-                                            shielded,
-                                            action_busy: false,
-                                            operation_error,
-                                        });
-                                        if should_poll {
-                                            poll_account_sync(services, profile_id, action_state);
-                                        }
-                                    }
-                                    Err(error) => action_state.set(AccountSyncCardState::Failed(error.to_string())),
-                                }
-                            });
-                        },
-                        if syncing {
-                            if action_busy { "Cancelling sync…" } else { "Cancel sync" }
-                        } else if !can_sync {
-                            "Unlock wallet to sync"
-                        } else if account_unavailable {
-                            "Sync unavailable"
-                        } else if action_busy {
-                            "Starting sync…"
-                        } else {
-                            "Sync now"
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn DustRegistrationPanel(
-    profile_id: String,
-    availability: DustRegistrationAvailability,
-) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let mut state = use_signal(initial_dust_registration_panel_state);
-
-    match state.read().clone() {
-        DustRegistrationPanelState::Idle => {
-            let prepare_services = services.clone();
-            let prepare_profile = profile_id.clone();
-            let available = availability == DustRegistrationAvailability::Ready;
-            rsx! {
-                article {
-                    id: "dust-registration",
-                    class: "surface-card account-sync-card",
-                    aria_label: DUST_REGISTRATION_CARD_ACCESSIBLE_LABEL,
-                    p { class: "card-eyebrow", "DUST generation" }
-                    h2 { "Register protected DUST key" }
+            },
+            CredentialPageState::Ready { credentials, operation_error, reverification_applied } => rsx! {
+                if reverification_applied {
                     p {
-                        "Fresh wallets begin with 0 DUST. After NIGHT funding is synchronized, review the public NIGHT aggregate and the generated DUST fee allowance before registering this account's protected DUST key."
-                    }
-                    p { class: "consent-copy", "Registration never starts automatically and does not authorize a transfer." }
-                    if let Some(note) = dust_registration_availability_note(availability) {
-                        p {
-                            class: if availability == DustRegistrationAvailability::Unavailable { "wallet-sync-error" } else { "consent-copy" },
-                            role: if availability == DustRegistrationAvailability::Unavailable { "alert" } else { "status" },
-                            "{note}"
-                        }
-                    }
-                    button {
-                        class: "primary-action",
-                        r#type: "button",
-                        disabled: !available,
-                        aria_label: "Register protected DUST key",
-                        onclick: move |_| {
-                            state.set(DustRegistrationPanelState::Preparing);
-                            let service = prepare_services.prepare_wallet_dust_registration();
-                            let profile_id = prepare_profile.clone();
-                            spawn(async move {
-                                match run_ui_blocking(move || {
-                                    service.execute(PrepareWalletDustRegistrationCommand {
-                                        profile_id,
-                                    })
-                                })
-                                .await
-                                {
-                                    Ok(Ok(preview)) => state.set(
-                                        DustRegistrationPanelState::Prepared(Box::new(preview)),
-                                    ),
-                                    Ok(Err(error)) => state.set(
-                                        DustRegistrationPanelState::Failed {
-                                            message: error.to_string(),
-                                            retained: None,
-                                        },
-                                    ),
-                                    Err(error) => state.set(DustRegistrationPanelState::Failed {
-                                        message: error.to_string(),
-                                        retained: None,
-                                    }),
-                                }
-                            });
-                        },
-                        "{dust_registration_action_label(availability)}"
+                        class: "form-hint credential-reverification-success",
+                        role: "status",
+                        aria_label: CREDENTIAL_REVERIFICATION_APPLIED_MARKER,
+                        "{CREDENTIAL_REVERIFICATION_APPLIED_MARKER}"
                     }
                 }
-            }
-        }
-        DustRegistrationPanelState::Preparing => rsx! {
-            article {
-                id: "dust-registration",
-                class: "surface-card account-sync-card submitting-card",
-                role: "status",
-                aria_live: "polite",
-                aria_busy: "true",
-                span { class: "loading-mark", aria_hidden: "true" }
-                div {
-                    p { class: "card-eyebrow", "DUST generation" }
-                    h2 { "Preparing registration review" }
-                    p { "Checking synchronized NIGHT eligibility and the current public DUST fee allowance." }
+                if let Some(error) = operation_error.as_deref() {
+                    p { class: "field-error credential-operation-error", role: "alert",
+                        strong { "Document operation error" }
+                        br {}
+                        "{error}"
+                    }
                 }
-            }
-        },
-        DustRegistrationPanelState::Prepared(preview) => {
-            let authorize_services = services.clone();
-            let authorize_profile = profile_id.clone();
-            let authorize_preview = preview.clone();
-            let command_preview = preview.clone();
-            rsx! {
-                article {
-                    id: "dust-registration",
-                    class: "surface-card account-sync-card review-card",
-                    aria_label: "Review protected DUST registration",
-                    p { class: "card-eyebrow", "Review registration" }
-                    h2 { "Authorize DUST registration?" }
-                    DustRegistrationReview { preview: (*preview).clone() }
-                    p { class: "consent-copy", "Device protection authorizes only this exact registration. Proving and Midnight submission remain a separate action." }
-                    div { class: "transfer-actions",
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            aria_label: "Decline DUST registration authorization",
-                            onclick: move |_| state.set(DustRegistrationPanelState::Idle),
-                            "Not now"
-                        }
-                        button {
-                            class: "primary-action",
-                            r#type: "button",
-                            aria_label: DUST_REGISTRATION_AUTHORIZE_ACCESSIBLE_LABEL,
-                            onclick: move |_| {
-                                state.set(DustRegistrationPanelState::Authorizing(
-                                    authorize_preview.clone(),
-                                ));
-                                let service = authorize_services
-                                    .authorize_wallet_dust_registration();
-                                let profile_id = authorize_profile.clone();
-                                let preview = command_preview.clone();
-                                let command = AuthorizeWalletDustRegistrationCommand {
-                                    profile_id,
-                                    draft_id: preview.draft_id.clone(),
-                                    authorization_challenge: preview
-                                        .authorization_challenge
-                                        .clone(),
-                                    confirmation: authorize_dust_registration_confirmation(
-                                        &preview,
-                                        true,
-                                    ),
-                                };
-                                spawn(async move {
-                                    match run_ui_blocking(move || service.execute(command)).await {
-                                        Ok(Ok(authorized)) => state.set(
-                                            DustRegistrationPanelState::Authorized(Box::new(
-                                                authorized,
-                                            )),
-                                        ),
-                                        Ok(Err(error)) => state.set(
-                                            DustRegistrationPanelState::Failed {
-                                                message: error.to_string(),
-                                                retained: Some(preview),
-                                            },
-                                        ),
-                                        Err(error) => state.set(
-                                            DustRegistrationPanelState::Failed {
-                                                message: error.to_string(),
-                                                retained: Some(preview),
-                                            },
-                                        ),
+                if let Some(selected_id) = selected_document.read().as_ref() {
+                    if let Some(credential) = credentials
+                        .iter()
+                        .find(|credential| credential.id == *selected_id)
+                    {
+                        {
+                            let retained = credentials.clone();
+                            rsx! {
+                                div { class: "document-detail-header",
+                                    button {
+                                        class: "did-back-action",
+                                        r#type: "button",
+                                        aria_label: "Back to documents",
+                                        onclick: move |_| selected_document.set(None),
+                                        span { aria_hidden: "true", "‹" }
                                     }
-                                });
-                            },
-                            "Authorize DUST registration"
-                        }
-                    }
-                }
-            }
-        }
-        DustRegistrationPanelState::Authorizing(preview) => rsx! {
-            article {
-                id: "dust-registration",
-                class: "surface-card account-sync-card submitting-card",
-                role: "status",
-                aria_live: "polite",
-                aria_busy: "true",
-                span { class: "loading-mark", aria_hidden: "true" }
-                div {
-                    p { class: "card-eyebrow", "Authorizing" }
-                    h2 { "Confirm DUST registration with device protection" }
-                    p { "Authorizing {format_dust_registration_asset(&preview.registered_night)} without exposing the protected key or NIGHT inputs." }
-                }
-            }
-        },
-        DustRegistrationPanelState::Authorized(preview) => {
-            let submit_services = services.clone();
-            let submit_profile = profile_id.clone();
-            let submit_preview = preview.clone();
-            let retained_preview = preview.clone();
-            rsx! {
-                article {
-                    id: "dust-registration",
-                    class: "surface-card account-sync-card confirm-sheet",
-                    aria_label: "Authorized protected DUST registration",
-                    p { class: "card-eyebrow", "Device confirmed" }
-                    h2 { "Register on Midnight?" }
-                    DustRegistrationReview { preview: (*preview).clone() }
-                    p { class: "consent-copy", "This separate action proves the registration, saves public recovery state, and submits it to Midnight." }
-                    button {
-                        class: "primary-action",
-                        r#type: "button",
-                        aria_label: DUST_REGISTRATION_SUBMIT_ACCESSIBLE_LABEL,
-                        onclick: move |_| {
-                            state.set(DustRegistrationPanelState::Submitting(
-                                submit_preview.clone(),
-                            ));
-                            let service = submit_services.submit_wallet_dust_registration();
-                            let recovery_services = submit_services.clone();
-                            let profile_id = submit_profile.clone();
-                            let recovery_profile = profile_id.clone();
-                            let preview = retained_preview.clone();
-                            let recovery_preview = preview.clone();
-                            let command = SubmitWalletDustRegistrationCommand {
-                                profile_id,
-                                draft_id: preview.draft_id.clone(),
-                                confirmation: submit_dust_registration_confirmation(
-                                    &preview,
-                                    true,
-                                ),
-                            };
-                            spawn(async move {
-                                match run_ui_future(async move { service.execute(command).await })
-                                    .await
-                                {
-                                    Ok(Ok(submitted)) => state.set(
-                                        DustRegistrationPanelState::Registered(Box::new(
-                                            submitted.registration,
-                                        )),
-                                    ),
-                                    Ok(Err(error)) => {
-                                        let message = error.to_string();
-                                        let fallback = recovery_preview.clone();
-                                        match run_ui_blocking(move || {
-                                            recover_dust_registration_state(
-                                                &recovery_services,
-                                                &recovery_profile,
-                                                &fallback,
-                                                Some(message),
-                                            )
-                                        })
-                                        .await
-                                        {
-                                            Ok(recovered) => state.set(recovered),
-                                            Err(error) => state.set(
-                                                DustRegistrationPanelState::Failed {
-                                                    message: error.to_string(),
-                                                    retained: Some(recovery_preview),
-                                                },
-                                            ),
+                                    div {
+                                        p { class: "eyebrow", "Document details" }
+                                    }
+                                }
+                                div { "data-testid": "identity-document-detail",
+                                    CredentialRecordCard {
+                                        profile_id: profile_id.clone(),
+                                        credential: credential.clone(),
+                                        item_index: 0,
+                                        on_change: move |change| {
+                                            let deleted = matches!(&change, CredentialChange::Deleted(_));
+                                            state.set(credential_page_after_change(retained.clone(), change));
+                                            if deleted {
+                                                selected_document.set(None);
+                                            }
                                         }
                                     }
-                                    Err(error) => state.set(
-                                        DustRegistrationPanelState::Failed {
-                                            message: error.to_string(),
-                                            retained: Some(recovery_preview),
-                                        },
-                                    ),
                                 }
-                            });
-                        },
-                        "Register on Midnight"
-                    }
-                }
-            }
-        }
-        DustRegistrationPanelState::Submitting(preview) => {
-            let cancel_services = services.clone();
-            let cancel_profile = profile_id.clone();
-            let cancel_command_preview = preview.clone();
-            rsx! {
-                article {
-                    id: "dust-registration",
-                    class: "surface-card account-sync-card submitting-card",
-                    role: "status",
-                    aria_live: "polite",
-                    aria_busy: "true",
-                    span { class: "loading-mark", aria_hidden: "true" }
-                    div {
-                        p { class: "card-eyebrow", "Registration pending" }
-                        h2 { "Registering protected DUST key" }
-                        p { "Proving locally and saving public recovery state. Cancellation is safe only before broadcast." }
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            aria_label: "Cancel DUST registration before broadcast",
-                            onclick: move |_| {
-                                state.set(DustRegistrationPanelState::Cancelling);
-                                let services = cancel_services.clone();
-                                let profile_id = cancel_profile.clone();
-                                let preview = cancel_command_preview.clone();
-                                spawn(async move {
-                                    let service = services
-                                        .cancel_wallet_dust_registration_submission();
-                                    let command = CancelWalletDustRegistrationSubmissionCommand {
-                                        profile_id: profile_id.clone(),
-                                        draft_id: preview.draft_id.clone(),
-                                    };
-                                    match run_ui_blocking(move || service.execute(command)).await {
-                                        Ok(Ok(status)) => poll_dust_registration_status(
-                                            services,
-                                            profile_id,
-                                            preview,
-                                            state,
-                                            status,
-                                        ),
-                                        Ok(Err(error)) => state.set(
-                                            DustRegistrationPanelState::Failed {
-                                                message: error.to_string(),
-                                                retained: Some(preview),
-                                            },
-                                        ),
-                                        Err(error) => state.set(
-                                            DustRegistrationPanelState::Failed {
-                                                message: error.to_string(),
-                                                retained: Some(preview),
-                                            },
-                                        ),
-                                    }
-                                });
-                            },
-                            "Cancel before broadcast"
+                            }
                         }
-                    }
-                }
-            }
-        }
-        DustRegistrationPanelState::Cancelling => rsx! {
-            article {
-                id: "dust-registration",
-                class: "surface-card account-sync-card submitting-card",
-                role: "status",
-                aria_live: "polite",
-                aria_busy: "true",
-                span { class: "loading-mark", aria_hidden: "true" }
-                div {
-                    p { class: "card-eyebrow", "Cancelling" }
-                    h2 { "Stopping DUST registration safely" }
-                    p { "Waiting for the worker to acknowledge a pre-broadcast cancellation boundary." }
-                }
-            }
-        },
-        DustRegistrationPanelState::Pending {
-            preview,
-            status,
-            reconciling,
-            operation_error,
-        } => {
-            let refresh_services = services.clone();
-            let refresh_profile = profile_id.clone();
-            let refresh_preview = preview.clone();
-            let retained_status = status.clone();
-            let reconcile_services = services.clone();
-            let reconcile_profile = profile_id.clone();
-            let reconcile_preview = preview.clone();
-            rsx! {
-                article {
-                    id: "dust-registration",
-                    class: "surface-card account-sync-card submission-recovery-card",
-                    role: "status",
-                    aria_live: "polite",
-                    aria_busy: if reconciling { "true" } else { "false" },
-                    p { class: "card-eyebrow", "Registration pending" }
-                    h2 { "Midnight outcome requires confirmation" }
-                    p { "The wallet will not submit a replacement while this registration may have reached Midnight." }
-                    dl { class: "preview-list",
-                        div { dt { "State" } dd { "{dust_registration_status_label(&status.state)}" } }
-                        div { dt { "Registration" } dd { "{dust_registration_observation_label(&status.registration_observation)}" } }
-                        div { dt { "DUST readiness" } dd { "{dust_registration_readiness_label(&status.dust_readiness)}" } }
-                    }
-                    if let Some(error) = operation_error {
-                        p { class: "wallet-sync-error", role: "alert", "{error}" }
-                    }
-                    div { class: "transfer-actions",
-                        if status.cancellation_allowed {
+                    } else {
+                        article { class: "empty-state surface-card", role: "status",
+                            h2 { "Document no longer available" }
+                            p { "Return to the document list and choose another credential." }
                             button {
                                 class: "secondary-action",
                                 r#type: "button",
-                                disabled: reconciling,
-                                aria_label: "Cancel DUST registration before broadcast",
-                                onclick: move |_| {
-                                    state.set(DustRegistrationPanelState::Cancelling);
-                                    let services = refresh_services.clone();
-                                    let profile_id = refresh_profile.clone();
-                                    let preview = refresh_preview.clone();
-                                    let retained_status = retained_status.clone();
-                                    spawn(async move {
-                                        let service = services
-                                            .cancel_wallet_dust_registration_submission();
-                                        let command =
-                                            CancelWalletDustRegistrationSubmissionCommand {
-                                                profile_id: profile_id.clone(),
-                                                draft_id: preview.draft_id.clone(),
-                                            };
-                                        match run_ui_blocking(move || service.execute(command)).await {
-                                            Ok(Ok(status)) => poll_dust_registration_status(
-                                                services,
-                                                profile_id,
-                                                preview,
-                                                state,
-                                                status,
-                                            ),
-                                            Ok(Err(error)) => state.set(
-                                                DustRegistrationPanelState::Pending {
-                                                    preview,
-                                                    status: retained_status.clone(),
-                                                    reconciling: false,
-                                                    operation_error: Some(error.to_string()),
-                                                },
-                                            ),
-                                            Err(error) => state.set(
-                                                DustRegistrationPanelState::Pending {
-                                                    preview,
-                                                    status: retained_status.clone(),
-                                                    reconciling: false,
-                                                    operation_error: Some(error.to_string()),
-                                                },
-                                            ),
-                                        }
-                                    });
-                                },
-                                "Cancel before broadcast"
+                                onclick: move |_| selected_document.set(None),
+                                "Back to documents"
                             }
                         }
-                        if status.reconciliation_allowed {
-                            button {
-                                class: "primary-action",
-                                r#type: "button",
-                                disabled: reconciling,
-                                aria_label: DUST_REGISTRATION_RECONCILE_ACCESSIBLE_LABEL,
-                                onclick: move |_| {
-                                    state.set(DustRegistrationPanelState::Pending {
-                                        preview: reconcile_preview.clone(),
-                                        status: status.clone(),
-                                        reconciling: true,
-                                        operation_error: None,
-                                    });
-                                    let service = reconcile_services
-                                        .reconcile_wallet_dust_registration_submission();
-                                    let profile_id = reconcile_profile.clone();
-                                    let preview = reconcile_preview.clone();
-                                    let draft_id = preview.draft_id.clone();
-                                    let retained_status = status.clone();
-                                    spawn(async move {
-                                        match run_ui_future(async move {
-                                            service
-                                                .execute(
-                                                    ReconcileWalletDustRegistrationSubmissionCommand {
-                                                        profile_id,
-                                                        draft_id,
-                                                    },
-                                                )
-                                                .await
-                                        })
-                                        .await
-                                        {
-                                            Ok(Ok(status)) => state.set(
-                                                dust_registration_state_from_status(
-                                                    preview,
-                                                    &status,
-                                                    None,
-                                                ),
-                                            ),
-                                            Ok(Err(error)) => state.set(
-                                                DustRegistrationPanelState::Pending {
-                                                    preview,
-                                                    status: retained_status,
-                                                    reconciling: false,
-                                                    operation_error: Some(error.to_string()),
-                                                },
-                                            ),
-                                            Err(error) => state.set(
-                                                DustRegistrationPanelState::Pending {
-                                                    preview,
-                                                    status: retained_status,
-                                                    reconciling: false,
-                                                    operation_error: Some(error.to_string()),
-                                                },
-                                            ),
-                                        }
-                                    });
-                                },
-                                if reconciling { "Reconciling…" } else { "Reconcile with Midnight" }
+                    }
+                } else if credentials.is_empty() {
+                    IdentityEmptyState {
+                        title: "No documents yet".to_owned(),
+                        description: "Scan a QR code or open an offer to add a document.".to_owned(),
+                    }
+                } else {
+                    section { class: "credential-inventory", aria_label: "Saved documents",
+                        "data-testid": "identity-document-inventory",
+                        for (index, credential) in credentials.clone().into_iter().enumerate() {
+                            {
+                                let current_id = credential.id.clone();
+                                rsx! {
+                                    CredentialInventoryCard {
+                                        key: "{current_id}",
+                                        credential,
+                                        item_index: index,
+                                        on_open: move |_| selected_document.set(Some(current_id.clone())),
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-        }
-        DustRegistrationPanelState::Registered(preview) => rsx! {
-            article {
-                id: "dust-registration",
-                class: "surface-card account-sync-card submitted-card",
-                role: "status",
-                aria_live: "polite",
-                span { class: "transfer-status-mark", aria_hidden: "true", "✓" }
-                p { class: "card-eyebrow", "Registration finalized" }
-                h2 { "DUST key registered" }
-                p { "Waiting for spendable DUST — registration is included, but the protected DUST balance requires DUST synchronization before it can be used." }
-                dl { class: "preview-list",
-                    div { dt { "Registered NIGHT" } dd { "{format_dust_registration_asset(&preview.registered_night)}" } }
-                    div { dt { "DUST readiness" } dd { "Requires DUST synchronization" } }
-                }
-            }
-        },
-        DustRegistrationPanelState::Cancelled(preview) => rsx! {
-            article {
-                id: "dust-registration",
-                class: "surface-card account-sync-card",
-                role: "status",
-                aria_live: "polite",
-                p { class: "card-eyebrow", "Registration cancelled" }
-                h2 { "Nothing was broadcast" }
-                p { "The authorized registration remains available for an explicit retry." }
-                button {
-                    class: "secondary-action",
-                    r#type: "button",
-                    aria_label: "Return to authorized DUST registration",
-                    onclick: move |_| state.set(
-                        DustRegistrationPanelState::Authorized(preview.clone()),
-                    ),
-                    "Review registration again"
-                }
-            }
-        },
-        DustRegistrationPanelState::Failed { message, retained } => {
-            let retained_for_retry = retained.clone();
-            rsx! {
-                article {
-                    id: "dust-registration",
-                    class: "surface-card account-sync-card failed-card",
-                    role: "alert",
-                    p { class: "card-eyebrow", "Registration not completed" }
-                    h2 { "Protected DUST registration needs attention" }
-                    p { "{message}" }
-                    if let Some(preview) = retained_for_retry {
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            aria_label: "Return to DUST registration review",
-                            onclick: move |_| state.set(
-                                dust_registration_retry_state(preview.clone()),
-                            ),
-                            "Return to registration review"
-                        }
-                    } else {
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            onclick: move |_| state.set(DustRegistrationPanelState::Idle),
-                            "Try again"
-                        }
-                    }
-                }
-            }
+            },
         }
     }
 }
 
-#[component]
-fn DustRegistrationReview(preview: WalletDustRegistrationPreviewView) -> Element {
-    let review = dust_registration_review(&preview);
-    rsx! {
-        dl { class: "preview-list", aria_label: "Public DUST registration summary",
-            div { dt { "NIGHT aggregate" } dd { "{review.registered_night}" } }
-            div { dt { "Eligible inputs" } dd { "{review.input_count}" } }
-            div { dt { "Maximum DUST fee allowance" } dd { "{review.maximum_fee_allowance}" } }
-            div { dt { "Network" } dd { "{ui::midnight_network(&preview.network_id)}" } }
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct DustRegistrationReviewCopy {
-    registered_night: String,
-    input_count: u16,
-    maximum_fee_allowance: String,
-}
-
-fn dust_registration_review(
-    preview: &WalletDustRegistrationPreviewView,
-) -> DustRegistrationReviewCopy {
-    DustRegistrationReviewCopy {
-        registered_night: format_dust_registration_asset(&preview.registered_night),
-        input_count: preview.input_count,
-        maximum_fee_allowance: format_dust_registration_asset(&preview.maximum_fee_allowance),
-    }
-}
-
-fn poll_dust_registration_status(
-    services: WalletUiServices,
-    profile_id: String,
-    preview: Box<WalletDustRegistrationPreviewView>,
-    mut state: Signal<DustRegistrationPanelState>,
-    initial: WalletDustRegistrationSubmissionStatusView,
-) {
-    spawn(async move {
-        let mut status = initial;
-        loop {
-            if !matches!(status.state.as_str(), "running" | "cancellation_requested") {
-                state.set(dust_registration_state_from_status(preview, &status, None));
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            let service = services.get_wallet_dust_registration_status();
-            let command = GetWalletDustRegistrationStatusCommand {
-                profile_id: profile_id.clone(),
-                draft_id: preview.draft_id.clone(),
-            };
-            match run_ui_blocking(move || service.execute(command)).await {
-                Ok(Ok(updated)) => status = updated,
-                Ok(Err(error)) => {
-                    state.set(DustRegistrationPanelState::Pending {
-                        preview,
-                        status: DustRegistrationPublicStatus::from(&status),
-                        reconciling: false,
-                        operation_error: Some(error.to_string()),
-                    });
-                    break;
-                }
-                Err(error) => {
-                    state.set(DustRegistrationPanelState::Pending {
-                        preview,
-                        status: DustRegistrationPublicStatus::from(&status),
-                        reconciling: false,
-                        operation_error: Some(error.to_string()),
-                    });
-                    break;
-                }
-            }
-        }
-    });
-}
-
-fn recover_dust_registration_state(
+fn load_home_page(
     services: &WalletUiServices,
     profile_id: &str,
-    fallback: &WalletDustRegistrationPreviewView,
-    operation_error: Option<String>,
-) -> DustRegistrationPanelState {
-    let preview = services
-        .get_wallet_dust_registration()
-        .execute(GetWalletDustRegistrationCommand {
-            profile_id: profile_id.to_owned(),
-            draft_id: fallback.draft_id.clone(),
-        })
-        .unwrap_or_else(|_| fallback.clone());
-    match services.get_wallet_dust_registration_status().execute(
-        GetWalletDustRegistrationStatusCommand {
-            profile_id: profile_id.to_owned(),
-            draft_id: preview.draft_id.clone(),
-        },
-    ) {
-        Ok(status) => {
-            dust_registration_state_from_status(Box::new(preview), &status, operation_error)
-        }
-        Err(error) => DustRegistrationPanelState::Failed {
-            message: operation_error.unwrap_or_else(|| error.to_string()),
-            retained: Some(Box::new(preview)),
-        },
-    }
-}
-
-fn dust_registration_state_from_status(
-    preview: Box<WalletDustRegistrationPreviewView>,
-    status: &WalletDustRegistrationSubmissionStatusView,
-    operation_error: Option<String>,
-) -> DustRegistrationPanelState {
-    match status.state.as_str() {
-        "included" => DustRegistrationPanelState::Registered(preview),
-        "cancelled" => DustRegistrationPanelState::Cancelled(preview),
-        "not_started" => DustRegistrationPanelState::Failed {
-            message: operation_error
-                .unwrap_or_else(|| "Registration was not submitted to Midnight.".to_owned()),
-            retained: Some(preview),
-        },
-        _ => DustRegistrationPanelState::Pending {
-            preview,
-            status: DustRegistrationPublicStatus::from(status),
-            reconciling: false,
-            operation_error,
-        },
-    }
-}
-
-fn dust_registration_retry_state(
-    preview: Box<WalletDustRegistrationPreviewView>,
-) -> DustRegistrationPanelState {
-    if preview.submission_ready {
-        DustRegistrationPanelState::Authorized(preview)
-    } else {
-        DustRegistrationPanelState::Prepared(preview)
-    }
-}
-
-const fn initial_dust_registration_panel_state() -> DustRegistrationPanelState {
-    DustRegistrationPanelState::Idle
-}
-
-const fn dust_registration_availability(
-    protection_unlocked: bool,
-    protected_account: bool,
-    account_synchronized: bool,
-    unavailable: bool,
-) -> DustRegistrationAvailability {
-    if unavailable {
-        DustRegistrationAvailability::Unavailable
-    } else if !protection_unlocked {
-        DustRegistrationAvailability::ProtectionLocked
-    } else if !protected_account {
-        DustRegistrationAvailability::AccountNotDerived
-    } else if !account_synchronized {
-        DustRegistrationAvailability::AccountNotSynchronized
-    } else {
-        DustRegistrationAvailability::Ready
-    }
-}
-
-const fn dust_registration_action_label(
-    availability: DustRegistrationAvailability,
-) -> &'static str {
-    match availability {
-        DustRegistrationAvailability::Ready => "Register protected DUST key",
-        DustRegistrationAvailability::ProtectionLocked => "Unlock wallet to register",
-        DustRegistrationAvailability::AccountNotDerived => "Derive account to register",
-        DustRegistrationAvailability::AccountNotSynchronized => "Sync NIGHT before registration",
-        DustRegistrationAvailability::Unavailable => "Registration unavailable",
-    }
-}
-
-const fn dust_registration_availability_note(
-    availability: DustRegistrationAvailability,
-) -> Option<&'static str> {
-    match availability {
-        DustRegistrationAvailability::Ready => None,
-        DustRegistrationAvailability::ProtectionLocked => {
-            Some("Unlock wallet protection before reviewing a registration.")
-        }
-        DustRegistrationAvailability::AccountNotDerived => {
-            Some("Derive the protected Midnight account before registration.")
-        }
-        DustRegistrationAvailability::AccountNotSynchronized => {
-            Some("Synchronize funded NIGHT before reviewing registration eligibility.")
-        }
-        DustRegistrationAvailability::Unavailable => {
-            Some("Protected DUST registration is unavailable in this wallet composition.")
-        }
-    }
-}
-
-fn authorize_dust_registration_confirmation(
-    preview: &WalletDustRegistrationPreviewView,
-    confirmed: bool,
-) -> SensitiveOperationConfirmation {
-    SensitiveOperationConfirmation {
-        title: "Authorize DUST registration".to_owned(),
-        summary: format!(
-            "Authorize registration of {} from {} eligible NIGHT inputs on {} with a maximum fee allowance of {}.",
-            format_dust_registration_asset(&preview.registered_night),
-            preview.input_count,
-            ui::midnight_network(&preview.network_id),
-            format_dust_registration_asset(&preview.maximum_fee_allowance),
-        ),
-        confirmed,
-    }
-}
-
-fn submit_dust_registration_confirmation(
-    preview: &WalletDustRegistrationPreviewView,
-    confirmed: bool,
-) -> SensitiveOperationConfirmation {
-    SensitiveOperationConfirmation {
-        title: "Register on Midnight".to_owned(),
-        summary: format!(
-            "Prove and submit the authorized DUST registration for {} on {}.",
-            format_dust_registration_asset(&preview.registered_night),
-            ui::midnight_network(&preview.network_id),
-        ),
-        confirmed,
-    }
-}
-
-fn format_dust_registration_asset(asset: &WalletDustRegistrationAssetView) -> String {
-    ui::format_asset_amount(&asset.atomic_units, asset.decimals, &asset.symbol)
-}
-
-const fn dust_registration_status_label(state: &str) -> &'static str {
-    match state.as_bytes() {
-        b"running" => "Proving and saving recovery state",
-        b"cancellation_requested" => "Cancellation requested",
-        b"broadcasting" => "Broadcasting — cancellation unavailable",
-        b"outcome_unknown" => "Outcome unknown — reconciliation required",
-        b"rejected" => "Rejected by Midnight",
-        b"expired" => "Registration expired",
-        b"included" => "Included",
-        b"cancelled" => "Cancelled before broadcast",
-        _ => "Not started",
-    }
-}
-
-fn dust_registration_observation_label(observation: &str) -> &'static str {
-    if observation == "included" {
-        "DUST key registered"
-    } else {
-        "Not yet observed as included"
-    }
-}
-
-fn dust_registration_readiness_label(readiness: &str) -> &'static str {
-    if readiness == "requires_synchronization" {
-        "Waiting for spendable DUST — requires DUST synchronization"
-    } else {
-        "Not established"
-    }
-}
-
-fn load_account_sync_card(services: &WalletUiServices, profile_id: &str) -> AccountSyncCardState {
-    let dust = services
-        .get_wallet_dust_sync_status()
-        .execute(WalletDustSyncCommand {
-            profile_id: profile_id.to_owned(),
-        })
-        .map_err(|error| error.to_string());
-    let shielded = services
-        .get_wallet_shielded_sync_status()
-        .execute(WalletShieldedSyncCommand {
-            profile_id: profile_id.to_owned(),
-        })
-        .map_err(|error| error.to_string());
-    match (dust, shielded) {
-        (Ok(dust), Ok(shielded)) => AccountSyncCardState::Ready {
-            dust,
-            shielded: Box::new(shielded),
-            action_busy: false,
-            operation_error: None,
-        },
-        (Err(dust), Err(shielded)) => {
-            AccountSyncCardState::Failed(format!("DUST: {dust}; shielded: {shielded}"))
-        }
-        (Err(error), Ok(_)) => AccountSyncCardState::Failed(format!("DUST: {error}")),
-        (Ok(_), Err(error)) => AccountSyncCardState::Failed(format!("Shielded: {error}")),
-    }
-}
-
-fn mutate_account_indexes(
-    services: &WalletUiServices,
-    profile_id: &str,
-    retained_dust: WalletDustSyncView,
-    retained_shielded: Box<WalletShieldedSyncView>,
-    cancel: bool,
-) -> (
-    WalletDustSyncView,
-    Box<WalletShieldedSyncView>,
-    Option<String>,
-) {
-    let dust_result = if (cancel && retained_dust.state == "syncing")
-        || (!cancel && retained_dust.state != "unavailable")
-    {
-        let command = WalletDustSyncCommand {
-            profile_id: profile_id.to_owned(),
-        };
-        if cancel {
-            services.cancel_wallet_dust_sync().execute(command)
-        } else {
-            services.start_wallet_dust_sync().execute(command)
-        }
-        .map_err(|error| error.to_string())
-    } else {
-        Ok(retained_dust.clone())
-    };
-    let shielded_result = if (cancel && retained_shielded.state == "syncing")
-        || (!cancel && retained_shielded.state != "unavailable")
-    {
-        let command = WalletShieldedSyncCommand {
-            profile_id: profile_id.to_owned(),
-        };
-        let result = if cancel {
-            services.cancel_wallet_shielded_sync().execute(command)
-        } else {
-            services.start_wallet_shielded_sync().execute(command)
-        };
-        result.map(Box::new).map_err(|error| error.to_string())
-    } else {
-        Ok(retained_shielded.clone())
-    };
-
-    let (dust, dust_error) = dust_result
-        .map(|status| (status, None))
-        .unwrap_or_else(|error| (retained_dust, Some(format!("DUST: {error}"))));
-    let (shielded, shielded_error) = shielded_result
-        .map(|status| (status, None))
-        .unwrap_or_else(|error| (retained_shielded, Some(format!("Shielded: {error}"))));
-    let operation_error = match (dust_error, shielded_error) {
-        (Some(dust), Some(shielded)) => Some(format!("{dust}; {shielded}")),
-        (Some(error), None) | (None, Some(error)) => Some(error),
-        (None, None) => None,
-    };
-    (dust, shielded, operation_error)
-}
-
-fn poll_account_sync(
-    services: WalletUiServices,
-    profile_id: String,
-    mut state: Signal<AccountSyncCardState>,
-) {
-    spawn(async move {
-        loop {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            let worker_services = services.clone();
-            let worker_profile = profile_id.clone();
-            let result =
-                run_ui_blocking(move || load_account_sync_card(&worker_services, &worker_profile))
-                    .await;
-            match result {
-                Ok(AccountSyncCardState::Ready { dust, shielded, .. }) => {
-                    let complete = dust.state != "syncing" && shielded.state != "syncing";
-                    state.set(AccountSyncCardState::Ready {
-                        dust,
-                        shielded,
-                        action_busy: false,
-                        operation_error: None,
-                    });
-                    if complete {
-                        break;
-                    }
-                }
-                Ok(AccountSyncCardState::Failed(error)) => {
-                    state.set(AccountSyncCardState::Failed(error));
-                    break;
-                }
-                Ok(AccountSyncCardState::Loading) => {}
-                Err(error) => {
-                    state.set(AccountSyncCardState::Failed(error.to_string()));
-                    break;
-                }
-            }
-        }
-    });
-}
-
-fn account_sync_state<'a>(
-    dust: &'a WalletDustSyncView,
-    shielded: &'a WalletShieldedSyncView,
-) -> &'a str {
-    if dust.state == "syncing" || shielded.state == "syncing" {
-        "syncing"
-    } else if dust.state == "synced" && shielded.state == "synced" {
-        "synced"
-    } else if dust.state == "stalled" || shielded.state == "stalled" {
-        "stalled"
-    } else if dust.state == "cancelled" || shielded.state == "cancelled" {
-        "cancelled"
-    } else if dust.state == "cached" || shielded.state == "cached" {
-        "cached"
-    } else if dust.state == "unavailable" && shielded.state == "unavailable" {
-        "unavailable"
-    } else {
-        "never_synced"
-    }
-}
-
-fn account_sync_progress(
-    dust: &WalletDustSyncView,
-    shielded: &WalletShieldedSyncView,
-) -> Option<u64> {
-    let values = [
-        dust_progress_percent(dust),
-        shielded_progress_percent(shielded),
-    ];
-    let values = values.into_iter().flatten().collect::<Vec<_>>();
-    if values.is_empty() {
-        None
-    } else {
-        Some(values.iter().sum::<u64>() / u64::try_from(values.len()).ok()?)
-    }
-}
-
-fn dust_progress_percent(status: &WalletDustSyncView) -> Option<u64> {
-    let (current, target) = status.current_cursor.zip(status.target_cursor)?;
-    let completed = u128::from(current).checked_add(1)?;
-    let total = u128::from(target).checked_add(1)?;
-    let percent = completed.checked_mul(100)?.checked_div(total)?.min(100);
-    u64::try_from(percent).ok()
-}
-
-fn dust_sync_note(status: &WalletDustSyncView) -> String {
-    let detail = match status.state.as_str() {
-        "never_synced" => "DUST has not been indexed for this protected account.".to_owned(),
-        "syncing" => "Refreshing the protected DUST balance…".to_owned(),
-        "synced" => "DUST is synchronized.".to_owned(),
-        "cached" => "Showing a resumable cached DUST checkpoint; spending remains disabled until live catch-up.".to_owned(),
-        "cancelled" => "DUST synchronization was cancelled at a consistent checkpoint and can resume.".to_owned(),
-        "stalled" => "DUST synchronization stalled; the last consistent checkpoint is retained.".to_owned(),
-        _ => "DUST synchronization is not available in this composition.".to_owned(),
-    };
-    status.failure.as_ref().map_or(detail.clone(), |failure| {
-        format!("{detail} ({})", ui::sync_failure(failure))
-    })
-}
-
-fn dust_status_pill_class(state: &str) -> &'static str {
-    match state {
-        "synced" => "status-pill success",
-        "syncing" | "cached" => "status-pill warning",
-        _ => "status-pill",
-    }
-}
-
-fn shielded_progress_percent(status: &WalletShieldedSyncView) -> Option<u64> {
-    let (current, target) = status.current_cursor.zip(status.target_cursor)?;
-    let completed = u128::from(current).checked_add(1)?;
-    let total = u128::from(target).checked_add(1)?;
-    let percent = completed.checked_mul(100)?.checked_div(total)?.min(100);
-    u64::try_from(percent).ok()
-}
-
-fn shielded_sync_note(status: &WalletShieldedSyncView) -> String {
-    let detail = match status.state.as_str() {
-        "never_synced" => {
-            "Shielded notes have not been indexed for this protected account.".to_owned()
-        }
-        "syncing" => "Refreshing protected shielded notes…".to_owned(),
-        "synced" => "Shielded notes are synchronized.".to_owned(),
-        "cached" => {
-            "Showing a key-scoped cached shielded checkpoint; live catch-up is still required."
-                .to_owned()
-        }
-        "cancelled" => {
-            "Shielded synchronization was cancelled at a consistent checkpoint and can resume."
-                .to_owned()
-        }
-        "stalled" => {
-            "Shielded synchronization stalled; the last consistent checkpoint is retained."
-                .to_owned()
-        }
-        _ => "Shielded synchronization is not available in this composition.".to_owned(),
-    };
-    status.failure.as_ref().map_or(detail.clone(), |failure| {
-        format!("{detail} ({})", ui::sync_failure(failure))
-    })
-}
-
-fn load_account_page(services: &WalletUiServices, profile_id: &str) -> AccountPageState {
-    let query = WalletAccountQuery {
-        profile_id: profile_id.to_owned(),
-    };
-    let networks = match services.list_wallet_networks().execute(query.clone()) {
-        Ok(networks) => networks,
-        Err(error) => return AccountPageState::Failed(error.to_string()),
-    };
-    let security =
-        match services
-            .get_wallet_security_status()
-            .execute(WalletProfileSecurityCommand {
-                profile_id: profile_id.to_owned(),
-            }) {
-            Ok(security) => security,
-            Err(error) => return AccountPageState::Failed(error.to_string()),
-        };
-    if !account_read_is_noninteractive(security.state_name()) {
-        let Some(account) = protected_account_placeholder(&networks) else {
-            return AccountPageState::Failed("selected Midnight network is unavailable".to_owned());
-        };
-        return AccountPageState::Ready {
-            networks,
-            account: Box::new(account),
-            security,
-            busy: None,
-        };
-    }
-    let account = match services.get_wallet_account().execute(query) {
-        Ok(account) => account,
-        Err(WalletAccountError::Port(
-            WalletAccountPortError::ProtectionNotInitialized
-            | WalletAccountPortError::ProtectionLocked,
-        )) if matches!(security.state_name(), "Uninitialized" | "Locked") => {
-            let Some(account) = protected_account_placeholder(&networks) else {
-                return AccountPageState::Failed(
-                    "selected Midnight network is unavailable".to_owned(),
-                );
-            };
-            account
-        }
-        Err(error) => return AccountPageState::Failed(error.to_string()),
-    };
-    AccountPageState::Ready {
-        networks,
-        account: Box::new(account),
-        security,
-        busy: None,
-    }
-}
-
-fn load_home_page(services: &WalletUiServices, profile_id: &str) -> HomePageState {
+    include_vault: bool,
+) -> HomePageState {
     let (account, security) = match load_account_page(services, profile_id) {
         AccountPageState::Ready {
             account, security, ..
         } => (account, security),
-        AccountPageState::Loading | AccountPageState::Failed(_) => return HomePageState::Failed,
+        AccountPageState::Loading | AccountPageState::Failed { .. } => {
+            return HomePageState::Failed;
+        }
     };
-    let shielded = services
-        .get_wallet_shielded_sync_status()
-        .execute(WalletShieldedSyncCommand {
-            profile_id: profile_id.to_owned(),
-        })
-        .map_or(HomeResource::Unavailable, HomeResource::Ready);
     let backup_receipt = services
         .get_wallet_backup_receipt
         .execute(WalletBackupReceiptCommand {
@@ -6784,111 +5640,24 @@ fn load_home_page(services: &WalletUiServices, profile_id: &str) -> HomePageStat
             profile_id: profile_id.to_owned(),
         })
         .map_or(HomeResource::Unavailable, HomeResource::Ready);
-    let vault = services
-        .list_passport_vault_locks()
-        .execute()
-        .map_or(HomeResource::Unavailable, |vault| {
-            HomeResource::Ready(Box::new(vault))
-        });
+    let vault = if include_vault {
+        services
+            .list_passport_vault_locks()
+            .execute()
+            .map_or(HomeResource::Unavailable, |vault| {
+                HomeResource::Ready(Box::new(vault))
+            })
+    } else {
+        HomeResource::Unavailable
+    };
 
     HomePageState::Ready(Box::new(HomePageProjection {
         account,
         security,
         backup_receipt,
-        shielded,
         credentials,
         vault,
     }))
-}
-
-fn account_read_is_noninteractive(security_state: &str) -> bool {
-    !matches!(security_state, "Uninitialized" | "Locked")
-}
-
-fn protected_account_placeholder(networks: &WalletNetworkListView) -> Option<WalletAccountView> {
-    let network = networks
-        .networks
-        .iter()
-        .find(|network| network.network_id == networks.selected_network_id)?;
-    Some(WalletAccountView {
-        chain: network.chain.clone(),
-        network_id: network.network_id.clone(),
-        network_name: network.display_name.clone(),
-        network_environment: network.environment.clone(),
-        account_id: None,
-        source: "unavailable".to_owned(),
-        addresses: Vec::new(),
-        balances: Vec::new(),
-        sync: WalletSyncStatusView {
-            state: "unavailable".to_owned(),
-            current_cursor: None,
-            target_cursor: None,
-            chain_tip_height: None,
-            updated_at_millis: None,
-        },
-        transactions: Vec::new(),
-    })
-}
-
-async fn activate_protected_account(
-    services: WalletUiServices,
-    profile_id: String,
-    current: WalletSecurityStatusView,
-) -> Result<WalletSecurityStatusView, String> {
-    match run_ui_blocking(move || {
-        let command = || WalletProfileSecurityCommand {
-            profile_id: profile_id.clone(),
-        };
-        let security = match current.state_name() {
-            "Uninitialized" => services
-                .initialize_wallet_security()
-                .execute(command())
-                .map_err(|error| error.to_string())?,
-            "Locked" => services
-                .unlock_wallet()
-                .execute(command())
-                .map_err(|error| error.to_string())?,
-            "Unlocked" => current,
-            _ => return Err("wallet protection is unavailable".to_owned()),
-        };
-        services
-            .derive_wallet_account()
-            .execute(DeriveWalletAccountCommand {
-                profile_id,
-                account_index: 0,
-                address_index: 0,
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(security)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-fn account_activation_operation(status: WalletSecurityStatusView) -> AccountOperation {
-    match status.state_name() {
-        "Uninitialized" => AccountOperation::Initializing,
-        "Locked" => AccountOperation::Unlocking,
-        _ => AccountOperation::Deriving,
-    }
-}
-
-fn has_protected_account(account: &WalletAccountView) -> bool {
-    account
-        .account_id
-        .as_deref()
-        .is_some_and(|account_id| account_id.starts_with("midnight_account_"))
-        && account
-            .addresses
-            .iter()
-            .any(|address| address.kind == "unshielded")
-        && account
-            .addresses
-            .iter()
-            .any(|address| address.kind == "shielded")
 }
 
 #[component]
@@ -6951,54 +5720,8 @@ fn ReceiveAddress(kind: String, value: String) -> Element {
             div { class: "address-qr privacy-qr", role: "img", aria_label: "QR code for {ui::address_kind(&kind)} receive address",
                 if let Some(svg) = qr {
                     div { class: "address-qr__frame", dangerous_inner_html: "{svg}" }
-                    p { "Scan to receive at the public address shown above." }
                 } else {
                     p { role: "alert", "This address could not be encoded as a QR code." }
-                }
-            }
-        }
-    }
-}
-
-fn public_export_message(result: Result<(), PublicTextExportError>, share: bool) -> String {
-    match result {
-        Ok(()) if share => "Native share sheet opened for this public receive address.".to_owned(),
-        Ok(()) => "Public receive address copied to the native clipboard.".to_owned(),
-        Err(PublicTextExportError::Unavailable) => {
-            "Native copy/share is unavailable on this device.".to_owned()
-        }
-        Err(PublicTextExportError::InvalidPublicText) => {
-            "This receive address is not safe to export.".to_owned()
-        }
-        Err(PublicTextExportError::Failed) => {
-            "The public receive address could not be exported.".to_owned()
-        }
-    }
-}
-
-#[component]
-fn SendWizardProgress(current: SendWizardStep) -> Element {
-    let steps = [SendWizardStep::Recipient, SendWizardStep::Amount];
-    rsx! {
-        ol { class: "send-wizard__progress", aria_label: "Send progress",
-            for step in steps {
-                {
-                    let class = if step == current {
-                        "send-wizard__step is-active"
-                    } else if step.number() < current.number() {
-                        "send-wizard__step is-complete"
-                    } else {
-                        "send-wizard__step"
-                    };
-                    rsx! {
-                        li {
-                            key: "{step.number()}",
-                            class,
-                            aria_current: if step == current { "step" } else { "false" },
-                            span { class: "send-wizard__step-mark", aria_hidden: "true", "{step.number()}" }
-                            strong { "{step.title()}" }
-                        }
-                    }
                 }
             }
         }
@@ -7008,30 +5731,75 @@ fn SendWizardProgress(current: SendWizardStep) -> Element {
 #[component]
 fn SendTransferPanel(
     profile_id: String,
+    active_network_id: String,
     unshielded_receive_address: String,
     shielded_receive_address: String,
     night_balance: Option<oxid_wallet_application::WalletAssetBalanceView>,
+    mut pending_payment_request: Signal<Option<PendingPaymentRequest>>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
+    let transactions_paused = try_consume_context::<NetworkCompatibilityUi>()
+        .is_some_and(|compatibility| compatibility.write_notice().is_some());
     let brand = consume_context::<BrandProfile>();
     let mut panel = use_signal(|| TransferPanelState::Editing);
     let mut wizard_step = use_signal(|| SendWizardStep::Recipient);
     let mut confirmation_open = use_signal(|| false);
-    let mut recipient = use_signal(String::new);
+    let scanned_recipient = pending_payment_request
+        .read()
+        .as_ref()
+        .map(|request| request.recipient.clone());
+    let mut recipient = use_signal(|| scanned_recipient.clone().unwrap_or_default());
     let mut using_own_address = use_signal(|| false);
     let mut amount = use_signal(String::new);
     let mut shielded = use_signal(|| false);
+    let mut shielded_status = use_signal(|| None::<Result<WalletShieldedSyncView, String>>);
+    let recipient_scan_busy = use_signal(|| false);
+    let mut recipient_scan_notice = use_signal(|| {
+        scanned_recipient.as_ref().map(|_| {
+            "Scanned public NIGHT recipient loaded. Confirm it before choosing an amount."
+                .to_owned()
+        })
+    });
+    let recipient_scanner = services.qr_scanner();
+    let action_watch_projection =
+        use_action_watch_projection(services.clone(), WalletActionWatchContext::Send);
+    use_effect(move || {
+        if pending_payment_request.read().is_some() {
+            pending_payment_request.set(None);
+        }
+    });
+    let show_action_watch = matches!(*panel.read(), TransferPanelState::Submitted(_));
+    let shielded_status_services = services.clone();
+    let shielded_status_profile = profile_id.clone();
+    use_effect(move || {
+        let service = shielded_status_services.get_wallet_shielded_sync_status();
+        let profile_id = shielded_status_profile.clone();
+        spawn(async move {
+            let result = run_ui_blocking(move || {
+                service.execute(oxid_wallet_application::WalletShieldedSyncCommand { profile_id })
+            })
+            .await;
+            shielded_status.set(Some(match result {
+                Ok(Ok(status)) => Ok(status),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            }));
+        });
+    });
 
-    match panel.read().clone() {
+    let content = match panel.read().clone() {
         TransferPanelState::Editing => match wizard_step() {
             SendWizardStep::Recipient => {
-                let can_continue = !recipient.read().trim().is_empty();
+                let scan_busy = recipient_scan_busy();
+                let can_continue = !scan_busy && !recipient.read().trim().is_empty();
+                let scan_notice = recipient_scan_notice();
+                let active_network_id = active_network_id.clone();
+                let manual_network_id = active_network_id.clone();
+                let scanner = Arc::clone(&recipient_scanner);
                 rsx! {
                     article { class: "surface-card transfer-card send-wizard",
-                        p { class: "card-eyebrow", "Send NIGHT" }
                         SendWizardProgress { current: SendWizardStep::Recipient }
                         h2 { "Who are you sending to?" }
-                        p { "Enter the public or shielded Midnight address that should receive this transfer." }
                         label { r#for: "transfer-recipient", "Recipient address" }
                         input {
                             id: "transfer-recipient",
@@ -7039,22 +5807,43 @@ fn SendTransferPanel(
                             aria_label: "Recipient address",
                             maxlength: 512,
                             autocomplete: "off",
+                            disabled: scan_busy,
                             value: "{recipient}",
                             oninput: move |event| {
                                 using_own_address.set(false);
+                                recipient_scan_notice.set(None);
                                 recipient.set(event.value());
                             },
                         }
-                        if !recipient.read().trim().is_empty() {
-                            p { class: "send-wizard__recipient-note",
-                                "Address entered. {brand.product_name()} validates its network and privacy kind before review."
-                            }
+                        p { class: "send-wizard__recipient-note",
+                            "Public NIGHT · {ui::midnight_network(&active_network_id)}"
                         }
                         button {
                             class: "inline-action",
                             r#type: "button",
+                            aria_label: "Scan public NIGHT receive request",
+                            disabled: scan_busy,
+                            onclick: move |_| start_recipient_scan(
+                                Arc::clone(&scanner),
+                                active_network_id.clone(),
+                                recipient_scan_busy,
+                                recipient_scan_notice,
+                                recipient,
+                                using_own_address,
+                                shielded,
+                            ),
+                            if scan_busy { "Scanning…" } else { "Scan receive request" }
+                        }
+                        if let Some(message) = scan_notice {
+                            p { class: "send-wizard__recipient-note", role: "status", "{message}" }
+                        }
+                        button {
+                            class: "inline-action",
+                            r#type: "button",
+                            disabled: scan_busy,
                             onclick: move |_| {
                                 using_own_address.set(true);
+                                recipient_scan_notice.set(None);
                                 recipient.set(if shielded() {
                                     shielded_receive_address.clone()
                                 } else {
@@ -7068,7 +5857,23 @@ fn SendTransferPanel(
                             r#type: "button",
                             disabled: !can_continue,
                             aria_label: "Continue to transfer amount",
-                            onclick: move |_| wizard_step.set(SendWizardStep::Amount),
+                            onclick: move |_| {
+                                let value = recipient().trim().to_owned();
+                                recipient.set(value.clone());
+                                if is_public_recipient_candidate(&value) {
+                                    match scanned_recipient_update(&manual_network_id, value) {
+                                        Ok(update) => {
+                                            shielded.set(update.shielded);
+                                            recipient.set(update.recipient);
+                                        }
+                                        Err(message) => {
+                                            recipient_scan_notice.set(Some(message));
+                                            return;
+                                        }
+                                    }
+                                }
+                                wizard_step.set(SendWizardStep::Amount);
+                            },
                             "Continue to amount"
                         }
                     }
@@ -7086,14 +5891,17 @@ fn SendTransferPanel(
                 let maximum_amount = night_balance.as_ref().map(|balance| {
                     ui::format_atomic_units(&balance.atomic_units, balance.decimals)
                 });
+                let shielded_available = shielded_status
+                    .read()
+                    .as_ref()
+                    .and_then(|result| result.as_ref().ok())
+                    .and_then(native_shielded_transfer_balance);
                 let public_address = unshielded_receive_address.clone();
                 let private_address = shielded_receive_address.clone();
                 rsx! {
                             article { class: "surface-card transfer-card send-wizard",
-                                p { class: "card-eyebrow", "Send NIGHT" }
                                 SendWizardProgress { current: SendWizardStep::Amount }
                                 h2 { "How much should arrive?" }
-                                p { "Choose whether this transfer is public or shielded, then enter the exact NIGHT amount." }
                                 span { class: "transfer-field-label", "Transfer privacy" }
                                 div { class: "privacy-choice", role: "group", aria_label: "Transfer privacy",
                             button {
@@ -7107,8 +5915,8 @@ fn SendTransferPanel(
                                     }
                                     shielded.set(false);
                                 },
-                                strong { "Public" }
-                                small { "Visible in public Midnight account history" }
+                                span { class: "privacy-choice__icon", aria_hidden: "true", dangerous_inner_html: SEND_PUBLIC_NIGHT_ICON }
+                                strong { "Public NIGHT" }
                             }
                             button {
                                 class: if shielded() { "privacy-choice__option selected" } else { "privacy-choice__option" },
@@ -7121,8 +5929,8 @@ fn SendTransferPanel(
                                     }
                                     shielded.set(true);
                                 },
-                                strong { "Shielded" }
-                                small { "Uses the synchronized private note set" }
+                                span { class: "privacy-choice__icon", aria_hidden: "true", dangerous_inner_html: SEND_SHIELDED_NIGHT_ICON }
+                                strong { "Shielded NIGHT" }
                             }
                         }
                         label { r#for: "transfer-amount", "Amount (NIGHT)" }
@@ -7140,7 +5948,18 @@ fn SendTransferPanel(
                         }
                         div { class: "send-wizard__balance",
                             if shielded() {
-                                span { "Private balance is validated from the latest shielded synchronization." }
+                                if let Some((available, maximum)) = shielded_available {
+                                    span { "Available privately {available}" }
+                                    button {
+                                        class: "inline-action",
+                                        r#type: "button",
+                                        aria_label: "Use maximum available shielded NIGHT amount",
+                                        onclick: move |_| amount.set(maximum.clone()),
+                                        "Max"
+                                    }
+                                } else {
+                                    span { "Shielded balance is validated before review." }
+                                }
                             } else if let Some(available) = available_label {
                                 span { "Available {available}" }
                                 if let Some(maximum) = maximum_amount {
@@ -7159,17 +5978,19 @@ fn SendTransferPanel(
                         p { class: "send-wizard__fee-note",
                             "The DUST fee is calculated while proving and cannot spend more NIGHT than the reviewed transfer allows."
                         }
-                        div { class: "transfer-actions",
+                        div { class: "transfer-actions send-wizard__actions",
                             button {
-                                class: "secondary-action",
+                                class: "secondary-action send-wizard__back",
                                 r#type: "button",
+                                aria_label: "Back to recipient",
                                 onclick: move |_| wizard_step.set(SendWizardStep::Recipient),
-                                "Back"
+                                span { class: "transfer-action__icon", aria_hidden: "true", dangerous_inner_html: SEND_BACK_ICON }
                             }
                             button {
                                 class: "primary-action",
                                 r#type: "button",
-                                disabled: !can_review,
+                                aria_label: "Review exact transfer",
+                                disabled: !can_review || transactions_paused,
                                 onclick: move |_| {
                                 match night_display_to_atomic_units(&amount.read()) {
                                     Ok(amount_atomic_units) => {
@@ -7236,7 +6057,8 @@ fn SendTransferPanel(
                                     }),
                                 }
                             },
-                                "Review exact transfer"
+                                span { "Review" }
+                                span { class: "transfer-action__icon", aria_hidden: "true", dangerous_inner_html: SEND_REVIEW_ICON }
                             }
                         }
                     }
@@ -7256,9 +6078,14 @@ fn SendTransferPanel(
         TransferPanelState::Prepared(preview) => {
             let amount_label = format_transfer_asset(&preview.amount);
             let change_label = format_transfer_asset(&preview.change);
+            let fee_label = transfer_preview_fee_label(&preview);
+            let freshness_label = format!(
+                "Current inputs · valid until {}",
+                ui::format_epoch_millis(preview.expires_at_millis)
+            );
             let recipient_label = truncate_middle(&preview.recipient_address, 18, 8);
-            let summary = transfer_review_summary(&preview);
-            let confirmation = authorize_transfer_confirmation(&preview);
+            let summary = preview.review_summary.clone();
+            let review_title = preview.review_title.clone();
             let draft_id = preview.draft_id.clone();
             let challenge = preview.authorization_challenge.clone();
             if confirmation_open() {
@@ -7268,7 +6095,7 @@ fn SendTransferPanel(
                         aria_label: "Confirm NIGHT transfer",
                         p { class: "card-eyebrow", "Confirm transfer" }
                         p { class: "privacy-consent-exemption", "Details shown for authorization." }
-                        h2 { "Authorize {amount_label}?" }
+                        h2 { "{review_title}" }
                         p { class: "confirm-sheet__summary", "{summary}" }
                         div { class: "confirm-sheet__recipient",
                             span { "Recipient" }
@@ -7288,13 +6115,13 @@ fn SendTransferPanel(
                                 class: "primary-action",
                                 r#type: "button",
                                 aria_label: "Authorize reviewed NIGHT transfer",
+                                disabled: transactions_paused,
                                 onclick: move |_| {
                                     let service = services.authorize_wallet_transfer();
                                     let command = AuthorizeWalletTransferCommand {
                                         profile_id: profile_id.clone(),
                                         draft_id: draft_id.clone(),
                                         authorization_challenge: challenge.clone(),
-                                        confirmation: confirmation.clone(),
                                     };
                                     let retained_preview = preview.clone();
                                     panel.set(TransferPanelState::Authorizing(preview.clone()));
@@ -7326,7 +6153,7 @@ fn SendTransferPanel(
                     article { class: "surface-card transfer-card review-card", aria_label: "Review NIGHT transfer",
                         p { class: "card-eyebrow", "Review transfer" }
                         p { class: "privacy-consent-exemption", "Details shown for authorization." }
-                        h2 { "Does this look right?" }
+                        h2 { "{review_title}" }
                         p { class: "send-wizard__summary", "{summary}" }
                         details { class: "transfer-details",
                             summary { "Details" }
@@ -7337,7 +6164,8 @@ fn SendTransferPanel(
                                 div { dt { "Network" } dd { "{ui::midnight_network(&preview.network_id)}" } }
                                 div { dt { "Change" } dd { "{change_label}" } }
                                 div { dt { "Inputs" } dd { "{preview.input_count}" } }
-                                div { dt { "DUST fee" } dd { "Calculated during proving" } }
+                                div { dt { "Freshness" } dd { "{freshness_label}" } }
+                                div { dt { "DUST fee" } dd { "{fee_label}" } }
                             }
                         }
                         p { class: "consent-copy", "Only the exact transfer shown here can be authorized." }
@@ -7356,6 +6184,7 @@ fn SendTransferPanel(
                             class: "primary-action",
                             r#type: "button",
                                 aria_label: "Continue to NIGHT transfer confirmation",
+                                disabled: transactions_paused,
                                 onclick: move |_| confirmation_open.set(true),
                                 "Continue to confirm"
                             }
@@ -7399,10 +6228,12 @@ fn SendTransferPanel(
                         class: "primary-action",
                         r#type: "button",
                         aria_label: "Prove and submit NIGHT transfer",
+                        disabled: transactions_paused,
                         onclick: move |_| {
                             panel.set(TransferPanelState::Submitting(submitting_preview.clone()));
                             let service = services.submit_wallet_transfer();
                             let drafts = services.get_wallet_transfer_draft();
+                            let action_watches = services.manage_wallet_action_watch();
                             let profile_id = profile_id.clone();
                             let draft_id = draft_id.clone();
                             let confirmation = confirmation.clone();
@@ -7418,7 +6249,13 @@ fn SendTransferPanel(
                                 })
                                 .await
                                 {
-                                    Ok(Ok(submitted)) => panel.set(TransferPanelState::Submitted(Box::new(submitted))),
+                                    Ok(Ok(submitted)) => {
+                                        selected_realm_sync::action_watch::record_included_transfer(
+                                            &action_watches,
+                                            &submitted.transaction_id,
+                                        );
+                                        panel.set(TransferPanelState::Submitted(Box::new(submitted)));
+                                    }
                                     Ok(Err(error)) => {
                                         let retained = drafts.execute(WalletTransferDraftQuery {
                                             profile_id,
@@ -7578,6 +6415,15 @@ fn SendTransferPanel(
             }
             }
         }
+    };
+
+    rsx! {
+        if show_action_watch {
+            if let Some(projection) = action_watch_projection() {
+                WalletActionWatchStatus { projection }
+            }
+        }
+        {content}
     }
 }
 
@@ -7594,24 +6440,26 @@ fn poll_transfer_cancellation(
             match status.state.as_str() {
                 "running" | "cancellation_requested" => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
-                    match services.get_wallet_transfer_submission_status().execute(
-                        WalletTransferSubmissionQuery {
-                            profile_id: profile_id.clone(),
-                            draft_id: draft_id.clone(),
-                        },
-                    ) {
-                        Ok(updated) => status = updated,
-                        Err(_) => break,
+                    let query_service = services.get_wallet_transfer_submission_status();
+                    let query = WalletTransferSubmissionQuery {
+                        profile_id: profile_id.clone(),
+                        draft_id: draft_id.clone(),
+                    };
+                    match run_ui_blocking(move || query_service.execute(query)).await {
+                        Ok(Ok(updated)) => status = updated,
+                        Ok(Err(_)) | Err(_) => break,
                     }
                 }
                 "cancelled" => {
-                    let retained = services
-                        .get_wallet_transfer_draft()
-                        .execute(WalletTransferDraftQuery {
-                            profile_id,
-                            draft_id,
-                        })
+                    let query_service = services.get_wallet_transfer_draft();
+                    let query = WalletTransferDraftQuery {
+                        profile_id,
+                        draft_id,
+                    };
+                    let retained = run_ui_blocking(move || query_service.execute(query).ok())
+                        .await
                         .ok()
+                        .flatten()
                         .map(Box::new);
                     panel.set(TransferPanelState::Failed {
                         message: "Transaction submission was cancelled before broadcast."
@@ -7643,26 +6491,34 @@ fn post_submission_recovery(retained_state: Option<&str>) -> TransferRecovery {
     }
 }
 
-fn render_qr_svg(value: &str) -> Option<String> {
-    use qrcode::{QrCode, render::svg};
-
-    QrCode::new(value.as_bytes()).ok().map(|code| {
-        code.render::<svg::Color<'_>>()
-            .min_dimensions(220, 220)
-            .max_dimensions(280, 280)
-            .quiet_zone(true)
-            .dark_color(svg::Color("#07111f"))
-            .light_color(svg::Color("#ffffff"))
-            .build()
-    })
-}
-
 fn night_display_to_atomic_units(value: &str) -> Result<String, &'static str> {
     ui::parse_night_amount(value, false)
 }
 
 fn format_transfer_asset(asset: &oxid_wallet_application::WalletTransferAssetView) -> String {
     ui::format_asset_amount(&asset.atomic_units, asset.decimals, &asset.symbol)
+}
+
+fn native_shielded_transfer_balance(status: &WalletShieldedSyncView) -> Option<(String, String)> {
+    if !status.is_complete() {
+        return None;
+    }
+    let atomic_units = status
+        .balances
+        .iter()
+        .find(|balance| balance.token_type_hex == NATIVE_SHIELDED_NIGHT_TOKEN_TYPE)
+        .map_or("0", |balance| balance.atomic_units.as_str());
+    Some((
+        ui::format_shielded_amount(NATIVE_SHIELDED_NIGHT_TOKEN_TYPE, atomic_units),
+        ui::format_atomic_units(atomic_units, 6),
+    ))
+}
+
+fn transfer_preview_fee_label(preview: &WalletTransferPreviewView) -> String {
+    preview.fee.as_ref().map_or_else(
+        || "Calculated during proving".to_owned(),
+        format_transfer_asset,
+    )
 }
 
 fn transfer_review_summary(preview: &WalletTransferPreviewView) -> String {
@@ -7695,22 +6551,6 @@ fn transfer_failure_note(recovery: TransferRecovery, product_name: &str) -> Stri
         TransferRecovery::ReconcileUnknown => {
             security_copy_snapshot(product_name).submission_ambiguity_warning
         }
-    }
-}
-
-fn authorize_transfer_confirmation(
-    preview: &WalletTransferPreviewView,
-) -> SensitiveOperationConfirmation {
-    SensitiveOperationConfirmation {
-        title: "Authorize NIGHT transfer".to_owned(),
-        summary: format!(
-            "Send {} as a {} transfer to {} on {}; DUST fee balancing and proving remain pending",
-            format_transfer_asset(&preview.amount),
-            ui::transfer_privacy(&preview.recipient_kind).to_lowercase(),
-            truncate_middle(&preview.recipient_address, 18, 8),
-            ui::midnight_network(&preview.network_id),
-        ),
-        confirmed: true,
     }
 }
 
@@ -7749,25 +6589,15 @@ fn newest_credential(credentials: &[CredentialView]) -> Option<&CredentialView> 
 }
 
 fn home_shielded_value(status: &WalletShieldedSyncView) -> String {
-    status
-        .balances
-        .iter()
-        .find(|balance| balance.token_type_hex == "0".repeat(64))
-        .map(|balance| ui::format_shielded_amount(&balance.token_type_hex, &balance.atomic_units))
-        .unwrap_or_else(|| ui::sync_state(&status.state).to_owned())
-}
-
-fn home_shielded_detail(status: &WalletShieldedSyncView) -> String {
-    let notes = status.owned_note_count.map_or_else(
-        || "Protected note count unavailable".to_owned(),
-        |count| {
-            format!(
-                "{count} protected note{}",
-                if count == 1 { "" } else { "s" }
-            )
-        },
-    );
-    format!("{notes} · {}", ui::sync_state(&status.state))
+    let Some(units) = selected_realm_sync::observed_shielded_night_units(status) else {
+        return "—".to_owned();
+    };
+    let amount = ui::format_night_amount(units);
+    if status.is_complete() {
+        amount
+    } else {
+        format!("{amount} · last known")
+    }
 }
 
 fn home_transaction_amount(transaction: &oxid_wallet_application::WalletTransactionView) -> String {
@@ -7798,7 +6628,7 @@ fn account_hint(account: &WalletAccountView, busy: Option<AccountOperation>) -> 
             AccountOperation::Syncing => "Synchronizing account state from the configured source…",
         }
     } else {
-        ui::account_source_note(&account.source)
+        ui::account_source_note(account.source)
     }
 }
 
@@ -7812,34 +6642,15 @@ fn truncate_middle(value: &str, head: usize, tail: usize) -> String {
     format!("{prefix}…{suffix}")
 }
 
-fn transaction_status_line(transaction: &oxid_wallet_application::WalletTransactionView) -> String {
-    let block = transaction
-        .block_height
-        .map_or_else(|| "—".to_owned(), |height| height.to_string());
-    format!(
-        "{} · block {block}",
-        ui::transaction_status(&transaction.status)
+fn activity_observed_at(observed_at_millis: Option<u64>) -> String {
+    observed_at_millis.map_or_else(
+        || "Timestamp unavailable".to_owned(),
+        ui::format_epoch_millis,
     )
 }
 
 const STANDALONE_DID_FIXTURE: &str =
     "did:midnight:undeployed:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-
-fn load_did_page(services: &WalletUiServices, profile_id: &str) -> DidPageState {
-    services
-        .list_did_records()
-        .execute(ListDidRecordsQuery {
-            profile_id: profile_id.to_owned(),
-        })
-        .map_or_else(
-            |error| DidPageState::Failed(did_operation_message(error)),
-            |records| DidPageState::Ready {
-                records,
-                resolving: false,
-                operation_error: None,
-            },
-        )
-}
 
 fn did_operation_message(error: DidOperationError) -> String {
     error.to_string()
@@ -7907,14 +6718,6 @@ fn active_managed_issuance_methods(records: &[DidRecordView]) -> Option<(String,
         })
 }
 
-fn did_confirmation(title: &str, summary: &str, confirmed: bool) -> DidOperationConfirmation {
-    DidOperationConfirmation {
-        title: title.to_owned(),
-        summary: summary.to_owned(),
-        confirmed,
-    }
-}
-
 #[component]
 fn ManagedDidControls(
     profile_id: String,
@@ -7928,7 +6731,6 @@ fn ManagedDidControls(
     let mut endpoint = use_signal(String::new);
     let mut algorithm = use_signal(|| "ed25519".to_owned());
     let mut relationship = use_signal(|| "assertionMethod".to_owned());
-    let mut confirmed = use_signal(|| false);
     let mut working = use_signal(|| false);
     let mut outcome = use_signal(|| None::<String>);
     let did = record.document.id.clone();
@@ -7956,12 +6758,11 @@ fn ManagedDidControls(
         operation_name.as_str(),
         "add_relationship" | "remove_relationship"
     );
-    let needs_confirmation = true;
 
     rsx! {
         details { class: "did-manager",
             summary { "Manage this DID" }
-            p { class: "form-hint", "Standalone operations use protected, process-local keys. Public DID records persist; development key custody does not survive an app restart." }
+            p { class: "form-hint", "DID operations use protected, process-local keys. Public DID records persist; development key custody does not survive an app restart." }
             label { r#for: "did-operation-{did}", "Operation" }
             select {
                 id: "did-operation-{did}",
@@ -7970,7 +6771,6 @@ fn ManagedDidControls(
                 onchange: move |event| {
                     operation.set(event.value());
                     outcome.set(None);
-                    confirmed.set(false);
                 },
                 option { value: "add_alias", "Add also-known-as" }
                 option { value: "remove_alias", "Remove also-known-as" }
@@ -8043,25 +6843,11 @@ fn ManagedDidControls(
                     oninput: move |event| value.set(event.value()),
                 }
             }
-            if needs_confirmation {
-                label { class: "confirmation-row",
-                    input {
-                        r#type: "checkbox", checked: confirmed(),
-                        onchange: move |event| confirmed.set(event.checked()),
-                    }
-                    if operation_name == "deactivate" {
-                        "I understand this DID cannot be used after deactivation"
-                    } else if operation_name == "sign" {
-                        "Authorize signing this visible payload with the selected DID method"
-                    } else {
-                        "Authorize this visible change to the managed DID document"
-                    }
-                }
-            }
+            p { class: "form-hint", "Trusted DID approval is unavailable in this composition. Public records remain available; this form cannot authorize protected operations." }
             button {
                 class: if operation_name == "deactivate" { "danger-action" } else { "secondary-action" },
                 r#type: "button",
-                disabled: working() || is_deactivated || (needs_confirmation && !confirmed()),
+                disabled: working() || is_deactivated,
                 onclick: move |_| {
                     working.set(true);
                     outcome.set(None);
@@ -8076,7 +6862,6 @@ fn ManagedDidControls(
                     };
                     let relationship = VerificationRelationship::parse(relationship.read().as_str())
                         .unwrap_or(VerificationRelationship::AssertionMethod);
-                    let confirmed = confirmed();
                     let services = services.clone();
                     let profile_id = profile_id.clone();
                     let did = did.clone();
@@ -8088,12 +6873,7 @@ fn ManagedDidControls(
                                     profile_id,
                                     did,
                                     method_id: method_or_service,
-                                    payload: input_value.into_bytes(),
-                                    confirmation: did_confirmation(
-                                        "Sign identity challenge",
-                                        "Authorize the visible payload with this DID verification method",
-                                        confirmed,
-                                    ),
+                                    payload: input_value.as_bytes(),
                                 })
                                 .map(|signature| {
                                     (
@@ -8111,11 +6891,6 @@ fn ManagedDidControls(
                                 .execute(DeactivateDidCommand {
                                     profile_id,
                                     did,
-                                    confirmation: did_confirmation(
-                                        "Deactivate DID",
-                                        "Permanently disable further operations for this DID",
-                                        confirmed,
-                                    ),
                                 })
                                 .map(|record| {
                                     (Some(record), "DID document deactivated.".to_owned())
@@ -8140,11 +6915,6 @@ fn ManagedDidControls(
                                         profile_id,
                                         did,
                                         operation: update,
-                                        confirmation: did_confirmation(
-                                            "Update DID document",
-                                            "Authorize the selected visible change to this managed DID",
-                                            confirmed,
-                                        ),
                                     })
                                     .map(|record| {
                                         (Some(record), "DID document updated.".to_owned())
@@ -8185,1769 +6955,6 @@ fn ManagedDidControls(
     }
 }
 
-fn load_passport_vault_page(
-    services: &WalletUiServices,
-    profile_id: &str,
-    operation_error: Option<String>,
-) -> PassportVaultPageState {
-    let vault = match services.list_passport_vault_locks().execute() {
-        Ok(vault) => vault,
-        Err(error) => return PassportVaultPageState::Failed(error.to_string()),
-    };
-    let credentials = match services.list_credentials().execute(CredentialProfileQuery {
-        profile_id: profile_id.to_owned(),
-    }) {
-        Ok(credentials) => credentials
-            .into_iter()
-            .filter(|credential| {
-                credential.format == "midnight_compact_vc"
-                    && credential.verification_outcome == "valid"
-            })
-            .collect(),
-        Err(error) => return PassportVaultPageState::Failed(error.to_string()),
-    };
-    PassportVaultPageState::Ready {
-        vault: Box::new(vault),
-        credentials,
-        busy: false,
-        operation_error,
-    }
-}
-
-fn parse_vault_amount(value: &str) -> Result<u128, String> {
-    ui::parse_night_amount(value, true)
-        .map_err(str::to_owned)?
-        .parse()
-        .map_err(|_| "The NIGHT amount is outside the supported range.".to_owned())
-}
-
-fn vault_policy_value(value: &str) -> Result<Option<[u8; 32]>, String> {
-    if value.is_empty() {
-        return Ok(None);
-    }
-    if value.trim() != value
-        || value.len() > 32
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
-    {
-        return Err("Policy values must be 1–32 printable ASCII bytes.".to_owned());
-    }
-    let mut padded = [0_u8; 32];
-    padded[..value.len()].copy_from_slice(value.as_bytes());
-    Ok(Some(padded))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PassportVaultContractInputs {
-    operation: String,
-    lock_id: String,
-    amount: String,
-    minimum_age: String,
-    maximum_claim: String,
-    initial_amount: String,
-    required_state: String,
-    required_document: String,
-    credential_id: String,
-}
-
-impl PassportVaultContractInputs {
-    fn action(&self) -> Result<PreparePassportVaultCallAction, String> {
-        let amount = || {
-            let amount = parse_vault_amount(&self.amount)?;
-            if amount == 0 {
-                return Err("The vault operation amount must be greater than zero.".to_owned());
-            }
-            Ok(amount.to_string())
-        };
-        let lock_id = || parse_vault_lock_id(&self.lock_id);
-        match self.operation.as_str() {
-            "create_lock" => {
-                let minimum_age_years = self
-                    .minimum_age
-                    .parse::<u8>()
-                    .map_err(|_| "Minimum age must be 0–120.".to_owned())?;
-                if minimum_age_years > 120 {
-                    return Err("Minimum age must be 0–120.".to_owned());
-                }
-                Ok(PreparePassportVaultCallAction::CreateLock {
-                    minimum_age_years,
-                    required_issuing_state: vault_policy_value(&self.required_state)?,
-                    required_document_number: vault_policy_value(&self.required_document)?,
-                    maximum_claim_amount: parse_vault_amount(&self.maximum_claim)?.to_string(),
-                    initial_amount: parse_vault_amount(&self.initial_amount)?.to_string(),
-                })
-            }
-            "deposit_to_lock" => Ok(PreparePassportVaultCallAction::DepositToLock {
-                lock_id: lock_id()?,
-                amount: amount()?,
-            }),
-            "claim_from_lock" => {
-                if self.credential_id.is_empty() {
-                    return Err("Select a verified Digital Passport before claiming.".to_owned());
-                }
-                Ok(PreparePassportVaultCallAction::ClaimFromLock {
-                    lock_id: lock_id()?,
-                    amount: amount()?,
-                    credential_id: self.credential_id.clone(),
-                })
-            }
-            "withdraw_from_lock" => Ok(PreparePassportVaultCallAction::WithdrawFromLock {
-                lock_id: lock_id()?,
-                amount: amount()?,
-            }),
-            _ => Err("Select a supported Passport Vault operation.".to_owned()),
-        }
-    }
-}
-
-fn parse_vault_lock_id(value: &str) -> Result<u64, String> {
-    if value.is_empty()
-        || !value.bytes().all(|byte| byte.is_ascii_digit())
-        || (value.len() > 1 && value.starts_with('0'))
-    {
-        return Err("Enter a canonical non-negative lock identifier.".to_owned());
-    }
-    value
-        .parse()
-        .map_err(|_| "The lock identifier is outside the supported range.".to_owned())
-}
-
-fn passport_vault_call_recovery(retained_state: Option<&str>) -> PassportVaultCallRecovery {
-    match retained_state {
-        Some("authorized") => PassportVaultCallRecovery::RetryAuthorized,
-        _ => PassportVaultCallRecovery::ReconcileUnknown,
-    }
-}
-
-#[component]
-fn PassportVaultContractCallPanel(profile_id: String, credentials: Vec<CredentialView>) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let brand = consume_context::<BrandProfile>();
-    let security_copy = brand.security_copy();
-    let calls = services.passport_vault_contract_calls();
-    let configured_address = calls.configured_contract_address_hex.clone();
-    let mut contract_address = use_signal(|| configured_address.clone().unwrap_or_default());
-    let mut operation = use_signal(|| "create_lock".to_owned());
-    let mut lock_id = use_signal(|| "0".to_owned());
-    let mut amount = use_signal(|| "10".to_owned());
-    let mut minimum_age = use_signal(|| "18".to_owned());
-    let mut maximum_claim = use_signal(|| "40".to_owned());
-    let mut initial_amount = use_signal(|| "100".to_owned());
-    let mut required_state = use_signal(String::new);
-    let mut required_document = use_signal(String::new);
-    let mut selected_credential = use_signal(|| {
-        credentials
-            .first()
-            .map_or_else(String::new, |credential| credential.id.clone())
-    });
-    let mut panel = use_signal(|| PassportVaultContractPanelState::Editing);
-    let mut chain_state = use_signal(|| PassportVaultContractStatePaneState::Idle);
-    let available = matches!(
-        calls.mode.as_str(),
-        "native_settlement" | "deterministic_simulation"
-    );
-    let mode_label = ui::vault_call_mode(&calls.mode);
-    let mode_note = ui::vault_call_mode_note(&calls.mode);
-    let read_state_button_label = match chain_state.read().clone() {
-        PassportVaultContractStatePaneState::Loading => "Reading contract state…".to_owned(),
-        PassportVaultContractStatePaneState::Ready(_) => "Refresh contract state".to_owned(),
-        PassportVaultContractStatePaneState::Idle
-        | PassportVaultContractStatePaneState::Failed(_) => "Read contract state".to_owned(),
-    };
-
-    rsx! {
-        article { class: "info-card",
-            div { class: "card-heading",
-                div {
-                    p { class: "card-eyebrow", "Midnight contract lifecycle" }
-                    h2 { "Prepare, authorize, prove, and submit" }
-                }
-                span {
-                    class: if available { "status-pill" } else { "status-pill warning" },
-                    "{mode_label}"
-                }
-            }
-            p { "{mode_note}" }
-            label { "Contract address (hex)"
-                input {
-                    r#type: "text",
-                    aria_label: "Passport Vault contract address",
-                    maxlength: 64,
-                    autocomplete: "off",
-                    disabled: configured_address.is_some(),
-                    value: "{contract_address}",
-                    oninput: move |event| contract_address.set(event.value()),
-                }
-            }
-            if configured_address.is_some() {
-                p { class: "form-hint", "This deterministic fixture address is fixed by the development composition." }
-            } else if calls.mode == "native_settlement" {
-                p { class: "form-hint", "Enter the reviewed deployment address. {brand.product_name()} will authenticate state from configured finalized history." }
-            }
-            div { class: "button-row",
-                button {
-                    class: "secondary-button",
-                    r#type: "button",
-                    disabled: !available || contract_address.read().len() != 64,
-                    onclick: {
-                        let reader = calls.read_state.clone();
-                        let address = contract_address.read().clone();
-                        move |_| {
-                            chain_state.set(PassportVaultContractStatePaneState::Loading);
-                            let reader = reader.clone();
-                            let address = address.clone();
-                            spawn(async move {
-                                match run_ui_future(async move {
-                                    reader.execute(ReadPassportVaultContractStateCommand {
-                                        contract_address_hex: address,
-                                    }).await
-                                })
-                                .await
-                                {
-                                    Ok(Ok(view)) => chain_state.set(PassportVaultContractStatePaneState::Ready(Box::new(view))),
-                                    Ok(Err(error)) => chain_state.set(PassportVaultContractStatePaneState::Failed(error.to_string())),
-                                    Err(error) => chain_state.set(PassportVaultContractStatePaneState::Failed(error.to_string())),
-                                }
-                            });
-                        }
-                    },
-                    "{read_state_button_label}"
-                }
-            }
-            match chain_state.read().clone() {
-                PassportVaultContractStatePaneState::Idle => rsx! {},
-                PassportVaultContractStatePaneState::Loading => rsx! {
-                    p { class: "form-hint", role: "status", "Reading Passport Vault state…" }
-                },
-                PassportVaultContractStatePaneState::Failed(message) => rsx! {
-                    p { class: "field-error", role: "alert", "State unavailable: {message}" }
-                },
-                PassportVaultContractStatePaneState::Ready(vault) => {
-                    let authentication = vault.chain_anchor.as_ref().map_or(
-                        ui::vault_state_authentication("simulated_or_unanchored"),
-                        |anchor| ui::vault_state_authentication(&anchor.state_authentication),
-                    );
-                    let source = ui::vault_contract_source(&vault.source);
-                    rsx! {
-                        p { class: "form-hint", aria_live: "polite",
-                            "Contract state loaded from {source}."
-                        }
-                        div { class: "surface-card",
-                            p { class: "card-eyebrow", "Contract state" }
-                            dl { class: "preview-list",
-                                div { dt { "Source" } dd { "{source}" } }
-                                div { dt { "Authentication" } dd { "{authentication}" } }
-                                div { dt { "Total locked" } dd { class: "privacy-value", "{ui::format_night_amount(&vault.total_locked)}" } }
-                                div { dt { "Locks" } dd { "{vault.locks.len()}" } }
-                                if let Some(anchor) = vault.chain_anchor.as_ref() {
-                                    div { dt { "Finalized height" } dd { "{anchor.finalized_head_height}" } }
-                                }
-                            }
-                        }
-                    }
-                },
-            }
-        }
-
-        if available {
-            PassportVaultCallRecoveryPane { profile_id: profile_id.clone() }
-        }
-
-        match panel.read().clone() {
-            PassportVaultContractPanelState::Editing => {
-                let inputs = PassportVaultContractInputs {
-                    operation: operation.read().clone(),
-                    lock_id: lock_id.read().clone(),
-                    amount: amount.read().clone(),
-                    minimum_age: minimum_age.read().clone(),
-                    maximum_claim: maximum_claim.read().clone(),
-                    initial_amount: initial_amount.read().clone(),
-                    required_state: required_state.read().clone(),
-                    required_document: required_document.read().clone(),
-                    credential_id: selected_credential.read().clone(),
-                };
-                let selected_operation = operation.read().clone();
-                rsx! {
-                    article { class: "info-card",
-                        p { class: "card-eyebrow", "New contract call" }
-                        h2 { "Choose an operation" }
-                        label { "Operation"
-                            select {
-                                aria_label: "Passport Vault contract operation",
-                                disabled: !available,
-                                value: "{operation}",
-                                onchange: move |event| operation.set(event.value()),
-                                option { value: "create_lock", "Create lock" }
-                                option { value: "deposit_to_lock", "Deposit to lock" }
-                                option { value: "claim_from_lock", "Claim from lock" }
-                                option { value: "withdraw_from_lock", "Withdraw from lock" }
-                            }
-                        }
-                        if selected_operation == "create_lock" {
-                            div { class: "field-grid",
-                                label { "Minimum age"
-                                    input { r#type: "number", min: "0", max: "120", value: "{minimum_age}", oninput: move |event| minimum_age.set(event.value()) }
-                                }
-                                label { "Maximum claim (NIGHT)"
-                                    input { inputmode: "decimal", value: "{maximum_claim}", oninput: move |event| maximum_claim.set(event.value()) }
-                                }
-                                label { "Initial deposit (NIGHT)"
-                                    input { inputmode: "decimal", value: "{initial_amount}", oninput: move |event| initial_amount.set(event.value()) }
-                                }
-                                label { "Required issuing state (optional)"
-                                    input { maxlength: "32", value: "{required_state}", oninput: move |event| required_state.set(event.value()) }
-                                }
-                                label { "Required document number (optional)"
-                                    input { maxlength: "32", value: "{required_document}", oninput: move |event| required_document.set(event.value()) }
-                                }
-                            }
-                        } else {
-                            div { class: "field-grid",
-                                label { "Lock ID"
-                                    input { inputmode: "numeric", value: "{lock_id}", oninput: move |event| lock_id.set(event.value()) }
-                                }
-                                label { "Amount (NIGHT)"
-                                    input { inputmode: "decimal", value: "{amount}", oninput: move |event| amount.set(event.value()) }
-                                }
-                            }
-                            if selected_operation == "claim_from_lock" {
-                                label { "Verified Digital Passport"
-                                    select {
-                                        aria_label: "Passport Vault claim credential",
-                                        value: "{selected_credential}",
-                                        onchange: move |event| selected_credential.set(event.value()),
-                                        option { value: "", "Select a credential" }
-                                        for credential in &credentials {
-                                            option { value: "{credential.id}", "{credential.display_name} · {credential.id}" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        p { class: "consent-copy", "Preparation reads authenticated public state but does not sign, prove, or submit." }
-                        button {
-                            class: "primary-button",
-                            r#type: "button",
-                            disabled: !available || contract_address.read().len() != 64,
-                            onclick: {
-                                let prepare = calls.prepare.clone();
-                                let profile_id = profile_id.clone();
-                                let address = contract_address.read().clone();
-                                move |_| match inputs.action() {
-                                    Err(message) => panel.set(PassportVaultContractPanelState::Failed {
-                                        message,
-                                        retained: None,
-                                        recovery: PassportVaultCallRecovery::Edit,
-                                    }),
-                                    Ok(action) => {
-                                        panel.set(PassportVaultContractPanelState::Preparing);
-                                        let prepare = prepare.clone();
-                                        let profile_id = profile_id.clone();
-                                        let address = address.clone();
-                                        spawn(async move {
-                                            match run_ui_future(async move {
-                                                prepare.execute(PreparePassportVaultCallCommand {
-                                                    profile_id,
-                                                    contract_address_hex: address,
-                                                    action,
-                                                }).await
-                                            })
-                                            .await
-                                            {
-                                                Ok(Ok(preview)) => panel.set(PassportVaultContractPanelState::Prepared(Box::new(preview))),
-                                                Ok(Err(error)) => panel.set(PassportVaultContractPanelState::Failed {
-                                                    message: error.to_string(),
-                                                    retained: None,
-                                                    recovery: PassportVaultCallRecovery::Edit,
-                                                }),
-                                                Err(error) => panel.set(PassportVaultContractPanelState::Failed {
-                                                    message: error.to_string(),
-                                                    retained: None,
-                                                    recovery: PassportVaultCallRecovery::Edit,
-                                                }),
-                                            }
-                                        });
-                                    }
-                                }
-                            },
-                            "Review contract call"
-                        }
-                    }
-                }
-            },
-            PassportVaultContractPanelState::Preparing => rsx! {
-                article { class: "info-card", role: "status", aria_busy: "true",
-                    p { class: "card-eyebrow", "Preparing" }
-                    h2 { "Reading authenticated vault state" }
-                    p { "No protected claim material or transaction signature is produced before review." }
-                }
-            },
-            PassportVaultContractPanelState::Prepared(preview) => {
-                let draft_id = preview.draft_id.clone();
-                let challenge = preview.authorization_challenge.clone();
-                rsx! {
-                    PassportVaultCallPreviewCard { preview: preview.clone() }
-                    article { class: "info-card review-card",
-                        p { class: "consent-copy", "Authorization is bound to this exact operation, amount, contract, state anchor, account context, and expiry. Claim presentations are assembled only after this consent." }
-                        div { class: "button-row",
-                            button { class: "secondary-button", r#type: "button", onclick: move |_| panel.set(PassportVaultContractPanelState::Editing), "Edit" }
-                            button {
-                                class: "primary-button",
-                                r#type: "button",
-                                onclick: {
-                                    let authorize = calls.authorize.clone();
-                                    let profile_id = profile_id.clone();
-                                    move |_| {
-                                        let authorize = authorize.clone();
-                                        let command = AuthorizePassportVaultCallCommand {
-                                            profile_id: profile_id.clone(),
-                                            draft_id: draft_id.clone(),
-                                            authorization_challenge: challenge.clone(),
-                                            confirmed: true,
-                                            intent: AUTHORIZE_PASSPORT_VAULT_CALL_INTENT.to_owned(),
-                                        };
-                                        let retained = preview.clone();
-                                        panel.set(PassportVaultContractPanelState::Authorizing(
-                                            preview.clone(),
-                                        ));
-                                        spawn(async move {
-                                            match run_ui_blocking(move || authorize.execute(command)).await {
-                                                Ok(Ok(authorized)) => panel.set(
-                                                    PassportVaultContractPanelState::Authorized(Box::new(authorized)),
-                                                ),
-                                                Ok(Err(error)) => panel.set(PassportVaultContractPanelState::Failed {
-                                                    message: error.to_string(),
-                                                    retained: Some(retained.clone()),
-                                                    recovery: PassportVaultCallRecovery::Edit,
-                                                }),
-                                                Err(error) => panel.set(PassportVaultContractPanelState::Failed {
-                                                    message: error.to_string(),
-                                                    retained: Some(retained),
-                                                    recovery: PassportVaultCallRecovery::Edit,
-                                                }),
-                                            }
-                                        });
-                                    }
-                                },
-                                "Authorize exact call"
-                            }
-                        }
-                    }
-                }
-            },
-            PassportVaultContractPanelState::Authorizing(preview) => rsx! {
-                PassportVaultCallPreviewCard { preview: preview.clone() }
-                article { class: "info-card", role: "status", aria_busy: "true",
-                    p { class: "card-eyebrow", "Authorizing" }
-                    h2 { "Confirming the exact call with protected custody" }
-                    p { "Native NIGHT funding, holder authorization, and device protection can complete without blocking the wallet interface." }
-                }
-            },
-            PassportVaultContractPanelState::Authorized(preview) => {
-                let draft_id = preview.draft_id.clone();
-                let submitting_preview = preview.clone();
-                rsx! {
-                    PassportVaultCallPreviewCard { preview: preview.clone() }
-                    article { class: "info-card review-card",
-                        h2 { "Authorized call is retained safely" }
-                        p { "Continue to balance NIGHT/DUST, prove, persist the public attempt, and submit. A failure before broadcast remains retryable." }
-                        button {
-                            class: "primary-button",
-                            r#type: "button",
-                            onclick: {
-                                let submit = calls.submit.clone();
-                                let drafts = calls.get_draft.clone();
-                                let profile_id = profile_id.clone();
-                                move |_| {
-                                    panel.set(PassportVaultContractPanelState::Submitting(submitting_preview.clone()));
-                                    let submit = submit.clone();
-                                    let drafts = drafts.clone();
-                                    let profile_id = profile_id.clone();
-                                    let draft_id = draft_id.clone();
-                                    spawn(async move {
-                                        let execute_profile = profile_id.clone();
-                                        let execute_draft = draft_id.clone();
-                                        match run_ui_future(async move {
-                                            submit.execute(SubmitPassportVaultCallCommand {
-                                                profile_id: execute_profile,
-                                                draft_id: execute_draft,
-                                                confirmed: true,
-                                                intent: SUBMIT_PASSPORT_VAULT_CALL_INTENT.to_owned(),
-                                            }).await
-                                        })
-                                        .await
-                                        {
-                                            Ok(Ok(submission)) => panel.set(PassportVaultContractPanelState::Submitted(Box::new(submission))),
-                                            Ok(Err(error)) => {
-                                                let retained = drafts.execute(PassportVaultCallQuery {
-                                                    profile_id,
-                                                    draft_id,
-                                                }).ok().map(Box::new);
-                                                let recovery = passport_vault_call_recovery(
-                                                    retained.as_deref().map(|value| value.state.as_str()),
-                                                );
-                                                panel.set(PassportVaultContractPanelState::Failed {
-                                                    message: error.to_string(),
-                                                    retained,
-                                                    recovery,
-                                                });
-                                            }
-                                            Err(error) => panel.set(PassportVaultContractPanelState::Failed {
-                                                message: error.to_string(),
-                                                retained: None,
-                                                recovery: PassportVaultCallRecovery::ReconcileUnknown,
-                                            }),
-                                        }
-                                    });
-                                }
-                            },
-                            "Prove and submit"
-                        }
-                    }
-                }
-            },
-            PassportVaultContractPanelState::Submitting(preview) => {
-                let profile = profile_id.clone();
-                let draft = preview.draft_id.clone();
-                let cancelling = preview.clone();
-                rsx! {
-                    article { class: "info-card submitting-card", role: "status", aria_live: "polite", aria_busy: "true",
-                        p { class: "card-eyebrow", "Submitting" }
-                        h2 { "Proving {ui::vault_operation(&preview.operation)}" }
-                        p { "{security_copy.vault_broadcast_warning}" }
-                        button {
-                            class: "secondary-button",
-                            r#type: "button",
-                            onclick: {
-                                let calls = calls.clone();
-                                move |_| match calls.cancel.execute(PassportVaultCallQuery {
-                                    profile_id: profile.clone(),
-                                    draft_id: draft.clone(),
-                                }) {
-                                    Ok(status) => {
-                                        panel.set(PassportVaultContractPanelState::Cancelling(cancelling.clone()));
-                                        poll_passport_vault_cancellation(
-                                            calls.clone(),
-                                            profile.clone(),
-                                            draft.clone(),
-                                            panel,
-                                            status,
-                                        );
-                                    }
-                                    Err(error) => panel.set(PassportVaultContractPanelState::Failed {
-                                        message: error.to_string(),
-                                        retained: Some(preview.clone()),
-                                        recovery: PassportVaultCallRecovery::ReconcileUnknown,
-                                    }),
-                                }
-                            },
-                            "Cancel before broadcast"
-                        }
-                    }
-                }
-            },
-            PassportVaultContractPanelState::Cancelling(preview) => rsx! {
-                article { class: "info-card submitting-card", role: "status", aria_live: "polite", aria_busy: "true",
-                    p { class: "card-eyebrow", "Cancelling" }
-                    h2 { "Stopping {ui::vault_operation(&preview.operation)} safely" }
-                    p { "Waiting for the submission worker to acknowledge a pre-broadcast boundary." }
-                }
-            },
-            PassportVaultContractPanelState::Submitted(submission) => rsx! {
-                article { class: "info-card submitted-card", role: "status", aria_live: "polite",
-                    p { class: "card-eyebrow", "Included" }
-                    h2 { "Passport Vault call completed" }
-                    p { "Mode: {ui::vault_submission_mode(&submission.mode)}. Final DUST fee: {ui::format_dust_amount(&submission.fee_atomic_units)}." }
-                    dl { class: "preview-list",
-                        div { dt { "Operation" } dd { "{ui::vault_operation(&submission.call.operation)}" } }
-                        div { dt { "Transaction" } dd { title: "{submission.transaction_hash_hex}", "{truncate_middle(&submission.transaction_hash_hex, 16, 8)}" } }
-                        div { dt { "Block" } dd { title: "{submission.block_hash_hex}", "{truncate_middle(&submission.block_hash_hex, 16, 8)}" } }
-                        div { dt { "Height" } dd { "{submission.block_height}" } }
-                    }
-                    button { class: "secondary-button", r#type: "button", onclick: move |_| panel.set(PassportVaultContractPanelState::Editing), "Prepare another call" }
-                }
-            },
-            PassportVaultContractPanelState::Resolved(submission) => rsx! {
-                article { class: "info-card", role: "status", aria_live: "polite",
-                    p { class: "card-eyebrow", "Cancellation resolved" }
-                    h2 { "{ui::vault_submission_heading(&submission.state)}" }
-                    p { "{ui::vault_submission_note(&submission.state, brand.product_name())}" }
-                    dl { class: "preview-list",
-                        div { dt { "State" } dd { "{ui::submission_state(&submission.state)}" } }
-                        if let Some(mode) = submission.mode.as_deref() {
-                            div { dt { "Mode" } dd { "{ui::vault_submission_mode(mode)}" } }
-                        }
-                        if let Some(transaction) = submission.transaction_hash_hex.as_deref() {
-                            div { dt { "Transaction" } dd { title: "{transaction}", "{truncate_middle(transaction, 16, 8)}" } }
-                        }
-                        if let Some(block) = submission.block_hash_hex.as_deref() {
-                            div { dt { "Block" } dd { title: "{block}", "{truncate_middle(block, 16, 8)}" } }
-                        }
-                    }
-                    button { class: "secondary-button", r#type: "button", onclick: move |_| panel.set(PassportVaultContractPanelState::Editing), "Prepare another call" }
-                }
-            },
-            PassportVaultContractPanelState::Failed { message, retained, recovery } => {
-                let retry = retained.clone();
-                rsx! {
-                    article { class: "info-card warning-card", role: "alert",
-                        p { class: "card-eyebrow", "Call not completed" }
-                        h2 {
-                            if recovery == PassportVaultCallRecovery::ReconcileUnknown {
-                                "Submission outcome needs reconciliation"
-                            } else if recovery == PassportVaultCallRecovery::RetryAuthorized {
-                                "Authorized call can be retried safely"
-                            } else {
-                                "Review the call configuration"
-                            }
-                        }
-                        p { "{message}" }
-                        if recovery == PassportVaultCallRecovery::ReconcileUnknown {
-                            p { "{brand.product_name()} will not prepare or submit a replacement while broadcast may have occurred. Use the recovery card above." }
-                        } else if recovery == PassportVaultCallRecovery::RetryAuthorized {
-                            button {
-                                class: "secondary-button",
-                                r#type: "button",
-                                onclick: move |_| {
-                                    if let Some(preview) = retry.clone() {
-                                        panel.set(PassportVaultContractPanelState::Authorized(preview));
-                                    }
-                                },
-                                "Retry safe submission"
-                            }
-                        } else {
-                            button { class: "secondary-button", r#type: "button", onclick: move |_| panel.set(PassportVaultContractPanelState::Editing), "Back to call" }
-                        }
-                    }
-                }
-            },
-        }
-    }
-}
-
-#[component]
-fn PassportVaultCallPreviewCard(preview: Box<PassportVaultCallPreviewView>) -> Element {
-    rsx! {
-        article { class: "info-card review-card", aria_label: "Reviewed Passport Vault call",
-            p { class: "card-eyebrow", "Exact call preview" }
-            p { class: "privacy-consent-exemption", "Details shown for authorization." }
-            h2 { "{ui::vault_operation(&preview.operation)}" }
-            dl { class: "preview-list",
-                div { dt { "Amount" } dd { "{ui::format_night_amount(&preview.amount_atomic_units)}" } }
-                if let Some(lock_id) = preview.lock_id {
-                    div { dt { "Lock" } dd { "#{lock_id}" } }
-                }
-                div { dt { "State height" } dd { "{preview.state_anchor_block_height}" } }
-                div { dt { "State block" } dd { title: "{preview.state_anchor_block_hash_hex}", "{truncate_middle(&preview.state_anchor_block_hash_hex, 16, 8)}" } }
-                div { dt { "Draft state" } dd { "{ui::vault_draft_state(&preview.state)}" } }
-                div { dt { "DUST fee" } dd { if let Some(fee) = preview.fee_atomic_units.as_deref() { "{ui::format_dust_amount(fee)}" } else { "Calculated during proving" } } }
-            }
-        }
-    }
-}
-
-#[component]
-fn PassportVaultCallRecoveryPane(profile_id: String) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let brand = consume_context::<BrandProfile>();
-    let calls = services.passport_vault_contract_calls();
-    let mut state = use_signal(|| PassportVaultCallRecoveryPaneState::Loading);
-    let load_calls = calls.clone();
-    let load_profile = profile_id.clone();
-    use_effect(move || {
-        let calls = load_calls.clone();
-        let profile_id = load_profile.clone();
-        spawn(async move {
-            let result = run_ui_blocking(move || calls.list.execute(profile_id)).await;
-            state.set(match result {
-                Ok(Ok(submissions)) => PassportVaultCallRecoveryPaneState::Ready {
-                    latest: submissions.into_iter().next().map(Box::new),
-                    reconciling: false,
-                    operation_error: None,
-                },
-                Ok(Err(error)) => PassportVaultCallRecoveryPaneState::Failed(error.to_string()),
-                Err(error) => PassportVaultCallRecoveryPaneState::Failed(error.to_string()),
-            });
-        });
-    });
-
-    match state.read().clone() {
-        PassportVaultCallRecoveryPaneState::Loading
-        | PassportVaultCallRecoveryPaneState::Ready { latest: None, .. } => rsx! {},
-        PassportVaultCallRecoveryPaneState::Failed(message) => rsx! {
-            article { class: "info-card warning-card", role: "alert",
-                p { class: "card-eyebrow", "Vault-call recovery" }
-                h2 { "Submission history unavailable" }
-                p { "{message}" }
-            }
-        },
-        PassportVaultCallRecoveryPaneState::Ready {
-            latest: Some(submission),
-            reconciling,
-            operation_error,
-        } => {
-            let current = submission.clone();
-            let draft_id = submission.draft_id.clone();
-            rsx! {
-                article { class: "info-card", role: "status", aria_live: "polite", aria_busy: if reconciling { "true" } else { "false" },
-                    p { class: "card-eyebrow", "Latest vault call" }
-                    h2 { "{ui::vault_submission_heading(&submission.state)}" }
-                    p { "{ui::vault_submission_note(&submission.state, brand.product_name())}" }
-                    dl { class: "preview-list",
-                        div { dt { "State" } dd { "{ui::submission_state(&submission.state)}" } }
-                        if let Some(mode) = submission.mode.as_deref() {
-                            div { dt { "Mode" } dd { "{ui::vault_submission_mode(mode)}" } }
-                        }
-                        if let Some(transaction) = submission.transaction_hash_hex.as_deref() {
-                            div { dt { "Transaction" } dd { title: "{transaction}", "{truncate_middle(transaction, 16, 8)}" } }
-                        }
-                        if let Some(block) = submission.block_hash_hex.as_deref() {
-                            div { dt { "Block" } dd { title: "{block}", "{truncate_middle(block, 16, 8)}" } }
-                        }
-                    }
-                    if let Some(message) = operation_error {
-                        p { class: "field-error", role: "alert", "{message}" }
-                    }
-                    if submission.reconciliation_allowed {
-                        button {
-                            class: "secondary-button",
-                            r#type: "button",
-                            disabled: reconciling,
-                            onclick: {
-                                let calls = calls.clone();
-                                let profile_id = profile_id.clone();
-                                move |_| {
-                                    state.set(PassportVaultCallRecoveryPaneState::Ready {
-                                        latest: Some(current.clone()),
-                                        reconciling: true,
-                                        operation_error: None,
-                                    });
-                                    let calls = calls.clone();
-                                    let profile_id = profile_id.clone();
-                                    let draft_id = draft_id.clone();
-                                    let fallback = current.clone();
-                                    spawn(async move {
-                                        match run_ui_future(async move {
-                                            calls.reconcile.execute(PassportVaultCallQuery {
-                                                profile_id,
-                                                draft_id,
-                                            }).await
-                                        })
-                                        .await
-                                        {
-                                            Ok(Ok(updated)) => state.set(PassportVaultCallRecoveryPaneState::Ready {
-                                                latest: Some(Box::new(updated)),
-                                                reconciling: false,
-                                                operation_error: None,
-                                            }),
-                                            Ok(Err(error)) => state.set(PassportVaultCallRecoveryPaneState::Ready {
-                                                latest: Some(fallback.clone()),
-                                                reconciling: false,
-                                                operation_error: Some(error.to_string()),
-                                            }),
-                                            Err(error) => state.set(PassportVaultCallRecoveryPaneState::Ready {
-                                                latest: Some(fallback),
-                                                reconciling: false,
-                                                operation_error: Some(error.to_string()),
-                                            }),
-                                        }
-                                    });
-                                }
-                            },
-                            if reconciling { "Reconciling…" } else { "Reconcile with Midnight" }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn poll_passport_vault_cancellation(
-    calls: PassportVaultContractCallUiServices,
-    profile_id: String,
-    draft_id: String,
-    mut panel: Signal<PassportVaultContractPanelState>,
-    initial: PassportVaultCallSubmissionStatusView,
-) {
-    spawn(async move {
-        let mut status = initial;
-        loop {
-            match status.state.as_str() {
-                "running" | "cancellation_requested" => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    match calls.get_status.execute(PassportVaultCallQuery {
-                        profile_id: profile_id.clone(),
-                        draft_id: draft_id.clone(),
-                    }) {
-                        Ok(updated) => status = updated,
-                        Err(error) => {
-                            panel.set(PassportVaultContractPanelState::Failed {
-                                message: format!(
-                                    "Cancellation status is unavailable and may require reconciliation: {error}"
-                                ),
-                                retained: None,
-                                recovery: PassportVaultCallRecovery::ReconcileUnknown,
-                            });
-                            break;
-                        }
-                    }
-                }
-                "cancelled" => {
-                    let retained = calls
-                        .get_draft
-                        .execute(PassportVaultCallQuery {
-                            profile_id,
-                            draft_id,
-                        })
-                        .ok()
-                        .map(Box::new);
-                    let recovery = if retained
-                        .as_deref()
-                        .is_some_and(|preview| preview.state == "authorized")
-                    {
-                        PassportVaultCallRecovery::RetryAuthorized
-                    } else {
-                        PassportVaultCallRecovery::Edit
-                    };
-                    panel.set(PassportVaultContractPanelState::Failed {
-                        message: "Vault-call submission was cancelled before broadcast.".to_owned(),
-                        retained,
-                        recovery,
-                    });
-                    break;
-                }
-                "broadcasting" | "outcome_unknown" => {
-                    panel.set(PassportVaultContractPanelState::Failed {
-                        message:
-                            "The vault call may have reached Midnight and requires reconciliation."
-                                .to_owned(),
-                        retained: None,
-                        recovery: PassportVaultCallRecovery::ReconcileUnknown,
-                    });
-                    break;
-                }
-                "included" | "rejected" | "expired" => {
-                    panel.set(PassportVaultContractPanelState::Resolved(Box::new(status)));
-                    break;
-                }
-                _ => {
-                    panel.set(PassportVaultContractPanelState::Failed {
-                        message: format!(
-                            "Cancellation returned an unsupported status `{}`; reconcile before replacing the call.",
-                            status.state
-                        ),
-                        retained: None,
-                        recovery: PassportVaultCallRecovery::ReconcileUnknown,
-                    });
-                    break;
-                }
-            }
-        }
-    });
-}
-
-#[component]
-fn PassportVaultPage(active_profile: WalletProfileView) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let state_persistence = services.passport_vault_state_persistence();
-    let mut page = use_signal(|| PassportVaultPageState::Loading);
-    let mut minimum_age = use_signal(|| "18".to_owned());
-    let mut maximum_claim = use_signal(|| "40".to_owned());
-    let mut initial_amount = use_signal(|| "100".to_owned());
-    let mut required_state = use_signal(String::new);
-    let mut required_document = use_signal(String::new);
-    let mut operation_amount = use_signal(|| "10".to_owned());
-    let mut selected_credential = use_signal(String::new);
-    let services_for_load = services.clone();
-    let profile_for_load = active_profile.id.clone();
-    use_effect(move || {
-        let services = services_for_load.clone();
-        let profile_id = profile_for_load.clone();
-        spawn(async move {
-            let loaded =
-                run_ui_blocking(move || load_passport_vault_page(&services, &profile_id, None))
-                    .await
-                    .unwrap_or_else(|error| PassportVaultPageState::Failed(error.to_string()));
-            if selected_credential.read().is_empty()
-                && let PassportVaultPageState::Ready { credentials, .. } = &loaded
-                && let Some(credential) = credentials.first()
-            {
-                selected_credential.set(credential.id.clone());
-            }
-            page.set(loaded);
-        });
-    });
-
-    match page.read().clone() {
-        PassportVaultPageState::Loading => rsx! {
-            section { class: "page-stack", aria_busy: "true",
-                h1 { "Passport Vault" }
-                p { "Loading standalone and Midnight vault capabilities…" }
-            }
-        },
-        PassportVaultPageState::Failed(message) => rsx! {
-            section { class: "page-stack",
-                div { class: "page-heading",
-                    div { h1 { "Passport Vault" } p { "Credential-gated NIGHT locks." } }
-                    span { class: "status-pill warning", "Unavailable" }
-                }
-                article { class: "info-card warning-card",
-                    h2 { "Vault capability unavailable" }
-                    p { "{message}" }
-                    p { "Enable the standalone development composition to exercise local and Midnight-shaped vault flows." }
-                }
-            }
-        },
-        PassportVaultPageState::Ready {
-            vault,
-            credentials,
-            busy,
-            operation_error,
-        } => {
-            let persistence_note = ui::vault_persistence_note(&state_persistence);
-            let profile_id = active_profile.id.clone();
-            let create_services = services.clone();
-            let create_profile = profile_id.clone();
-            let create_state = required_state.read().clone();
-            let create_document = required_document.read().clone();
-            let create_age = minimum_age.read().clone();
-            let create_maximum = maximum_claim.read().clone();
-            let create_initial = initial_amount.read().clone();
-            let create_vault = vault.clone();
-            let create_credentials = credentials.clone();
-            rsx! {
-                section { class: "page-stack",
-                    div { class: "page-heading",
-                        div {
-                            p { class: "eyebrow", "Product adapter" }
-                            h1 { "Passport Vault" }
-                            p { "Create, fund, claim, and withdraw credential-gated NIGHT locks." }
-                        }
-                        span { class: "status-pill", "Standalone + Midnight" }
-                    }
-
-                    PassportVaultContractCallPanel {
-                        profile_id: profile_id.clone(),
-                        credentials: credentials.clone(),
-                    }
-
-                    article { class: "balance-card",
-                        p { class: "card-eyebrow", "Standalone conformance ledger · total locked" }
-                        h2 { class: "privacy-value", "{ui::format_night_amount(&vault.total_locked)}" }
-                        div { class: "balance-breakdown",
-                            span { class: "privacy-value", "Deposited {ui::format_night_amount(&vault.total_deposited)}" }
-                            span { class: "privacy-value", "Released {ui::format_night_amount(&vault.total_released)}" }
-                            span { "Claims {vault.claim_count}" }
-                        }
-                        p { class: "trust-line", "{persistence_note}" }
-                    }
-
-                    if let Some(message) = operation_error {
-                        p { class: "field-error", role: "alert", "{message}" }
-                    }
-
-                    article { class: "info-card",
-                        div { class: "card-heading",
-                            div { p { class: "card-eyebrow", "Locker flow" } h2 { "Create a lock" } }
-                            span { class: "status-pill", "Explicit consent" }
-                        }
-                        div { class: "field-grid",
-                            label { "Minimum age"
-                                input { r#type: "number", min: "0", max: "120", aria_label: "Vault minimum age", value: "{minimum_age}", oninput: move |event| minimum_age.set(event.value()) }
-                            }
-                            label { "Maximum claim (NIGHT)"
-                                input { inputmode: "decimal", aria_label: "Vault maximum claim", value: "{maximum_claim}", oninput: move |event| maximum_claim.set(event.value()) }
-                            }
-                            label { "Initial deposit (NIGHT)"
-                                input { inputmode: "decimal", aria_label: "Vault initial deposit", value: "{initial_amount}", oninput: move |event| initial_amount.set(event.value()) }
-                            }
-                            label { "Required issuing state (optional)"
-                                input { maxlength: "32", aria_label: "Vault required issuing state", value: "{required_state}", placeholder: "US", oninput: move |event| required_state.set(event.value()) }
-                            }
-                            label { "Required document number (optional)"
-                                input { maxlength: "32", aria_label: "Vault required document number", value: "{required_document}", placeholder: "AB1234567", oninput: move |event| required_document.set(event.value()) }
-                            }
-                        }
-                        button {
-                            class: "primary-button",
-                            r#type: "button",
-                            disabled: busy,
-                            onclick: move |_| {
-                                let parsed = (|| {
-                                    let age = create_age.parse::<u8>().map_err(|_| "Minimum age must be 0–120.".to_owned())?;
-                                    let maximum = parse_vault_amount(&create_maximum)?;
-                                    let initial = if create_initial == "0" { 0 } else { parse_vault_amount(&create_initial)? };
-                                    let state = vault_policy_value(&create_state)?;
-                                    let document = vault_policy_value(&create_document)?;
-                                    Ok::<_, String>((age, maximum, initial, state, document))
-                                })();
-                                match parsed {
-                                    Err(message) => page.set(PassportVaultPageState::Ready {
-                                        vault: create_vault.clone(),
-                                        credentials: create_credentials.clone(),
-                                        busy: false,
-                                        operation_error: Some(message),
-                                    }),
-                                    Ok((age, maximum, initial, state, document)) => {
-                                        let services = create_services.clone();
-                                        let profile_id = create_profile.clone();
-                                        page.set(PassportVaultPageState::Ready {
-                                            vault: create_vault.clone(),
-                                            credentials: create_credentials.clone(),
-                                            busy: true,
-                                            operation_error: None,
-                                        });
-                                        spawn(async move {
-                                            let result = run_ui_blocking(move || {
-                                                let operation_error = services
-                                                    .create_passport_vault_lock()
-                                                    .execute(CreatePassportVaultLockCommand {
-                                                        profile_id: profile_id.clone(),
-                                                        minimum_age_years: age,
-                                                        required_issuing_state: state,
-                                                        required_document_number: document,
-                                                        maximum_claim_amount: maximum,
-                                                        initial_amount: initial,
-                                                        confirmed: true,
-                                                        intent: CREATE_LOCK_INTENT.to_owned(),
-                                                    })
-                                                    .err()
-                                                    .map(|error| error.to_string());
-                                                load_passport_vault_page(
-                                                    &services,
-                                                    &profile_id,
-                                                    operation_error,
-                                                )
-                                            })
-                                            .await;
-                                            page.set(result.unwrap_or_else(|error| {
-                                                PassportVaultPageState::Failed(error.to_string())
-                                            }));
-                                        });
-                                    }
-                                }
-                            },
-                            "Create confirmed lock"
-                        }
-                    }
-
-                    article { class: "info-card",
-                        div { class: "card-heading",
-                            div { p { class: "card-eyebrow", "Redeemer flow" } h2 { "Claim controls" } }
-                            span { class: "status-pill", "Digital Passport" }
-                        }
-                        label { "Credential"
-                            select {
-                                aria_label: "Vault credential",
-                                value: "{selected_credential}",
-                                onchange: move |event| selected_credential.set(event.value()),
-                                option { value: "", "Select a verified Digital Passport" }
-                                for credential in &credentials {
-                                    option { value: "{credential.id}", "{credential.display_name} · {credential.id}" }
-                                }
-                            }
-                        }
-                        label { "Operation amount (NIGHT)"
-                            input { inputmode: "decimal", aria_label: "Vault operation amount", value: "{operation_amount}", oninput: move |event| operation_amount.set(event.value()) }
-                        }
-                        if credentials.is_empty() {
-                            p { class: "field-hint", "Issue or import a verified compact Digital Passport on the Credentials page before claiming." }
-                        }
-                    }
-
-                    if vault.locks.is_empty() {
-                        article { class: "empty-card", h2 { "No vault locks" } p { "Create the first policy-bound lock above." } }
-                    } else {
-                        div { class: "credential-list",
-                            for lock in vault.locks.clone() {
-                                {
-                                    let complete_services = services.clone();
-                                    let complete_profile = profile_id.clone();
-                                    let complete_vault = vault.clone();
-                                    let complete_credentials = credentials.clone();
-                                    rsx! {
-                                        PassportVaultLockCard {
-                                            key: "{lock.lock_id}",
-                                            lock,
-                                            profile_id: profile_id.clone(),
-                                            amount: operation_amount.read().clone(),
-                                            credential_id: selected_credential.read().clone(),
-                                            busy,
-                                            on_operation: move |operation: PassportVaultLocalOperation| {
-                                                if let PassportVaultLocalOperation::Invalid(message) = &operation {
-                                                    page.set(PassportVaultPageState::Ready {
-                                                        vault: complete_vault.clone(),
-                                                        credentials: complete_credentials.clone(),
-                                                        busy: false,
-                                                        operation_error: Some(message.clone()),
-                                                    });
-                                                    return;
-                                                }
-                                                let services = complete_services.clone();
-                                                let profile_id = complete_profile.clone();
-                                                page.set(PassportVaultPageState::Ready {
-                                                    vault: complete_vault.clone(),
-                                                    credentials: complete_credentials.clone(),
-                                                    busy: true,
-                                                    operation_error: None,
-                                                });
-                                                spawn(async move {
-                                                    let result = run_ui_blocking(move || {
-                                                        let operation_error = match operation {
-                                                            PassportVaultLocalOperation::Invalid(_) => unreachable!("validated before dispatch"),
-                                                            PassportVaultLocalOperation::Deposit { lock_id, amount } => services
-                                                                .deposit_passport_vault_lock()
-                                                                .execute(PassportVaultAmountCommand {
-                                                                    profile_id: profile_id.clone(),
-                                                                    lock_id,
-                                                                    amount,
-                                                                    confirmed: true,
-                                                                    intent: DEPOSIT_INTENT.to_owned(),
-                                                                })
-                                                                .map(|_| ()),
-                                                            PassportVaultLocalOperation::Claim { lock_id, credential_id, amount } => futures::executor::block_on(
-                                                                services.claim_passport_vault_lock().execute(ClaimPassportVaultLockCommand {
-                                                                    profile_id: profile_id.clone(),
-                                                                    lock_id,
-                                                                    credential_id,
-                                                                    amount,
-                                                                    confirmed: true,
-                                                                    intent: CLAIM_INTENT.to_owned(),
-                                                                }),
-                                                            )
-                                                            .map(|_| ()),
-                                                            PassportVaultLocalOperation::Withdraw { lock_id, amount } => services
-                                                                .withdraw_passport_vault_lock()
-                                                                .execute(PassportVaultAmountCommand {
-                                                                    profile_id: profile_id.clone(),
-                                                                    lock_id,
-                                                                    amount,
-                                                                    confirmed: true,
-                                                                    intent: WITHDRAW_INTENT.to_owned(),
-                                                                })
-                                                                .map(|_| ()),
-                                                        }
-                                                        .err()
-                                                        .map(|error| error.to_string());
-                                                        load_passport_vault_page(&services, &profile_id, operation_error)
-                                                    })
-                                                    .await;
-                                                    page.set(result.unwrap_or_else(|error| {
-                                                        PassportVaultPageState::Failed(error.to_string())
-                                                    }));
-                                                });
-                                            },
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn PassportVaultLockCard(
-    lock: PassportVaultLockView,
-    profile_id: String,
-    amount: String,
-    credential_id: String,
-    busy: bool,
-    on_operation: EventHandler<PassportVaultLocalOperation>,
-) -> Element {
-    let creator = lock.creator_profile_id == profile_id;
-    let policy_detail = format!(
-        "Age {}+ · max {}{}{}",
-        lock.minimum_age_years,
-        ui::format_night_amount(&lock.maximum_claim_amount),
-        lock.required_issuing_state
-            .as_ref()
-            .map_or(String::new(), |value| format!(" · state {value}")),
-        lock.required_document_number
-            .as_ref()
-            .map_or(String::new(), |value| format!(" · document {value}")),
-    );
-    rsx! {
-        article { class: "credential-card",
-            div { class: "credential-card__heading",
-                div { p { class: "card-eyebrow", "Lock #{lock.lock_id}" } h2 { class: "privacy-value", "{ui::format_night_amount(&lock.remaining)} remaining" } }
-                span { class: "status-pill", if creator { "Your lock" } else { "Claimable" } }
-            }
-            p { "{policy_detail}" }
-            p { class: "field-hint privacy-value", "Deposited {ui::format_night_amount(&lock.total_deposited)} · released {ui::format_night_amount(&lock.total_released)}" }
-            div { class: "button-row",
-                button {
-                    class: "secondary-button", r#type: "button", disabled: busy || !creator,
-                    onclick: {
-                        let amount = amount.clone();
-                        move |_| {
-                            on_operation.call(match parse_vault_amount(&amount) {
-                                Ok(amount) => PassportVaultLocalOperation::Deposit {
-                                    lock_id: lock.lock_id,
-                                    amount,
-                                },
-                                Err(message) => PassportVaultLocalOperation::Invalid(message),
-                            });
-                        }
-                    },
-                    "Deposit"
-                }
-                button {
-                    class: "primary-button", r#type: "button", disabled: busy || credential_id.is_empty(),
-                    onclick: {
-                        let amount = amount.clone();
-                        let credential_id = credential_id.clone();
-                        move |_| {
-                            let Ok(amount) = parse_vault_amount(&amount) else {
-                                on_operation.call(PassportVaultLocalOperation::Invalid(
-                                    "Enter a valid claim amount.".to_owned(),
-                                ));
-                                return;
-                            };
-                            on_operation.call(PassportVaultLocalOperation::Claim {
-                                lock_id: lock.lock_id,
-                                credential_id: credential_id.clone(),
-                                amount,
-                            });
-                        }
-                    },
-                    "Claim with credential"
-                }
-                button {
-                    class: "secondary-button", r#type: "button", disabled: busy || !creator,
-                    onclick: {
-                        let amount = amount.clone();
-                        move |_| {
-                            on_operation.call(match parse_vault_amount(&amount) {
-                                Ok(amount) => PassportVaultLocalOperation::Withdraw {
-                                    lock_id: lock.lock_id,
-                                    amount,
-                                },
-                                Err(message) => PassportVaultLocalOperation::Invalid(message),
-                            });
-                        }
-                    },
-                    "Withdraw"
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn DidsPage(
-    active_profile: WalletProfileView,
-    pending_identity_request: Signal<Option<PendingIdentityRequest>>,
-) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let mut state = use_signal(|| DidPageState::Loading);
-    let mut did_input = use_signal(|| STANDALONE_DID_FIXTURE.to_owned());
-    let mut authentication_input = use_signal(String::new);
-    let mut prepared_authentication = use_signal(|| None::<SelfIssuedAuthenticationView>);
-    let mut authentication_consent = use_signal(|| false);
-    let mut authentication_busy = use_signal(|| false);
-    let mut authentication_notice = use_signal(|| None::<String>);
-    use_effect(move || {
-        let pending = pending_identity_request.read().clone();
-        if let Some(request) = pending
-            && request.kind == IdentityRequestKind::SelfIssuedAuthentication
-        {
-            authentication_input.set(request.request_uri);
-            prepared_authentication.set(None);
-            authentication_consent.set(false);
-            authentication_notice.set(Some(
-                "Imported login request loaded. Preview it before authenticating.".to_owned(),
-            ));
-        }
-    });
-    let profile_id = active_profile.id.clone();
-    let load_services = services.clone();
-    let load_profile = profile_id.clone();
-    use_effect(move || {
-        let services = load_services.clone();
-        let profile_id = load_profile.clone();
-        spawn(async move {
-            state.set(
-                run_ui_blocking(move || load_did_page(&services, &profile_id))
-                    .await
-                    .unwrap_or_else(|error| DidPageState::Failed(error.to_string())),
-            );
-        });
-    });
-
-    let state_snapshot = state.read().clone();
-    match state_snapshot {
-        DidPageState::Loading => rsx! {
-            section { class: "page-heading",
-                p { class: "eyebrow", "Decentralized identity" }
-                h1 { "Your DIDs" }
-                p { "Loading public DID records for this wallet profile…" }
-            }
-        },
-        DidPageState::Failed(message) => rsx! {
-            section { class: "page-heading",
-                p { class: "eyebrow", "Decentralized identity" }
-                h1 { "Your DIDs" }
-                p { "DID inventory is an independently composed identity capability." }
-            }
-            article { class: "empty-state surface-card", role: "alert",
-                span { class: "empty-state__mark", aria_hidden: "true", "◇" }
-                h2 { "DID capability unavailable" }
-                p { "{message}" }
-                button {
-                    class: "secondary-action", r#type: "button",
-                    onclick: move |_| {
-                        let services = services.clone();
-                        let profile_id = profile_id.clone();
-                        state.set(DidPageState::Loading);
-                        spawn(async move {
-                            state.set(
-                                run_ui_blocking(move || {
-                                    load_did_page(&services, &profile_id)
-                                })
-                                .await
-                                .unwrap_or_else(|error| {
-                                    DidPageState::Failed(error.to_string())
-                                }),
-                            );
-                        });
-                    },
-                    "Retry"
-                }
-            }
-        },
-        DidPageState::Ready {
-            records,
-            resolving,
-            operation_error,
-        } => {
-            let can_resolve = !resolving
-                && !did_input.read().trim().is_empty()
-                && did_input.read().len() <= 8_192;
-            let resolve_services = services.clone();
-            let resolve_profile = profile_id.clone();
-            let retained_records = records.clone();
-            let create_services = services.clone();
-            let create_profile = profile_id.clone();
-            let create_records = records.clone();
-            let standalone_authentication_request = services.standalone_self_issued_request();
-            rsx! {
-                section { class: "page-heading",
-                    p { class: "eyebrow", "Decentralized identity" }
-                    h1 { "Your DIDs" }
-                    p { "Create, resolve, update, sign with, and deactivate standards-shaped did:midnight documents under the active profile." }
-                }
-                article { class: "surface-card did-resolver-card",
-                    p { class: "card-eyebrow", "Managed identity" }
-                    h2 { "Create a standalone DID" }
-                    p { class: "form-hint", "Creates protected Ed25519 authentication and P-256 assertion keys. Only the public DID document is persisted." }
-                    button {
-                        class: "primary-action", r#type: "button", disabled: resolving,
-                        onclick: move |_| {
-                            state.set(DidPageState::Ready { records: create_records.clone(), resolving: true, operation_error: None });
-                            let service = create_services.create_did();
-                            let profile_id = create_profile.clone();
-                            let records = create_records.clone();
-                            spawn(async move {
-                                let result = run_ui_blocking(move || {
-                                    service.execute(CreateDidCommand {
-                                        profile_id,
-                                        network: "undeployed".to_owned(),
-                                    })
-                                })
-                                .await;
-                                match result {
-                                    Ok(Ok(record)) => {
-                                        let mut updated = records;
-                                        updated.retain(|existing| existing.document.id != record.document.id);
-                                        updated.push(record);
-                                        updated.sort_by(|left, right| left.document.id.cmp(&right.document.id));
-                                        state.set(DidPageState::Ready { records: updated, resolving: false, operation_error: None });
-                                    }
-                                    Ok(Err(error)) => state.set(DidPageState::Ready {
-                                        records, resolving: false,
-                                        operation_error: Some(did_operation_message(error)),
-                                    }),
-                                    Err(error) => state.set(DidPageState::Ready {
-                                        records, resolving: false,
-                                        operation_error: Some(error.to_string()),
-                                    }),
-                                }
-                            });
-                        },
-                        if resolving { "Working…" } else { "Create standalone DID" }
-                    }
-                }
-                article { class: "surface-card did-resolver-card",
-                    p { class: "card-eyebrow", "SIOPv2 draft 13 · standalone" }
-                    h2 { "Authenticate with a DID" }
-                    p { class: "form-hint", "Preview the verifier and purpose before consent. This flow proves control of a managed DID; it does not disclose a credential. Nonce, state, and the signed ID token remain inside the protocol adapter." }
-                    label { r#for: "self-issued-authentication-request", "Authentication request URI" }
-                    textarea {
-                        id: "self-issued-authentication-request",
-                        maxlength: 32768,
-                        rows: 4,
-                        autocomplete: "off",
-                        spellcheck: false,
-                        value: "{authentication_input}",
-                        oninput: move |event| authentication_input.set(event.value()),
-                    }
-                    if let Some(request) = standalone_authentication_request {
-                        button {
-                            class: "secondary-action",
-                            r#type: "button",
-                            disabled: authentication_busy(),
-                            onclick: move |_| {
-                                authentication_input.set(request.clone());
-                                prepared_authentication.set(None);
-                                authentication_consent.set(false);
-                                authentication_notice.set(Some("Standalone login request loaded. Preview it before authenticating.".to_owned()));
-                            },
-                            "Use standalone login request"
-                        }
-                    }
-                    button {
-                        class: "primary-action",
-                        r#type: "button",
-                        disabled: authentication_busy() || authentication_input.read().trim().is_empty(),
-                        onclick: {
-                            let service = services.prepare_self_issued_authentication();
-                            let profile_id = profile_id.clone();
-                            move |_| {
-                                let service = service.clone();
-                                let profile_id = profile_id.clone();
-                                let request = authentication_input.read().trim().to_owned();
-                                authentication_busy.set(true);
-                                authentication_notice.set(None);
-                                spawn(async move {
-                                    match run_ui_future(async move {
-                                        service.execute(PrepareSelfIssuedAuthenticationCommand { profile_id, request }).await
-                                    })
-                                    .await
-                                    {
-                                        Ok(Ok(preview)) => {
-                                            prepared_authentication.set(Some(preview));
-                                            authentication_consent.set(false);
-                                            authentication_notice.set(Some("Login preview ready. Review the verifier and purpose before consenting.".to_owned()));
-                                        }
-                                        Ok(Err(error)) => {
-                                            prepared_authentication.set(None);
-                                            authentication_notice.set(Some(self_issued_authentication_message(error)));
-                                        }
-                                        Err(error) => {
-                                            prepared_authentication.set(None);
-                                            authentication_notice.set(Some(error.to_string()));
-                                        }
-                                    }
-                                    authentication_busy.set(false);
-                                });
-                            }
-                        },
-                        if authentication_busy() { "Checking request…" } else { "Preview login request" }
-                    }
-                    if let Some(preview) = prepared_authentication.read().clone() {
-                        div { class: "credential-offer-preview",
-                            div { class: "consent-preview__heading",
-                                h3 { "DID authentication preview" }
-                                span { class: "status-pill", "{ui::protocol_state(&preview.state)}" }
-                            }
-                            if preview.state == "awaiting_consent" {
-                                p { class: "privacy-consent-exemption", "Details shown for authorization." }
-                                ol { class: "consent-questions", aria_label: "DID authentication consent questions",
-                                    li { class: "consent-question",
-                                        p { class: "card-eyebrow", "Who" }
-                                        h4 { "Who is asking?" }
-                                        code { title: "{preview.verifier}", "{preview.verifier}" }
-                                        div { class: "consent-trust",
-                                            span { class: "status-pill warning", "Unverified endpoint" }
-                                            p { "Standalone mode has no production trust-registry or verified-domain signal." }
-                                        }
-                                    }
-                                    li { class: "consent-question",
-                                        p { class: "card-eyebrow", "What" }
-                                        h4 { "What will you prove?" }
-                                        p { "Control of the selected managed DID. No credential or document claims will be disclosed." }
-                                    }
-                                    li { class: "consent-question",
-                                        p { class: "card-eyebrow", "From" }
-                                        h4 { "Which identity?" }
-                                        if let Some((holder_did, _)) = active_managed_authentication_method(&records) {
-                                            code { title: "{holder_did}", "{holder_did}" }
-                                            p { class: "form-hint", "A protected authentication method stays inside wallet custody." }
-                                        } else {
-                                            p { class: "field-error", role: "alert", "Create an active managed DID before authenticating." }
-                                        }
-                                    }
-                                    li { class: "consent-question",
-                                        p { class: "card-eyebrow", "Why" }
-                                        h4 { "Why is it requested?" }
-                                        p { "{preview.purpose}" }
-                                    }
-                                }
-                                label { class: "confirmation-check",
-                                    input {
-                                        id: "self-issued-authentication-consent",
-                                        r#type: "checkbox",
-                                        aria_label: "Consent to DID authentication",
-                                        disabled: active_managed_authentication_method(&records).is_none(),
-                                        checked: authentication_consent(),
-                                        onchange: move |event| authentication_consent.set(event.checked()),
-                                    }
-                                    span { "I reviewed this verifier and consent to authenticate with my active managed DID." }
-                                }
-                                div { class: "action-row",
-                                    button {
-                                        class: "primary-action",
-                                        r#type: "button",
-                                        disabled: authentication_busy() || !authentication_consent(),
-                                        onclick: {
-                                            let service = services.accept_self_issued_authentication();
-                                            let profile_id = profile_id.clone();
-                                            let authentication_id = preview.id.clone();
-                                            let records = records.clone();
-                                            move |_| {
-                                                let Some((holder_did, method_id)) = active_managed_authentication_method(&records) else {
-                                                    authentication_notice.set(Some("Create an active managed DID before authenticating.".to_owned()));
-                                                    return;
-                                                };
-                                                let service = service.clone();
-                                                let profile_id = profile_id.clone();
-                                                let authentication_id = authentication_id.clone();
-                                                authentication_busy.set(true);
-                                                authentication_notice.set(None);
-                                                spawn(async move {
-                                                    match run_ui_future(async move {
-                                                        service.execute(AcceptSelfIssuedAuthenticationCommand {
-                                                            profile_id,
-                                                            authentication_id,
-                                                            holder_did,
-                                                            method_id,
-                                                            confirmed: true,
-                                                            intent: "ACCEPT_SELF_ISSUED_AUTHENTICATION".to_owned(),
-                                                        }).await
-                                                    })
-                                                    .await
-                                                    {
-                                                        Ok(Ok(result)) => {
-                                                            prepared_authentication.set(Some(result));
-                                                            authentication_notice.set(Some("DID authentication succeeded and the standalone verifier independently validated the proof.".to_owned()));
-                                                        }
-                                                        Ok(Err(error)) => authentication_notice.set(Some(self_issued_authentication_message(error))),
-                                                        Err(error) => authentication_notice.set(Some(error.to_string())),
-                                                    }
-                                                    authentication_busy.set(false);
-                                                });
-                                            }
-                                        },
-                                        if authentication_busy() { "Authenticating…" } else { "Authenticate with DID" }
-                                    }
-                                    button {
-                                        class: "secondary-action",
-                                        r#type: "button",
-                                        disabled: authentication_busy(),
-                                        onclick: {
-                                            let service = services.refuse_self_issued_authentication();
-                                            let profile_id = profile_id.clone();
-                                            let authentication_id = preview.id.clone();
-                                            move |_| {
-                                                let service = service.clone();
-                                                let profile_id = profile_id.clone();
-                                                let authentication_id = authentication_id.clone();
-                                                authentication_busy.set(true);
-                                                authentication_notice.set(None);
-                                                spawn(async move {
-                                                    let result = run_ui_blocking(move || {
-                                                        service.execute(RefuseSelfIssuedAuthenticationCommand {
-                                                            profile_id,
-                                                            authentication_id,
-                                                        })
-                                                    })
-                                                    .await;
-                                                    match result {
-                                                        Ok(Ok(result)) => {
-                                                            prepared_authentication.set(Some(result));
-                                                            authentication_consent.set(false);
-                                                            authentication_notice.set(Some("Login request refused; ephemeral protocol secrets were discarded.".to_owned()));
-                                                        }
-                                                        Ok(Err(error)) => authentication_notice.set(Some(self_issued_authentication_message(error))),
-                                                        Err(error) => authentication_notice.set(Some(error.to_string())),
-                                                    }
-                                                    authentication_busy.set(false);
-                                                });
-                                            }
-                                        },
-                                        "Refuse login"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(message) = authentication_notice.read().as_deref() {
-                        p { class: "form-hint", role: "status", "{message}" }
-                    }
-                }
-                article { class: "surface-card did-resolver-card",
-                    p { class: "card-eyebrow", "Resolve a DID" }
-                    label { r#for: "did-identifier", "Midnight DID" }
-                    input {
-                        id: "did-identifier", r#type: "text", maxlength: 8192,
-                        autocomplete: "off", spellcheck: false,
-                        value: "{did_input}",
-                        oninput: move |event| did_input.set(event.value()),
-                    }
-                    p { class: "form-hint", "Standalone mode recognizes the documented fixture shown by default. A live resolver is used only when its base URL is explicitly configured." }
-                    button {
-                        class: "primary-action", r#type: "button", disabled: !can_resolve,
-                        onclick: move |_| {
-                            state.set(DidPageState::Ready { records: retained_records.clone(), resolving: true, operation_error: None });
-                            let service = resolve_services.resolve_did();
-                            let profile_id = resolve_profile.clone();
-                            let did = did_input.read().trim().to_owned();
-                            let mut records = retained_records.clone();
-                            spawn(async move {
-                                match run_ui_future(async move {
-                                    service.execute(ResolveDidCommand { profile_id, did }).await
-                                })
-                                .await
-                                {
-                                    Ok(Ok(record)) => {
-                                        records.retain(|existing| existing.document.id != record.document.id);
-                                        records.push(record);
-                                        records.sort_by(|left, right| left.document.id.cmp(&right.document.id));
-                                        state.set(DidPageState::Ready { records, resolving: false, operation_error: None });
-                                    }
-                                    Ok(Err(error)) => state.set(DidPageState::Ready { records, resolving: false, operation_error: Some(did_operation_message(error)) }),
-                                    Err(error) => state.set(DidPageState::Ready { records, resolving: false, operation_error: Some(error.to_string()) }),
-                                }
-                            });
-                        },
-                        if resolving { "Resolving…" } else { "Resolve and save" }
-                    }
-                    if let Some(error) = operation_error {
-                        p { class: "field-error", role: "alert", "{error}" }
-                    }
-                }
-                if records.is_empty() {
-                    article { class: "empty-state surface-card",
-                        span { class: "empty-state__mark", aria_hidden: "true", "◇" }
-                        h2 { "No saved DIDs" }
-                        p { "Resolve a did:midnight identifier to add its public document to this profile." }
-                        span { class: "status-pill", "Profile scoped" }
-                    }
-                } else {
-                    section { class: "did-inventory", aria_label: "Saved decentralized identifiers",
-                        for record in records.clone() {
-                            {
-                                let did = record.document.id.clone();
-                                let forget_did = did.clone();
-                                let forget_profile = profile_id.clone();
-                                let forget_services = services.clone();
-                                let retained = records.clone();
-                                let source = ui::did_source(&record.source);
-                                let version = record.document_metadata.version_id.clone().unwrap_or_else(|| "Unversioned".to_owned());
-                                rsx! {
-                                    article { class: "surface-card did-record", key: "{did}",
-                                        div { class: "did-record__heading",
-                                            div {
-                                                p { class: "card-eyebrow", "{ui::midnight_network(&record.document.network)} · {source}" }
-                                                h2 { class: "privacy-value", "{truncate_middle(&did, 22, 12)}" }
-                                            }
-                                            span { class: if record.document_metadata.deactivated == Some(true) { "status-pill" } else { "status-pill success" },
-                                                if record.document_metadata.deactivated == Some(true) { "Deactivated" } else { "Resolved" }
-                                            }
-                                        }
-                                        dl { class: "did-record__facts",
-                                            div { dt { "Version" } dd { "{version}" } }
-                                            div { dt { "Public methods" } dd { "{record.document.verification_methods.len()}" } }
-                                            div { dt { "Services" } dd { "{record.document.services.len()}" } }
-                                        }
-                                        if !record.document.verification_methods.is_empty() {
-                                            ul { class: "did-method-list",
-                                                for method in record.document.verification_methods.clone() {
-                                                    li { key: "{method.id}",
-                                                        strong { "{ui::key_curve(&method.public_key_jwk.curve)}" }
-                                                        code { class: "privacy-value", "{truncate_middle(&method.id, 16, 8)}" }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        {
-                                            let managed_did = did.clone();
-                                            let retained = records.clone();
-                                            rsx! {
-                                                ManagedDidControls {
-                                                    profile_id: profile_id.clone(),
-                                                    record: record.clone(),
-                                                    on_record: move |result: Result<DidRecordView, String>| {
-                                                        match result {
-                                                            Ok(updated) => {
-                                                                let mut next = retained.clone();
-                                                                next.retain(|entry| entry.document.id != managed_did);
-                                                                next.push(updated);
-                                                                next.sort_by(|left, right| left.document.id.cmp(&right.document.id));
-                                                                state.set(DidPageState::Ready { records: next, resolving: false, operation_error: None });
-                                                            }
-                                                            Err(message) => state.set(DidPageState::Ready { records: retained.clone(), resolving: false, operation_error: Some(message) }),
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        button {
-                                            class: "secondary-action", r#type: "button",
-                                            aria_label: "Forget saved DID {did}",
-                                            onclick: move |_| {
-                                                let service = forget_services.forget_did();
-                                                let profile_id = forget_profile.clone();
-                                                let did = forget_did.clone();
-                                                let target = did.clone();
-                                                let records = retained.clone();
-                                                state.set(DidPageState::Ready { records: records.clone(), resolving: true, operation_error: None });
-                                                spawn(async move {
-                                                    let result = run_ui_blocking(move || {
-                                                        service.execute(DidRecordQuery {
-                                                            profile_id,
-                                                            did,
-                                                        })
-                                                    })
-                                                    .await;
-                                                    match result {
-                                                        Ok(Ok(())) => state.set(DidPageState::Ready {
-                                                            records: records.iter().filter(|record| record.document.id != target).cloned().collect(),
-                                                            resolving: false,
-                                                            operation_error: None,
-                                                        }),
-                                                        Ok(Err(error)) => state.set(DidPageState::Ready {
-                                                            records,
-                                                            resolving: false,
-                                                            operation_error: Some(did_operation_message(error)),
-                                                        }),
-                                                        Err(error) => state.set(DidPageState::Ready {
-                                                            records,
-                                                            resolving: false,
-                                                            operation_error: Some(error.to_string()),
-                                                        }),
-                                                    }
-                                                });
-                                            },
-                                            "Forget from profile"
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn load_credential_page(services: &WalletUiServices, profile_id: &str) -> CredentialPageState {
     services
         .list_credentials()
@@ -9958,8 +6965,8 @@ fn load_credential_page(services: &WalletUiServices, profile_id: &str) -> Creden
             |error| CredentialPageState::Failed(credential_operation_message(error)),
             |credentials| CredentialPageState::Ready {
                 credentials,
-                receiving: false,
                 operation_error: None,
+                reverification_applied: false,
             },
         )
 }
@@ -9973,6 +6980,105 @@ fn credential_issuance_message(error: CredentialIssuanceError) -> String {
         CredentialIssuanceError::Protocol(error) => ui::protocol_failure(error.code()).to_owned(),
         other => other.to_string(),
     }
+}
+
+fn credential_issuance_terminal_error(
+    error: &CredentialIssuanceError,
+) -> Option<CredentialIssuanceTerminalError> {
+    matches!(error, CredentialIssuanceError::Protocol(error) if error.code() == "protocol_unavailable")
+        .then_some(CredentialIssuanceTerminalError::ProtocolUnavailable)
+}
+
+fn credential_issuance_terminal_error_for_message(
+    message: &str,
+) -> Option<CredentialIssuanceTerminalError> {
+    (message == CredentialIssuanceTerminalError::ProtocolUnavailable.message())
+        .then_some(CredentialIssuanceTerminalError::ProtocolUnavailable)
+}
+
+fn credential_issuance_protocol_error_for_message(message: &str) -> bool {
+    let unavailable = CredentialIssuanceTerminalError::ProtocolUnavailable.message();
+    message == unavailable
+        || message.strip_prefix(unavailable).is_some_and(|suffix| {
+            suffix
+                == ". Session cleanup is unavailable; use Leave credential review to retry secret disposal before navigating away."
+        })
+}
+
+fn credential_issuance_error_proves_no_retained_session(error: &CredentialIssuanceError) -> bool {
+    matches!(
+        error,
+        CredentialIssuanceError::NotFound
+            | CredentialIssuanceError::Unavailable
+            | CredentialIssuanceError::Protocol(
+                oxid_protocol_application::IssuanceProtocolError::InvalidOffer
+            )
+    )
+}
+
+fn credential_issuance_cleanup_allows_release(
+    result: &Result<CredentialIssuanceView, CredentialIssuanceError>,
+) -> bool {
+    match result {
+        Ok(_) => true,
+        Err(error) => credential_issuance_error_proves_no_retained_session(error),
+    }
+}
+
+fn discard_open_credential_issuance_reviews(
+    list_service: &dyn ListCredentialIssuancesUseCase,
+    refuse_service: &dyn RefuseCredentialIssuanceUseCase,
+    profile_id: &str,
+) -> Result<(), String> {
+    let reviews = match list_service.execute(CredentialIssuanceProfileQuery {
+        profile_id: profile_id.to_owned(),
+    }) {
+        Ok(reviews) => reviews,
+        Err(error) if credential_issuance_error_proves_no_retained_session(&error) => Vec::new(),
+        Err(error) => return Err(credential_issuance_message(error)),
+    };
+    for review in reviews {
+        match review.state.as_str() {
+            "awaiting_consent" | "failed" | "outcome_unknown" => {
+                // The refusal use case performs an idempotent local protocol
+                // discard. For failed and uncertain sessions it preserves the
+                // historical outcome rather than rewriting it as refused.
+                match refuse_service.execute(RefuseCredentialIssuanceCommand {
+                    profile_id: profile_id.to_owned(),
+                    issuance_id: review.id,
+                }) {
+                    Ok(_) => {}
+                    Err(error) if credential_issuance_error_proves_no_retained_session(&error) => {}
+                    Err(error) => return Err(credential_issuance_message(error)),
+                }
+            }
+            "refused" | "succeeded" => {}
+            _ => {
+                return Err(
+                    "Credential cleanup is still in progress. Retry after it finishes.".to_owned(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_failed_credential_acceptance_state<Prepared>(
+    cleanup: &Result<Result<CredentialIssuanceView, CredentialIssuanceError>, UiBlockingTaskError>,
+    pending: &mut Option<PendingIdentityRequest>,
+    manual_review_lock: &mut bool,
+    prepared: &mut Option<Prepared>,
+    consent: &mut bool,
+) -> bool {
+    let cleanup_confirmed = cleanup
+        .as_ref()
+        .is_ok_and(credential_issuance_cleanup_allows_release);
+    *consent = false;
+    if cleanup_confirmed {
+        clear_credential_issuance_review_admission_value(pending, manual_review_lock);
+        *prepared = None;
+    }
+    cleanup_confirmed
 }
 
 fn identity_request_routing_message(error: IdentityRequestRoutingError) -> String {
@@ -9992,14 +7098,35 @@ fn identity_request_routing_message(error: IdentityRequestRoutingError) -> Strin
     }
 }
 
+#[cfg(not(feature = "ui-profile-dev"))]
+const fn is_developer_route(_route: Route) -> bool {
+    false
+}
+
+fn apply_route_transition(transition: RouteTransition) {
+    if transition.resets_page_content_to_top() {
+        let _ = dioxus_document::eval(
+            "document.querySelector('.page-content')?.scrollTo({ top: 0, behavior: 'instant' }); document.querySelector('#destination-heading')?.focus({ preventScroll: true });",
+        );
+    }
+}
+
+fn primary_destination_is_active(content_route: Route, destination: PrimaryDestination) -> bool {
+    matches!(content_route.primary(), Some(primary) if primary == destination)
+}
+
 fn route_pending_identity_link(
     services: &WalletUiServices,
     mut pending_identity_request: Signal<Option<PendingIdentityRequest>>,
+    manual_credential_review_lock: Signal<bool>,
     mut navigation: Signal<RouteStack>,
-    mut profile_menu_open: Signal<bool>,
+    mut header_menu: Signal<HeaderMenu>,
     mut notice: Signal<Option<String>>,
 ) {
-    if pending_identity_request.read().is_some() {
+    if !identity_request_admits_new_link(
+        pending_identity_request.read().is_some(),
+        manual_credential_review_lock(),
+    ) {
         return;
     }
     let ingress = services.identity_link_ingress();
@@ -10011,6 +7138,7 @@ fn route_pending_identity_link(
             return;
         }
     };
+    header_menu.set(HeaderMenu::Closed);
     let request_uri = link.into_inner();
     match services
         .route_identity_request()
@@ -10020,11 +7148,12 @@ fn route_pending_identity_link(
         Ok(kind) => {
             pending_identity_request.set(Some(PendingIdentityRequest { kind, request_uri }));
             navigation.write().route_identity_request(kind);
-            profile_menu_open.set(false);
-            notice.set(Some(format!(
-                "App link recognized as {}. Review the request before consent.",
-                ui::identity_request_kind(kind)
-            )));
+            notice.set((kind != IdentityRequestKind::CredentialIssuance).then(|| {
+                format!(
+                    "App link recognized as {}. Review the request before consent.",
+                    ui::identity_request_kind(kind)
+                )
+            }));
         }
         Err(error) => notice.set(Some(identity_request_routing_message(error))),
     }
@@ -10083,7 +7212,7 @@ fn credential_presentation_message(error: CredentialPresentationError) -> String
         CredentialPresentationError::Protocol(PresentationProtocolError::ProofBackgrounded) =>
             "The app left the foreground. The proof worker stopped and discarded its result; preview a fresh request to retry.".to_owned(),
         CredentialPresentationError::Protocol(PresentationProtocolError::ProofTimedOut) =>
-            "The proof exceeded the standalone time limit. The worker stopped and its result was discarded; preview a fresh request to retry.".to_owned(),
+            "The proof exceeded the standalone time limit. Its result will be discarded when the worker stops; retry after the worker is available.".to_owned(),
         CredentialPresentationError::Protocol(error) => ui::protocol_failure(error.code()).to_owned(),
         other => other.to_string(),
     }
@@ -10093,6 +7222,29 @@ fn initial_credential_presentation_selection(
     presentation: &CredentialPresentationView,
 ) -> Option<String> {
     (presentation.candidates.len() == 1).then(|| presentation.candidates[0].credential_id.clone())
+}
+
+fn presentation_terminal_copy(presentation: &CredentialPresentationView) -> Option<&'static str> {
+    match presentation.state.as_str() {
+        "succeeded" if presentation.presentation_generated && presentation.verifier_validated => {
+            Some(
+                "Presentation complete. The verifier confirmed the proof. You can safely return to Documents or preview a new request.",
+            )
+        }
+        "failed" => Some(
+            "Presentation failed. No presentation or vp_token was generated. Review the message above, then preview a new request.",
+        ),
+        "cancelled" => Some(
+            "Presentation cancelled. No presentation or vp_token was generated. You can safely preview a new request.",
+        ),
+        "timed_out" => Some(
+            "Presentation timed out. No presentation or vp_token was generated. Preview a new request to retry.",
+        ),
+        "refused" => Some(
+            "Presentation refused. No presentation or vp_token was generated. You can safely preview a new request.",
+        ),
+        _ => None,
+    }
 }
 
 fn presentation_claim_consent_copy(claim: &RequestedPresentationClaimView) -> String {
@@ -10220,7 +7372,9 @@ fn CredentialPresentationPanel(
                 if busy() { "Checking request…" } else { "Preview presentation request" }
             }
             if let Some(presentation) = preview.read().clone() {
-                div { class: "credential-offer-preview",
+                IdentityReviewSheet {
+                    test_id: "identity-presentation-review".to_owned(),
+                    review_state: ui::review_state(&presentation.state).to_owned(),
                     div { class: "consent-preview__heading",
                         h3 { "Presentation preview" }
                         span { class: "status-pill", "{ui::protocol_state(&presentation.state)}" }
@@ -10230,11 +7384,13 @@ fn CredentialPresentationPanel(
                     } else if presentation.state == "awaiting_consent" {
                         p { class: "privacy-consent-exemption", "Details shown for authorization." }
                         ol { class: "consent-questions", aria_label: "Credential presentation consent questions",
+                            "data-ui-primitive": "Stepper",
                             li { class: "consent-question",
                                 p { class: "card-eyebrow", "Who" }
                                 h4 { "Who is asking?" }
                                 code { title: "{presentation.verifier}", "{presentation.verifier}" }
                                 div { class: "consent-trust",
+                                    "data-ui-primitive": "IssuerIdentityBlock",
                                     span { class: "status-pill warning", "Unverified endpoint" }
                                     p { "Standalone mode has no production trust-registry or verified-domain signal." }
                                 }
@@ -10244,6 +7400,7 @@ fn CredentialPresentationPanel(
                                 h4 { "What will be shared?" }
                                 p { class: "form-hint", "Every item in this request is required and locked on. No optional claims are authorized by this plan." }
                                 div { class: "consent-required-claims", role: "list", aria_label: "Required presentation claims",
+                                    "data-ui-primitive": "ConsentChecklist",
                                     for claim in presentation.requested_claims.clone() {
                                         label { class: "consent-required-claim", key: "{claim.claim_path}", role: "listitem",
                                             input {
@@ -10271,8 +7428,9 @@ fn CredentialPresentationPanel(
                                 fieldset {
                                     class: "presentation-credential-choice",
                                     aria_label: "Matching credentials",
-                                    for candidate in presentation.candidates.clone() {
+                                    for (index, candidate) in presentation.candidates.clone().into_iter().enumerate() {
                                         {
+                                            let ordinal = index + 1;
                                             let credential_id = candidate.credential_id.clone();
                                             let card_credential_id = credential_id.clone();
                                             let selected = selected_credential_id.read().as_deref()
@@ -10283,6 +7441,8 @@ fn CredentialPresentationPanel(
                                                 label {
                                                     key: "{candidate.credential_id}",
                                                     class: if selected { "presentation-credential-option selected" } else { "presentation-credential-option" },
+                                                    "data-testid": "identity-presentation-document-{index}",
+                                                    "data-ui-primitive": "CredentialCard",
                                                     onclick: move |_| {
                                                         selected_credential_id.set(Some(card_credential_id.clone()));
                                                         consent.set(false);
@@ -10290,7 +7450,7 @@ fn CredentialPresentationPanel(
                                                     input {
                                                         r#type: "radio",
                                                         name: "presentation-credential",
-                                                        aria_label: "Use {candidate.display_name} issued by {candidate.issuer}, credential {reference}",
+                                                        aria_label: "Use {candidate.display_name}, matching document {ordinal}",
                                                         checked: selected,
                                                         onchange: move |event| {
                                                             if event.checked() {
@@ -10478,6 +7638,9 @@ fn CredentialPresentationPanel(
                     if !presentation.presentation_generated {
                         p { class: "form-hint", "No presentation or vp_token has been generated." }
                     }
+                    if let Some(terminal_copy) = presentation_terminal_copy(&presentation) {
+                        p { class: "form-hint", role: "status", aria_live: "polite", "{terminal_copy}" }
+                    }
                 }
             }
             if let Some(message) = notice.read().as_deref() {
@@ -10488,21 +7651,46 @@ fn CredentialPresentationPanel(
 }
 
 enum CredentialChange {
-    Updated(CredentialView),
+    ReverificationStarted,
+    Reverified(CredentialView),
     Deleted(String),
     Failed(String),
 }
 
-const PASSPORT_FIRST_NAME: &str = "/credentialSubject/firstName";
-const PASSPORT_LAST_NAME: &str = "/credentialSubject/lastName";
+fn credential_page_after_change(
+    mut credentials: Vec<CredentialView>,
+    change: CredentialChange,
+) -> CredentialPageState {
+    let (operation_error, reverification_applied) = match change {
+        CredentialChange::ReverificationStarted => (None, false),
+        CredentialChange::Reverified(updated) => {
+            credentials.retain(|entry| entry.id != updated.id);
+            credentials.push(updated);
+            credentials.sort_by(|left, right| left.id.cmp(&right.id));
+            (None, true)
+        }
+        CredentialChange::Deleted(identifier) => {
+            credentials.retain(|entry| entry.id != identifier);
+            (None, false)
+        }
+        CredentialChange::Failed(message) => (Some(message), false),
+    };
+    CredentialPageState::Ready {
+        credentials,
+        operation_error,
+        reverification_applied,
+    }
+}
+
+const CREDENTIAL_REVERIFICATION_APPLIED_MARKER: &str = "Credential reverification applied";
+
 const PASSPORT_DATE_OF_BIRTH: &str = "/credentialSubject/dateOfBirth";
 
 #[component]
 fn DigitalPassportClaims(profile_id: String, credential_id: String) -> Element {
     let services = consume_context::<WalletUiServices>();
     let mut disclosure_state = use_signal(|| None::<Result<CredentialDisclosureView, String>>);
-    let mut revealed_first = use_signal(|| None::<String>);
-    let mut revealed_last = use_signal(|| None::<String>);
+    let mut revealed_claims = use_signal(BTreeMap::<String, String>::new);
     let mut age_threshold = use_signal(|| 18_u8);
     let mut plan_notice = use_signal(|| None::<String>);
     let mut operation_busy = use_signal(|| false);
@@ -10542,28 +7730,21 @@ fn DigitalPassportClaims(profile_id: String, credential_id: String) -> Element {
             }
         },
         Some(Ok(disclosure)) => {
-            let first = disclosure
+            let revealable = disclosure
                 .candidates
                 .iter()
-                .find(|candidate| candidate.claim_path == PASSPORT_FIRST_NAME)
-                .cloned();
-            let last = disclosure
-                .candidates
-                .iter()
-                .find(|candidate| candidate.claim_path == PASSPORT_LAST_NAME)
-                .cloned();
+                .filter(|candidate| candidate.privacy_tier == "selective_disclosure")
+                .cloned()
+                .collect::<Vec<_>>();
             let date_of_birth = disclosure
                 .candidates
                 .iter()
                 .find(|candidate| candidate.claim_path == PASSPORT_DATE_OF_BIRTH)
                 .cloned();
-            let first_service = services.reveal_credential_claim();
-            let last_service = services.reveal_credential_claim();
+            let reveal_service = services.reveal_credential_claim();
             let preview_service = services.preview_credential_disclosure();
-            let first_profile = profile_id.clone();
-            let first_credential = credential_id.clone();
-            let last_profile = profile_id.clone();
-            let last_credential = credential_id.clone();
+            let reveal_profile = profile_id.clone();
+            let reveal_credential = credential_id.clone();
             let preview_profile = profile_id;
             let preview_credential = credential_id;
             rsx! {
@@ -10571,111 +7752,79 @@ fn DigitalPassportClaims(profile_id: String, credential_id: String) -> Element {
                     div { class: "passport-claims__heading",
                         div {
                             p { class: "card-eyebrow", "{ui::credential_schema(&disclosure.schema_id)}" }
-                            h3 { "Available proofs" }
+                            h3 { "Credential attributes" }
                         }
-                        span { class: "status-pill", "Holder controlled" }
+                        span { class: "status-pill", "Stored privately" }
                     }
                     p { class: "form-hint",
-                        "Reveal is local to this screen. Preview builds no verifier presentation and sends nothing."
+                        "These attributes belong to this credential. Reveal is local to this screen; preview sends nothing and builds no verifier presentation."
                     }
-                    if let Some(candidate) = first {
-                        article { class: "passport-claim",
-                            div {
-                                span { class: "passport-claim__tier", "{ui::claim_privacy(&candidate.privacy_tier)}" }
-                                h4 { "{candidate.label}" }
-                                if let Some(value) = revealed_first.read().as_deref() {
-                                    p { class: "passport-claim__value privacy-value", "{value}" }
-                                } else {
-                                    p { "Encrypted until locally revealed." }
-                                }
-                            }
-                            button {
-                                class: "secondary-action", r#type: "button",
-                                disabled: operation_busy(),
-                                aria_label: if revealed_first.read().is_some() { "Hide First name" } else { "Reveal First name locally" },
-                                onclick: move |_| {
-                                    if revealed_first.read().is_some() {
-                                        revealed_first.set(None);
-                                    } else {
-                                        let service = first_service.clone();
-                                        let profile_id = first_profile.clone();
-                                        let credential_id = first_credential.clone();
-                                        operation_busy.set(true);
-                                        spawn(async move {
-                                            let result = run_ui_blocking(move || {
-                                                service.execute(RevealCredentialClaimCommand {
-                                                    profile_id,
-                                                    credential_id,
-                                                    claim_path: PASSPORT_FIRST_NAME.to_owned(),
-                                                })
-                                            })
-                                            .await;
-                                            match result {
-                                                Ok(Ok(claim)) => {
-                                                    revealed_first.set(Some(claim.value().to_owned()));
-                                                    plan_notice.set(Some("First name revealed only on this device screen.".to_owned()));
-                                                }
-                                                Ok(Err(error)) => plan_notice.set(Some(credential_operation_message(error))),
-                                                Err(error) => plan_notice.set(Some(error.to_string())),
-                                            }
-                                            operation_busy.set(false);
-                                        });
+                    for candidate in revealable {
+                        {
+                            let claim_path = candidate.claim_path.clone();
+                            let claim_label = candidate.label.clone();
+                            let is_revealed = revealed_claims.read().contains_key(&claim_path);
+                            let revealed_value = revealed_claims.read().get(&claim_path).cloned();
+                            let service = reveal_service.clone();
+                            let profile_id = reveal_profile.clone();
+                            let credential_id = reveal_credential.clone();
+                            rsx! {
+                                article { class: "passport-claim", key: "{claim_path}",
+                                    div {
+                                        span { class: "passport-claim__tier", "{ui::claim_privacy(&candidate.privacy_tier)}" }
+                                        h4 { "{claim_label}" }
+                                        if let Some(value) = revealed_value.as_deref() {
+                                            p { class: "passport-claim__value privacy-value", "{value}" }
+                                        } else {
+                                            p { "Encrypted until locally revealed." }
+                                        }
                                     }
-                                },
-                                if revealed_first.read().is_some() { "Hide" } else { "Reveal locally" }
-                            }
-                        }
-                    }
-                    if let Some(candidate) = last {
-                        article { class: "passport-claim",
-                            div {
-                                span { class: "passport-claim__tier", "{ui::claim_privacy(&candidate.privacy_tier)}" }
-                                h4 { "{candidate.label}" }
-                                if let Some(value) = revealed_last.read().as_deref() {
-                                    p { class: "passport-claim__value privacy-value", "{value}" }
-                                } else {
-                                    p { "Encrypted until locally revealed." }
-                                }
-                            }
-                            button {
-                                class: "secondary-action", r#type: "button",
-                                disabled: operation_busy(),
-                                aria_label: if revealed_last.read().is_some() { "Hide Last name" } else { "Reveal Last name locally" },
-                                onclick: move |_| {
-                                    if revealed_last.read().is_some() {
-                                        revealed_last.set(None);
-                                    } else {
-                                        let service = last_service.clone();
-                                        let profile_id = last_profile.clone();
-                                        let credential_id = last_credential.clone();
-                                        operation_busy.set(true);
-                                        spawn(async move {
-                                            let result = run_ui_blocking(move || {
-                                                service.execute(RevealCredentialClaimCommand {
-                                                    profile_id,
-                                                    credential_id,
-                                                    claim_path: PASSPORT_LAST_NAME.to_owned(),
-                                                })
-                                            })
-                                            .await;
-                                            match result {
-                                                Ok(Ok(claim)) => {
-                                                    revealed_last.set(Some(claim.value().to_owned()));
-                                                    plan_notice.set(Some("Last name revealed only on this device screen.".to_owned()));
-                                                }
-                                                Ok(Err(error)) => plan_notice.set(Some(credential_operation_message(error))),
-                                                Err(error) => plan_notice.set(Some(error.to_string())),
+                                    button {
+                                        class: "secondary-action", r#type: "button",
+                                        disabled: operation_busy(),
+                                        aria_label: if is_revealed { "Hide {claim_label}" } else { "Reveal {claim_label} locally" },
+                                        onclick: move |_| {
+                                            if revealed_claims.read().contains_key(&claim_path) {
+                                                revealed_claims.write().remove(&claim_path);
+                                                plan_notice.set(Some(format!("{claim_label} hidden again.")));
+                                            } else {
+                                                let service = service.clone();
+                                                let profile_id = profile_id.clone();
+                                                let credential_id = credential_id.clone();
+                                                let claim_path = claim_path.clone();
+                                                let claim_label = claim_label.clone();
+                                                operation_busy.set(true);
+                                                spawn(async move {
+                                                    let result = run_ui_blocking(move || {
+                                                        service.execute(RevealCredentialClaimCommand {
+                                                            profile_id,
+                                                            credential_id,
+                                                            claim_path: claim_path.clone(),
+                                                        })
+                                                        .map(|claim| (claim_path, claim.value().to_owned()))
+                                                    })
+                                                    .await;
+                                                    match result {
+                                                        Ok(Ok((claim_path, value))) => {
+                                                            revealed_claims.write().insert(claim_path, value);
+                                                            plan_notice.set(Some(format!("{claim_label} revealed only on this device screen.")));
+                                                        }
+                                                        Ok(Err(error)) => plan_notice.set(Some(credential_operation_message(error))),
+                                                        Err(error) => plan_notice.set(Some(error.to_string())),
+                                                    }
+                                                    operation_busy.set(false);
+                                                });
                                             }
-                                            operation_busy.set(false);
-                                        });
+                                        },
+                                        if is_revealed { "Hide" } else { "Reveal locally" }
                                     }
-                                },
-                                if revealed_last.read().is_some() { "Hide" } else { "Reveal locally" }
+                                }
                             }
                         }
                     }
                     if let Some(candidate) = date_of_birth {
                         article { class: "passport-claim predicate",
+                            "data-ui-primitive": "PredicateRow",
                             div {
                                 span { class: "passport-claim__tier predicate", "{ui::claim_privacy(&candidate.privacy_tier)}" }
                                 h4 { "Date of birth" }
@@ -10703,13 +7852,8 @@ fn DigitalPassportClaims(profile_id: String, credential_id: String) -> Element {
                         class: "primary-action", r#type: "button",
                         disabled: operation_busy(),
                         onclick: move |_| {
-                            let mut reveal_claim_paths = Vec::new();
-                            if revealed_first.read().is_some() {
-                                reveal_claim_paths.push(PASSPORT_FIRST_NAME.to_owned());
-                            }
-                            if revealed_last.read().is_some() {
-                                reveal_claim_paths.push(PASSPORT_LAST_NAME.to_owned());
-                            }
+                            let reveal_claim_paths =
+                                revealed_claims.read().keys().cloned().collect::<Vec<_>>();
                             let service = preview_service.clone();
                             let profile_id = preview_profile.clone();
                             let credential_id = preview_credential.clone();
@@ -10755,6 +7899,7 @@ fn DigitalPassportClaims(profile_id: String, credential_id: String) -> Element {
 fn CredentialRecordCard(
     profile_id: String,
     credential: CredentialView,
+    item_index: usize,
     on_change: EventHandler<CredentialChange>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
@@ -10777,6 +7922,8 @@ fn CredentialRecordCard(
     };
     rsx! {
         article { class: "surface-card credential-record", key: "{identifier}",
+            "data-testid": "identity-document-item-{item_index}",
+            "data-ui-primitive": "CredentialCard",
             div { class: "credential-record__heading",
                 div {
                     p { class: "card-eyebrow", "{ui::credential_format(&credential.format)}" }
@@ -10810,19 +7957,24 @@ fn CredentialRecordCard(
                     credential_id: identifier.clone(),
                 }
             }
-            ul { class: "credential-stage-list", aria_label: "Verification stages",
-                for stage in credential.verification_stages.clone() {
-                    {
-                        let status_label = ui::verification_stage_status(&stage.status);
-                        let reason_label = stage.reason_code.as_deref().map(ui::verification_reason);
-                        rsx! {
-                            li { key: "{stage.name}",
-                                span { "{ui::verification_stage(&stage.name)}" }
-                                strong { class: if stage.status == "passed" { "stage-passed" } else if stage.status == "failed" { "stage-failed" } else { "stage-pending" },
-                                    "{status_label}"
-                                }
-                                if let Some(reason) = reason_label {
-                                    small { "{reason}" }
+            if !credential.verification_stages.is_empty() {
+                details { class: "credential-verification-details",
+                    summary { "Verification details" }
+                    ul { class: "credential-stage-list", aria_label: "Verification stages",
+                        for stage in credential.verification_stages.clone() {
+                            {
+                                let status_label = ui::verification_stage_status(&stage.status);
+                                let reason_label = stage.reason_code.as_deref().map(ui::verification_reason);
+                                rsx! {
+                                    li { key: "{stage.name}",
+                                        span { "{ui::verification_stage(&stage.name)}" }
+                                        strong { class: if stage.status == "passed" { "stage-passed" } else if stage.status == "failed" { "stage-failed" } else { "stage-pending" },
+                                            "{status_label}"
+                                        }
+                                        if let Some(reason) = reason_label {
+                                            small { "{reason}" }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -10833,6 +7985,7 @@ fn CredentialRecordCard(
                 button {
                     class: "secondary-action", r#type: "button", disabled: working(),
                     onclick: move |_| {
+                        on_change.call(CredentialChange::ReverificationStarted);
                         working.set(true);
                         let service = verify_services.reverify_credential();
                         let profile_id = verify_profile.clone();
@@ -10844,7 +7997,7 @@ fn CredentialRecordCard(
                             .await;
                             working.set(false);
                             on_change.call(match result {
-                                Ok(Ok(credential)) => CredentialChange::Updated(credential),
+                                Ok(Ok(credential)) => CredentialChange::Reverified(credential),
                                 Ok(Err(error)) => CredentialChange::Failed(credential_operation_message(error)),
                                 Err(error) => CredentialChange::Failed(error.to_string()),
                             });
@@ -10861,7 +8014,7 @@ fn CredentialRecordCard(
                 }
                 button {
                     class: "danger-action", r#type: "button",
-                    disabled: working() || !delete_confirmed(),
+                    disabled: !credential_removal_enabled(working(), delete_confirmed()),
                     onclick: move |_| {
                         let service = delete_services.delete_credential();
                         let profile_id = delete_profile.clone();
@@ -10894,6 +8047,10 @@ fn CredentialRecordCard(
     }
 }
 
+const fn credential_removal_enabled(working: bool, confirmed: bool) -> bool {
+    !working && confirmed
+}
+
 fn compact_credential_policy_summary(credential: &CredentialView) -> Option<String> {
     if credential.format != "midnight_compact_vc" {
         return None;
@@ -10920,25 +8077,30 @@ fn compact_credential_policy_summary(credential: &CredentialView) -> Option<Stri
 fn CredentialsPage(
     active_profile: WalletProfileView,
     pending_identity_request: Signal<Option<PendingIdentityRequest>>,
+    manual_credential_review_lock: Signal<bool>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
     let mut state = use_signal(|| CredentialPageState::Loading);
-    let mut offer_input = use_signal(String::new);
+    let mut offer_draft = use_signal(CredentialOfferDraft::default);
     let mut prepared_issuance = use_signal(|| None::<CredentialIssuanceView>);
     let mut issuance_consent = use_signal(|| false);
-    let mut issuance_busy = use_signal(|| false);
+    let mut issuance_action = use_signal(|| CredentialIssuanceAction::Idle);
     let mut issuance_notice = use_signal(|| None::<String>);
     use_effect(move || {
-        let pending = pending_identity_request.read().clone();
-        if let Some(request) = pending
-            && request.kind == IdentityRequestKind::CredentialIssuance
-        {
-            offer_input.set(request.request_uri);
+        let request_uri = pending_identity_request
+            .read()
+            .as_ref()
+            .and_then(|request| request.importable_uri(IdentityRequestKind::CredentialIssuance))
+            .map(str::to_owned);
+        if let Some(request_uri) = request_uri {
+            offer_draft.write().import(request_uri);
             prepared_issuance.set(None);
             issuance_consent.set(false);
-            issuance_notice.set(Some(
-                "Imported credential offer loaded. Preview it before accepting.".to_owned(),
-            ));
+            issuance_notice.set(None);
+        } else if offer_draft.read().has_imported_offer() {
+            offer_draft.write().clear_imported();
+            prepared_issuance.set(None);
+            issuance_consent.set(false);
         }
     });
     let profile_id = active_profile.id.clone();
@@ -10994,102 +8156,331 @@ fn CredentialsPage(
         },
         CredentialPageState::Ready {
             credentials,
-            receiving,
             operation_error,
+            reverification_applied,
         } => {
-            let receive_service = services.receive_credential();
-            let receive_profile = profile_id.clone();
-            let retained = credentials.clone();
             let demo_offer = services.standalone_credential_offer();
+            let credential_review_escape_visible = credential_review_escape_is_visible(
+                &pending_identity_request.read(),
+                manual_credential_review_lock(),
+            );
+            let issuance_busy = issuance_action() != CredentialIssuanceAction::Idle;
+            let issuance_terminal =
+                credential_issuance_review_is_terminal(prepared_issuance.read().as_ref());
+            let issuance_succeeded = prepared_issuance
+                .read()
+                .as_ref()
+                .is_some_and(|review| review.state == "succeeded");
+            let issuance_terminal_state = prepared_issuance
+                .read()
+                .as_ref()
+                .map(|review| review.state.clone());
+            let issuance_action_label = credential_issuance_action_label(issuance_action());
             rsx! {
                 section { class: "page-heading",
-                    p { class: "eyebrow", "Identity centre" }
                     h1 { "Credentials" }
-                    p { "Protected original bytes, searchable metadata, and explicit verification stages under the active profile." }
                 }
                 article { class: "surface-card credential-receive-card",
-                    p { class: "card-eyebrow", "OpenID4VCI 1.0 Final" }
-                    h2 { "Accept a credential offer" }
-                    p { class: "form-hint", "Preview an embedded offer before consent. The pre-authorized code, access token, nonce, and signed proof remain inside the protocol adapter." }
-                    label { r#for: "credential-offer", "Credential offer URI" }
-                    textarea {
-                        id: "credential-offer",
-                        maxlength: 32768,
-                        rows: 4,
-                        autocomplete: "off",
-                        spellcheck: false,
-                        value: "{offer_input}",
-                        oninput: move |event| offer_input.set(event.value()),
+                    h2 {
+                        if issuance_succeeded {
+                            "Credential added to wallet"
+                        } else if issuance_terminal {
+                            "{credential_issuance_terminal_heading(issuance_terminal_state.as_deref().unwrap_or_default())}"
+                        } else {
+                            "Accept a credential offer"
+                        }
                     }
-                    if let Some(offer) = demo_offer {
+                    if issuance_terminal && !issuance_succeeded {
+                        p { class: "form-hint",
+                            "{credential_issuance_terminal_note(issuance_terminal_state.as_deref().unwrap_or_default())}"
+                        }
+                    }
+                    if prepared_issuance.read().is_none() {
+                        if offer_draft.read().has_imported_offer() {
+                            p {
+                                class: "form-hint",
+                                role: "status",
+                                aria_live: "polite",
+                                aria_label: "Imported credential offer retained privately",
+                                "Offer received. Your one-time code is hidden."
+                            }
+                        } else {
+                            label { r#for: "credential-offer", "Credential offer URI" }
+                            textarea {
+                                id: "credential-offer",
+                                aria_label: "Credential offer URI",
+                                maxlength: 32768,
+                                rows: 4,
+                                autocomplete: "off",
+                                spellcheck: false,
+                                value: "{offer_draft.read().rendered_editable_value()}",
+                                oninput: move |event| offer_draft.set(CredentialOfferDraft::editable(event.value())),
+                            }
+                        }
+                    }
+                    if credential_issuance_review_is_terminal(prepared_issuance.read().as_ref()) {
                         button {
                             class: "secondary-action",
                             r#type: "button",
-                            disabled: issuance_busy(),
+                            disabled: issuance_busy,
                             onclick: move |_| {
-                                offer_input.set(offer.clone());
+                                offer_draft.set(CredentialOfferDraft::default());
                                 prepared_issuance.set(None);
                                 issuance_consent.set(false);
-                                issuance_notice.set(Some("Standalone credential offer loaded. Preview it before accepting.".to_owned()));
+                                issuance_notice.set(Some("Ready for another credential offer.".to_owned()));
                             },
-                            "Use standalone demo offer"
+                            "Start another offer"
                         }
                     }
-                    button {
-                        class: "primary-action",
-                        r#type: "button",
-                        disabled: issuance_busy() || offer_input.read().trim().is_empty(),
-                        onclick: {
-                            let service = services.prepare_credential_issuance();
-                            let profile_id = profile_id.clone();
-                            move |_| {
-                                let service = service.clone();
+                    if !issuance_terminal {
+                        if let Some(offer) = demo_offer {
+                            button {
+                                class: "secondary-action",
+                                r#type: "button",
+                                disabled: issuance_busy
+                                    || credential_issuance_review_blocks_replacement(
+                                        prepared_issuance.read().as_ref(),
+                                    ),
+                                onclick: move |_| {
+                                    offer_draft.set(CredentialOfferDraft::editable(offer.clone()));
+                                    prepared_issuance.set(None);
+                                    issuance_consent.set(false);
+                                    issuance_notice.set(Some("OID4VCI demo offer loaded. Preview it before accepting.".to_owned()));
+                                },
+                                "Use demo OID4VCI offer"
+                            }
+                        }
+                        button {
+                            class: "primary-action",
+                            r#type: "button",
+                            disabled: issuance_busy
+                                || credential_issuance_review_blocks_replacement(
+                                    prepared_issuance.read().as_ref(),
+                                )
+                                || offer_draft.read().offer_for_prepare().trim().is_empty(),
+                            onclick: {
+                                let service = services.prepare_credential_issuance();
                                 let profile_id = profile_id.clone();
-                                let offer = offer_input.read().trim().to_owned();
-                                issuance_busy.set(true);
-                                issuance_notice.set(None);
-                                spawn(async move {
-                                    match run_ui_future(async move {
-                                        service.execute(PrepareCredentialIssuanceCommand { profile_id, offer }).await
-                                    })
-                                    .await
+                                move |_| {
+                                    // Preview admission is a synchronous single-flight
+                                    // transaction. The action write guard closes duplicate
+                                    // events before any review reservation or task can start.
                                     {
-                                        Ok(Ok(preview)) => {
-                                            prepared_issuance.set(Some(preview));
-                                            issuance_consent.set(false);
-                                            issuance_notice.set(Some("Offer preview ready. Review the issuer and requested credential before consenting.".to_owned()));
-                                        }
-                                        Ok(Err(error)) => {
-                                            prepared_issuance.set(None);
-                                            issuance_notice.set(Some(credential_issuance_message(error)));
-                                        }
-                                        Err(error) => {
-                                            prepared_issuance.set(None);
-                                            issuance_notice.set(Some(error.to_string()));
+                                        let mut action = issuance_action.write();
+                                        if !begin_credential_issuance_action_value(
+                                            &mut action,
+                                            CredentialIssuanceAction::Previewing,
+                                        ) {
+                                            return;
                                         }
                                     }
-                                    issuance_busy.set(false);
-                                });
+                                    if credential_issuance_review_blocks_replacement(
+                                        prepared_issuance.read().as_ref(),
+                                    ) {
+                                        issuance_action.set(CredentialIssuanceAction::Idle);
+                                        return;
+                                    }
+                                    let offer = offer_draft.read().offer_for_prepare().trim().to_owned();
+                                    if offer.is_empty() {
+                                        issuance_action.set(CredentialIssuanceAction::Idle);
+                                        return;
+                                    }
+                                    let Some(manual_review_reserved) =
+                                        reserve_credential_preview_review_admission(
+                                            &pending_identity_request,
+                                            &mut manual_credential_review_lock,
+                                        )
+                                    else {
+                                        issuance_action.set(CredentialIssuanceAction::Idle);
+                                        return;
+                                    };
+                                    let service = service.clone();
+                                    let profile_id = profile_id.clone();
+                                    prepared_issuance.set(None);
+                                    issuance_consent.set(false);
+                                    issuance_notice.set(None);
+                                    scrub_pending_identity_request(
+                                        &mut pending_identity_request,
+                                        IdentityRequestKind::CredentialIssuance,
+                                    );
+                                    spawn(async move {
+                                        match run_ui_future(async move {
+                                            service.execute(PrepareCredentialIssuanceCommand { profile_id, offer }).await
+                                        })
+                                        .await
+                                        {
+                                            Ok(Ok(preview)) => {
+                                                offer_draft.write().clear_imported();
+                                                scrub_pending_identity_request(
+                                                    &mut pending_identity_request,
+                                                    IdentityRequestKind::CredentialIssuance,
+                                                );
+                                                prepared_issuance.set(Some(preview));
+                                                issuance_consent.set(false);
+                                                issuance_notice.set(Some("Offer preview ready. Review the issuer and requested credential before consenting.".to_owned()));
+                                            }
+                                            Ok(Err(error)) => {
+                                                wipe_pending_identity_request(
+                                                    &mut pending_identity_request,
+                                                    Some(IdentityRequestKind::CredentialIssuance),
+                                                );
+                                                release_manual_credential_review_after_confirmed_prepare_failure(
+                                                    &mut manual_credential_review_lock,
+                                                    manual_review_reserved,
+                                                );
+                                                offer_draft.write().clear_imported();
+                                                prepared_issuance.set(None);
+                                                issuance_consent.set(false);
+                                                let message = credential_issuance_terminal_error(&error)
+                                                    .map(CredentialIssuanceTerminalError::message)
+                                                    .map(str::to_owned)
+                                                    .unwrap_or_else(|| credential_issuance_message(error));
+                                                issuance_notice.set(Some(message));
+                                            }
+                                            Err(error) => {
+                                                offer_draft.write().clear_imported();
+                                                prepared_issuance.set(None);
+                                                issuance_consent.set(false);
+                                                issuance_notice.set(Some(format!(
+                                                    "{error}. Offer preparation could not be confirmed; leave this review to discard any retained protocol session before navigating away."
+                                                )));
+                                            }
+                                        }
+                                        issuance_action.set(CredentialIssuanceAction::Idle);
+                                    });
+                                }
+                            },
+                            if issuance_action() == CredentialIssuanceAction::Previewing { "Checking offer…" } else { "Preview credential offer" }
+                        }
+                    }
+                    if issuance_busy {
+                        p {
+                            class: "form-hint",
+                            role: "status",
+                            aria_live: "polite",
+                            "{issuance_action_label} Wait for a stored, refused, or recovery message before continuing."
+                        }
+                    }
+                    if let Some(message) = issuance_notice.read().as_deref() {
+                        if let Some(error) = credential_issuance_terminal_error_for_message(message) {
+                            p {
+                                class: "form-hint",
+                                role: "status",
+                                aria_live: "polite",
+                                span {
+                                    aria_label: CREDENTIAL_ISSUANCE_TERMINAL_ERROR_STATUS,
+                                    "{error.message()}"
+                                }
                             }
-                        },
-                        if issuance_busy() { "Checking offer…" } else { "Preview credential offer" }
+                        } else if credential_issuance_protocol_error_for_message(message) {
+                            p {
+                                class: "form-hint",
+                                role: "status",
+                                aria_live: "polite",
+                                span {
+                                    aria_label: CREDENTIAL_ISSUANCE_PROTOCOL_ERROR_STATUS,
+                                    "{message}"
+                                }
+                            }
+                        } else {
+                            p {
+                                class: if prepared_issuance.read().as_ref().is_some_and(|review| review.state == "succeeded") { "form-hint credential-reverification-success" } else { "form-hint" },
+                                role: "status",
+                                aria_live: "polite",
+                                "{message}"
+                            }
+                        }
+                    }
+                    if credential_review_escape_visible {
+                        button {
+                            class: "secondary-action",
+                            r#type: "button",
+                            disabled: issuance_busy,
+                            onclick: {
+                                let list_service = services.list_credential_issuances();
+                                let refuse_service = services.refuse_credential_issuance();
+                                let profile_id = profile_id.clone();
+                                move |_| {
+                                    let list_service = list_service.clone();
+                                    let refuse_service = refuse_service.clone();
+                                    let profile_id = profile_id.clone();
+                                    {
+                                        let mut action = issuance_action.write();
+                                        if !begin_credential_issuance_action_value(
+                                            &mut action,
+                                            CredentialIssuanceAction::Cleaning,
+                                        ) {
+                                            return;
+                                        }
+                                    }
+                                    issuance_notice.set(None);
+                                    spawn(async move {
+                                        let cleanup = run_ui_blocking(move || {
+                                            discard_open_credential_issuance_reviews(
+                                                list_service.as_ref(),
+                                                refuse_service.as_ref(),
+                                                &profile_id,
+                                            )
+                                        })
+                                        .await;
+                                        match cleanup {
+                                            Ok(Ok(())) => {
+                                                offer_draft.write().clear_imported();
+                                                prepared_issuance.set(None);
+                                                issuance_consent.set(false);
+                                                clear_credential_issuance_review_admission(
+                                                    &mut pending_identity_request,
+                                                    &mut manual_credential_review_lock,
+                                                );
+                                                issuance_notice.set(Some(
+                                                    "Credential review left; transient protocol state was discarded without consent."
+                                                        .to_owned(),
+                                                ));
+                                            }
+                                            Ok(Err(message)) => issuance_notice.set(Some(message)),
+                                            Err(error) => issuance_notice.set(Some(error.to_string())),
+                                        }
+                                        issuance_action.set(CredentialIssuanceAction::Idle);
+                                    });
+                                }
+                            },
+                            "Leave credential review"
+                        }
                     }
                     if let Some(preview) = prepared_issuance.read().clone() {
-                        div { class: "credential-offer-preview",
+                        IdentityReviewSheet {
+                            test_id: "identity-issuance-review".to_owned(),
+                            review_state: ui::review_state(&preview.state).to_owned(),
                             div { class: "consent-preview__heading",
-                                h3 { "Credential offer preview" }
-                                span { class: "status-pill", "{ui::protocol_state(&preview.state)}" }
+                                h3 {
+                                    if preview.state == "succeeded" {
+                                        "Saved to your wallet"
+                                    } else if credential_issuance_review_is_terminal(Some(&preview)) {
+                                        "{credential_issuance_terminal_heading(&preview.state)}"
+                                    } else {
+                                        "Credential offer preview"
+                                    }
+                                }
+                                span { class: "status-pill", "data-ui-primitive": "StatusPill", "{ui::protocol_state(&preview.state)}" }
                             }
-                            if preview.state == "awaiting_consent" {
+                            if preview.state == "succeeded" {
+                                p {
+                                    class: "credential-reverification-success",
+                                    role: "status",
+                                    aria_live: "polite",
+                                    "Find it in the Credentials tab."
+                                }
+                            } else if preview.state == "awaiting_consent" {
                                 p { class: "privacy-consent-exemption", "Details shown for authorization." }
                                 ol { class: "consent-questions", aria_label: "Credential issuance consent questions",
+                                    "data-ui-primitive": "Stepper",
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "Who" }
                                         h4 { "Who is issuing it?" }
-                                        code { title: "{preview.issuer}", "{preview.issuer}" }
+                                        code { "data-ui-primitive": "IssuerIdentityBlock", title: "{preview.issuer}", "{preview.issuer}" }
                                         div { class: "consent-trust",
                                             span { class: "status-pill warning", "Unverified endpoint" }
-                                            p { "Standalone mode has no production trust-registry or verified-domain signal." }
+                                            p { "Issuer trust has not been verified." }
                                         }
                                     }
                                     li { class: "consent-question",
@@ -11104,22 +8495,29 @@ fn CredentialsPage(
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "From" }
                                         h4 { "Which identity receives it?" }
-                                        p { "Your active managed DID will authenticate the request and bind the document." }
-                                        p { class: "form-hint", "Protected methods stay inside wallet custody. Acceptance stops if no compatible DID is available." }
+                                        p { "This credential will be linked to your active DID." }
                                     }
                                     li { class: "consent-question",
                                         p { class: "card-eyebrow", "Why" }
                                         h4 { "Why add it?" }
-                                        p { "Store this document in your protected wallet. You choose when it is used." }
+                                        p { "Save it to your wallet for later use." }
                                     }
+                                }
+                                p {
+                                    id: "credential-issuance-consent-guidance",
+                                    class: "form-hint",
+                                    role: "status",
+                                    aria_live: "polite",
+                                    "Confirm before receiving the credential."
                                 }
                                 label { class: "confirmation-check",
                                     input {
                                         id: "credential-issuance-consent",
                                         r#type: "checkbox",
                                         aria_label: "Consent to credential issuance",
+                                        aria_describedby: "credential-issuance-consent-guidance",
                                         checked: issuance_consent(),
-                                        onchange: move |event| issuance_consent.set(event.checked()),
+                                        oninput: move |event| issuance_consent.set(event.checked()),
                                     }
                                     span { "I reviewed this issuer and consent to receive the credential using my active DID." }
                                 }
@@ -11127,7 +8525,8 @@ fn CredentialsPage(
                                     button {
                                         class: "primary-action",
                                         r#type: "button",
-                                        disabled: issuance_busy() || !issuance_consent(),
+                                        disabled: issuance_busy || !issuance_consent(),
+                                        aria_describedby: "credential-issuance-consent-guidance",
                                         onclick: {
                                             let services = services.clone();
                                             let profile_id = profile_id.clone();
@@ -11138,7 +8537,15 @@ fn CredentialsPage(
                                                 let refresh_profile = profile_id.clone();
                                                 let execute_profile = profile_id.clone();
                                                 let execute_issuance_id = issuance_id.clone();
-                                                issuance_busy.set(true);
+                                                {
+                                                    let mut action = issuance_action.write();
+                                                    if !begin_credential_issuance_action_value(
+                                                        &mut action,
+                                                        CredentialIssuanceAction::Accepting,
+                                                    ) {
+                                                        return;
+                                                    }
+                                                }
                                                 issuance_notice.set(None);
                                                 spawn(async move {
                                                     let list_service = services.list_did_records();
@@ -11153,21 +8560,24 @@ fn CredentialsPage(
                                                         Ok(Ok(records)) => records,
                                                         Ok(Err(error)) => {
                                                             issuance_notice.set(Some(did_operation_message(error)));
-                                                            issuance_busy.set(false);
+                                                            issuance_action.set(CredentialIssuanceAction::Idle);
                                                             return;
                                                         }
                                                         Err(error) => {
                                                             issuance_notice.set(Some(error.to_string()));
-                                                            issuance_busy.set(false);
+                                                            issuance_action.set(CredentialIssuanceAction::Idle);
                                                             return;
                                                         }
                                                     };
                                                     let Some((holder_did, method_id, holder_binding_method_id)) = active_managed_issuance_methods(&records) else {
                                                         issuance_notice.set(Some("Create an active managed DID with protected authentication and Jubjub assertion methods before accepting this credential offer.".to_owned()));
-                                                        issuance_busy.set(false);
+                                                        issuance_action.set(CredentialIssuanceAction::Idle);
                                                         return;
                                                     };
                                                     let service = services.accept_credential_issuance();
+                                                    let cleanup_service = services.refuse_credential_issuance();
+                                                    let cleanup_profile = execute_profile.clone();
+                                                    let cleanup_issuance_id = execute_issuance_id.clone();
                                                     match run_ui_future(async move {
                                                         service.execute(AcceptCredentialIssuanceCommand {
                                                             profile_id: execute_profile,
@@ -11182,29 +8592,73 @@ fn CredentialsPage(
                                                     .await
                                                     {
                                                         Ok(Ok(result)) => {
+                                                            clear_credential_issuance_review_admission(
+                                                                &mut pending_identity_request,
+                                                                &mut manual_credential_review_lock,
+                                                            );
                                                             prepared_issuance.set(Some(result));
                                                             issuance_notice.set(Some("Credential issued, verified, and stored in the protected inventory.".to_owned()));
-                                                            state.set(
-                                                                run_ui_blocking(move || {
-                                                                    load_credential_page(&refresh_services, &refresh_profile)
-                                                                })
-                                                                .await
-                                                                .unwrap_or_else(|error| CredentialPageState::Failed(error.to_string())),
-                                                            );
+                                                            let refreshed = run_ui_blocking(move || {
+                                                                load_credential_page(&refresh_services, &refresh_profile)
+                                                            })
+                                                            .await;
+                                                            if let Ok(ready @ CredentialPageState::Ready { .. }) = refreshed {
+                                                                state.set(ready);
+                                                            } else {
+                                                                issuance_notice.set(Some("Credential issued, verified, and stored. Reopen the Credentials tab to refresh the inventory.".to_owned()));
+                                                            }
                                                         }
-                                                        Ok(Err(error)) => issuance_notice.set(Some(credential_issuance_message(error))),
-                                                        Err(error) => issuance_notice.set(Some(error.to_string())),
+                                                        failure => {
+                                                            let (message, terminal_error) = match failure {
+                                                                Ok(Err(error)) => (
+                                                                    credential_issuance_message(error.clone()),
+                                                                    credential_issuance_terminal_error(&error),
+                                                                ),
+                                                                Err(error) => (error.to_string(), None),
+                                                                Ok(Ok(_)) => unreachable!(),
+                                                            };
+                                                            let cleanup = run_ui_blocking(move || {
+                                                                cleanup_service.execute(RefuseCredentialIssuanceCommand {
+                                                                    profile_id: cleanup_profile,
+                                                                    issuance_id: cleanup_issuance_id,
+                                                                })
+                                                            }).await;
+                                                            let cleanup_confirmed = {
+                                                                let mut pending = pending_identity_request.write();
+                                                                let mut manual_review_lock = manual_credential_review_lock.write();
+                                                                let mut prepared = prepared_issuance.write();
+                                                                let mut consent = issuance_consent.write();
+                                                                apply_failed_credential_acceptance_state(
+                                                                    &cleanup,
+                                                                    &mut pending,
+                                                                    &mut manual_review_lock,
+                                                                    &mut prepared,
+                                                                    &mut consent,
+                                                                )
+                                                            };
+                                                            if cleanup_confirmed {
+                                                                let message = terminal_error
+                                                                    .map(CredentialIssuanceTerminalError::message)
+                                                                    .map(str::to_owned)
+                                                                    .unwrap_or(message);
+                                                                issuance_notice.set(Some(message));
+                                                            } else {
+                                                                issuance_notice.set(Some(format!(
+                                                                    "{message}. Session cleanup is unavailable; use Leave credential review to retry secret disposal before navigating away."
+                                                                )));
+                                                            }
+                                                        }
                                                     }
-                                                    issuance_busy.set(false);
+                                                    issuance_action.set(CredentialIssuanceAction::Idle);
                                                 });
                                             }
                                         },
-                                        if issuance_busy() { "Issuing credential…" } else { "Accept and issue credential" }
+                                        if issuance_action() == CredentialIssuanceAction::Accepting { "Issuing credential…" } else { "Accept and issue credential" }
                                     }
                                     button {
                                         class: "secondary-action",
                                         r#type: "button",
-                                        disabled: issuance_busy(),
+                                        disabled: issuance_busy,
                                         onclick: {
                                             let service = services.refuse_credential_issuance();
                                             let profile_id = profile_id.clone();
@@ -11213,7 +8667,15 @@ fn CredentialsPage(
                                                 let service = service.clone();
                                                 let profile_id = profile_id.clone();
                                                 let issuance_id = issuance_id.clone();
-                                                issuance_busy.set(true);
+                                                {
+                                                    let mut action = issuance_action.write();
+                                                    if !begin_credential_issuance_action_value(
+                                                        &mut action,
+                                                        CredentialIssuanceAction::Refusing,
+                                                    ) {
+                                                        return;
+                                                    }
+                                                }
                                                 issuance_notice.set(None);
                                                 spawn(async move {
                                                     let result = run_ui_blocking(move || {
@@ -11225,6 +8687,10 @@ fn CredentialsPage(
                                                     .await;
                                                     match result {
                                                         Ok(Ok(result)) => {
+                                                            clear_credential_issuance_review_admission(
+                                                                &mut pending_identity_request,
+                                                                &mut manual_credential_review_lock,
+                                                            );
                                                             prepared_issuance.set(Some(result));
                                                             issuance_consent.set(false);
                                                             issuance_notice.set(Some("Credential offer refused; ephemeral protocol secrets were discarded.".to_owned()));
@@ -11232,68 +8698,45 @@ fn CredentialsPage(
                                                         Ok(Err(error)) => issuance_notice.set(Some(credential_issuance_message(error))),
                                                         Err(error) => issuance_notice.set(Some(error.to_string())),
                                                     }
-                                                    issuance_busy.set(false);
+                                                    issuance_action.set(CredentialIssuanceAction::Idle);
                                                 });
                                             }
                                         },
-                                        "Refuse offer"
+                                        if issuance_action() == CredentialIssuanceAction::Refusing { "Refusing offer…" } else { "Refuse offer" }
                                     }
                                 }
                             }
                         }
                     }
-                    if let Some(message) = issuance_notice.read().as_deref() {
-                        p { class: "form-hint", role: "status", "{message}" }
+                }
+                if reverification_applied {
+                    p {
+                        class: "form-hint credential-reverification-success",
+                        role: "status",
+                        aria_label: CREDENTIAL_REVERIFICATION_APPLIED_MARKER,
+                        "{CREDENTIAL_REVERIFICATION_APPLIED_MARKER}"
                     }
                 }
-                CredentialPresentationPanel {
-                    profile_id: profile_id.clone(),
-                    pending_identity_request,
-                }
-                article { class: "surface-card credential-receive-card",
-                    p { class: "card-eyebrow", "Standalone credential inbox" }
-                    h2 { "Receive the public identity fixture" }
-                    p { class: "form-hint", "Exercises the same storage and cryptographic verification ports as future protocol ingress. It is clearly marked as a standalone development fixture." }
-                    button {
-                        class: "primary-action", r#type: "button", disabled: receiving,
-                        onclick: move |_| {
-                            state.set(CredentialPageState::Ready { credentials: retained.clone(), receiving: true, operation_error: None });
-                            let service = receive_service.clone();
-                            let profile_id = receive_profile.clone();
-                            let mut next = retained.clone();
-                            spawn(async move {
-                                match run_ui_future(async move {
-                                    service.execute(CredentialProfileQuery { profile_id }).await
-                                })
-                                .await
-                                {
-                                    Ok(Ok(credential)) => {
-                                        next.retain(|existing| existing.id != credential.id);
-                                        next.push(credential);
-                                        next.sort_by(|left, right| left.id.cmp(&right.id));
-                                        state.set(CredentialPageState::Ready { credentials: next, receiving: false, operation_error: None });
-                                    }
-                                    Ok(Err(error)) => state.set(CredentialPageState::Ready { credentials: next, receiving: false, operation_error: Some(credential_operation_message(error)) }),
-                                    Err(error) => state.set(CredentialPageState::Ready { credentials: next, receiving: false, operation_error: Some(error.to_string()) }),
-                                }
-                            });
-                        },
-                        if receiving { "Receiving and verifying…" } else { "Receive standalone credential" }
-                    }
-                    if let Some(error) = operation_error.as_deref() {
-                        p { class: "field-error", role: "alert", "{error}" }
+                if let Some(error) = operation_error.as_deref() {
+                    p {
+                        class: "field-error credential-operation-error",
+                        role: "alert",
+                        strong { "Credential operation error" }
+                        br {}
+                        "{error}"
                     }
                 }
                 if credentials.is_empty() {
                     article { class: "empty-state surface-card",
                         span { class: "empty-state__mark", aria_hidden: "true", "◇" }
                         h2 { "No credentials yet" }
-                        p { "Receive the standalone fixture to prove protected storage and issuer-proof verification." }
+                        p { "Scan a credential offer to review and add your first credential." }
                         span { class: "status-pill", "Profile scoped" }
                     }
                 } else {
                     section { class: "credential-inventory", aria_label: "Saved credentials",
-                        for credential in credentials.clone() {
+                        "data-testid": "identity-document-inventory",
+                        for (index, credential) in credentials.clone().into_iter().enumerate() {
                             {
                                 let retained = credentials.clone();
                                 let current_id = credential.id.clone();
@@ -11302,21 +8745,9 @@ fn CredentialsPage(
                                         key: "{current_id}",
                                         profile_id: profile_id.clone(),
                                         credential,
+                                        item_index: index,
                                         on_change: move |change| {
-                                            let mut next = retained.clone();
-                                            match change {
-                                                CredentialChange::Updated(updated) => {
-                                                    next.retain(|entry| entry.id != updated.id);
-                                                    next.push(updated);
-                                                    next.sort_by(|left, right| left.id.cmp(&right.id));
-                                                    state.set(CredentialPageState::Ready { credentials: next, receiving: false, operation_error: None });
-                                                }
-                                                CredentialChange::Deleted(identifier) => {
-                                                    next.retain(|entry| entry.id != identifier);
-                                                    state.set(CredentialPageState::Ready { credentials: next, receiving: false, operation_error: None });
-                                                }
-                                                CredentialChange::Failed(message) => state.set(CredentialPageState::Ready { credentials: next, receiving: false, operation_error: Some(message) }),
-                                            }
+                                            state.set(credential_page_after_change(retained.clone(), change));
                                         }
                                     }
                                 }
@@ -11329,279 +8760,19 @@ fn CredentialsPage(
     }
 }
 
-#[cfg(feature = "ui-profile-dev")]
-#[component]
-fn DeveloperCapabilitiesPage() -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let capabilities = services.developer_capabilities();
-    let ready = capabilities
-        .iter()
-        .filter(|capability| capability.status() == "ready")
-        .count();
-    let attention = capabilities.len().saturating_sub(ready);
-
-    rsx! {
-        section { class: "page-heading",
-            p { class: "eyebrow", "Standalone developer profile" }
-            h1 { "Capability manifest" }
-            p {
-                "Rendered from the same Oxid-owned manifest serialized by system.capabilities. Values are public composition facts; request payloads, identifiers, claims, endpoints, logs, and process telemetry are excluded."
-            }
-        }
-        section { class: "developer-capability-summary surface-card",
-            div {
-                p { class: "card-eyebrow", "Manifest snapshot" }
-                h2 { "{capabilities.len()} declared methods" }
-                p { "{ready} ready · {attention} queued, blocked, superseded, or composition-dependent" }
-            }
-            code { "source=oxid_capabilities_application freshness=composition_time cursor=not_applicable timing=not_collected" }
-        }
-        div { class: "developer-capability-list",
-            for capability in capabilities {
-                article {
-                    class: "developer-capability-row capability-row",
-                    key: "{capability.method()}",
-                    span {
-                        class: if capability.status() == "ready" { "capability-dot ready" } else { "capability-dot queued" }
-                    }
-                    div { class: "developer-capability-row__body",
-                        strong { "{capability.method()}" }
-                        code { "status={capability.status()}" }
-                        if capability.facts().is_empty() {
-                            small { "No additional public composition facts" }
-                        } else {
-                            dl { class: "developer-capability-facts",
-                                for fact in capability.facts() {
-                                    div { key: "{fact.key()}",
-                                        dt { "{fact.key()}" }
-                                        dd { code { "{fact.value().display_text()}" } }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-enum LocalDiagnosticsPageState {
-    Loading,
-    Ready(DiagnosticSnapshotView),
-    Failed,
-}
-
-#[component]
-fn DiagnosticsPage(active_profile: WalletProfileView) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let credential_protocol_ready = services.standalone_credential_offer().is_some();
-    let mut account_state = use_signal(|| AccountPageState::Loading);
-    let mut diagnostic_state = use_signal(|| LocalDiagnosticsPageState::Loading);
-    let profile_id = active_profile.id.clone();
-    let effect_services = services.clone();
-    use_effect(move || {
-        let services = effect_services.clone();
-        let profile_id = profile_id.clone();
-        let get_diagnostics = services.get_diagnostic_snapshot();
-        spawn(async move {
-            account_state.set(
-                run_ui_blocking(move || load_account_page(&services, &profile_id))
-                    .await
-                    .unwrap_or_else(|error| AccountPageState::Failed(error.to_string())),
-            );
-        });
-        spawn(async move {
-            diagnostic_state.set(
-                match run_ui_blocking(move || get_diagnostics.execute()).await {
-                    Ok(Ok(snapshot)) => LocalDiagnosticsPageState::Ready(snapshot),
-                    Ok(Err(_)) | Err(_) => LocalDiagnosticsPageState::Failed,
-                },
-            );
-        });
-    });
-
-    let (protection_state, protection_ready, midnight_state, midnight_ready, completion_state) =
-        match account_state.read().clone() {
-            AccountPageState::Loading => (
-                "Loading".to_owned(),
-                false,
-                "Loading".to_owned(),
-                false,
-                "Loading".to_owned(),
-            ),
-            AccountPageState::Failed(_) => (
-                "Status unavailable".to_owned(),
-                false,
-                "Status unavailable".to_owned(),
-                false,
-                "Status unavailable".to_owned(),
-            ),
-            AccountPageState::Ready {
-                account, security, ..
-            } => {
-                let protection_ready = security.is_available();
-                let midnight_ready = account.source != "unavailable";
-                (
-                    format!("{} · {}", security.state_name(), security.protection_name()),
-                    protection_ready,
-                    format!(
-                        "{} · {}",
-                        ui::account_source(&account.source),
-                        ui::sync_state(&account.sync.state)
-                    ),
-                    midnight_ready,
-                    if account.source == "simulated" {
-                        "Deterministic simulation".to_owned()
-                    } else {
-                        "Not connected".to_owned()
-                    },
-                )
-            }
-        };
-    let (diagnostic_summary, diagnostic_rows, diagnostics_ready) = match diagnostic_state
-        .read()
-        .clone()
-    {
-        LocalDiagnosticsPageState::Loading => ("Loading".to_owned(), Vec::new(), false),
-        LocalDiagnosticsPageState::Failed => ("Status unavailable".to_owned(), Vec::new(), false),
-        LocalDiagnosticsPageState::Ready(snapshot) => {
-            let rows = snapshot
-                .counts()
-                .iter()
-                .map(|count| {
-                    (
-                        count.code().as_str().to_owned(),
-                        format!(
-                            "{} · {} occurrence{}",
-                            count.severity().as_str(),
-                            count.occurrences(),
-                            if count.occurrences() == 1 { "" } else { "s" }
-                        ),
-                    )
-                })
-                .collect();
-            (
-                format!(
-                    "{} retained · {} total · {} evicted · capacity {}",
-                    snapshot.recent().len(),
-                    snapshot.total_events(),
-                    snapshot.evicted_events(),
-                    snapshot.capacity()
-                ),
-                rows,
-                true,
-            )
-        }
-    };
-    let refresh_services = services.clone();
-    let clear_services = services.clone();
-    let mut refresh_state = diagnostic_state;
-    let mut clear_state = diagnostic_state;
-    rsx! {
-        section { class: "page-heading",
-            p { class: "eyebrow", "Capability status" }
-            h1 { "Diagnostics" }
-            p { "This view reports only capabilities that are actually composed into the current application." }
-        }
-        div { class: "diagnostic-grid",
-            CapabilityStatus { name: "Profile lifecycle", state: "Create · list · select · restore".to_owned(), ready: true }
-            CapabilityStatus { name: "Profile metadata store", state: "Persistent · public metadata only".to_owned(), ready: true }
-            CapabilityStatus { name: "Protected secret store", state: protection_state, ready: protection_ready }
-            CapabilityStatus { name: "Midnight account", state: midnight_state, ready: midnight_ready }
-            CapabilityStatus { name: "Transaction completion", state: completion_state, ready: midnight_ready }
-            CapabilityStatus { name: "Local proof provider", state: "Device-gated".to_owned(), ready: false }
-            CapabilityStatus { name: "DID adapter", state: if credential_protocol_ready { "Standalone Midnight DID".to_owned() } else { "Not connected".to_owned() }, ready: credential_protocol_ready }
-            CapabilityStatus {
-                name: "Credential protocols",
-                state: if credential_protocol_ready { "OpenID4VCI 1.0 · standalone".to_owned() } else { "Not connected".to_owned() },
-                ready: credential_protocol_ready,
-            }
-        }
-        section { class: "surface-card",
-            p { class: "card-eyebrow", "Secret-safe runtime health" }
-            h2 { "Process-local diagnostics" }
-            p { "Telemetry is off. Events use fixed codes, retain no payloads, and disappear when this process exits." }
-            div { class: "button-row",
-                button {
-                    class: "secondary-button",
-                    r#type: "button",
-                    onclick: move |_| {
-                        let get = refresh_services.get_diagnostic_snapshot();
-                        refresh_state.set(LocalDiagnosticsPageState::Loading);
-                        spawn(async move {
-                            refresh_state.set(match run_ui_blocking(move || get.execute()).await {
-                                Ok(Ok(snapshot)) => LocalDiagnosticsPageState::Ready(snapshot),
-                                Ok(Err(_)) | Err(_) => LocalDiagnosticsPageState::Failed,
-                            });
-                        });
-                    },
-                    "Refresh"
-                }
-                button {
-                    class: "secondary-button",
-                    r#type: "button",
-                    onclick: move |_| {
-                        let clear = clear_services.clear_diagnostics();
-                        let get = clear_services.get_diagnostic_snapshot();
-                        clear_state.set(LocalDiagnosticsPageState::Loading);
-                        spawn(async move {
-                            clear_state.set(match run_ui_blocking(move || {
-                                clear.execute(ClearDiagnosticsCommand {
-                                    confirmed: true,
-                                    intent: CLEAR_LOCAL_DIAGNOSTICS_INTENT.to_owned(),
-                                })?;
-                                get.execute()
-                            }).await {
-                                Ok(Ok(snapshot)) => LocalDiagnosticsPageState::Ready(snapshot),
-                                Ok(Err(_)) | Err(_) => LocalDiagnosticsPageState::Failed,
-                            });
-                        });
-                    },
-                    "Clear local events"
-                }
-            }
-            div { class: "diagnostic-grid",
-                CapabilityStatus { name: "Bounded event ring", state: diagnostic_summary, ready: diagnostics_ready }
-                CapabilityStatus { name: "Privacy boundary", state: "No persistence · no upload · no payloads".to_owned(), ready: true }
-                if diagnostic_rows.is_empty() && diagnostics_ready {
-                    article { class: "capability-row",
-                        span { class: "capability-dot ready" }
-                        div { strong { "No diagnostic events recorded" } p { "Runtime health is clean for this process." } }
-                    }
-                }
-                for (code, detail) in diagnostic_rows {
-                    article { class: "capability-row", key: "{code}",
-                        span { class: "capability-dot queued" }
-                        div { strong { "{code}" } p { "{detail}" } }
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn CapabilityStatus(name: &'static str, state: String, ready: bool) -> Element {
-    rsx! {
-        article { class: "capability-row",
-            span { class: if ready { "capability-dot ready" } else { "capability-dot queued" } }
-            div {
-                strong { "{name}" }
-                p { "{state}" }
-            }
-        }
-    }
-}
-
 #[component]
 fn SettingsPage(
     active_profile: WalletProfileView,
     lifecycle_wake: Signal<u64>,
     secret_mode: SecretModeController,
+    section: SettingsSection,
+    on_root_recovered: EventHandler<WalletProfileView>,
+    on_open_section: EventHandler<SettingsSection>,
     on_open_profile: EventHandler<MouseEvent>,
     on_open_diagnostics: EventHandler<MouseEvent>,
+    on_open_network_compatibility: EventHandler<MouseEvent>,
+    on_open_proof_service: EventHandler<MouseEvent>,
+    on_open_developer: EventHandler<MouseEvent>,
 ) -> Element {
     let services = consume_context::<WalletUiServices>();
     let brand = consume_context::<BrandProfile>();
@@ -11654,11 +8825,8 @@ fn SettingsPage(
         SecurityCapabilityState::Loading => rsx! {
             article { class: "settings-card surface-card", role: "status", aria_busy: "true",
                 div {
-                    p { class: "card-eyebrow", "Wallet protection" }
-                    h2 { "Checking custody capability" }
-                    p { "Reading the effective protection class from the composed adapter." }
+                    h2 { "Checking wallet protection…" }
                 }
-                span { class: "status-pill", "Loading" }
             }
         },
         SecurityCapabilityState::Ready(status) => {
@@ -11671,14 +8839,11 @@ fn SettingsPage(
             rsx! {
                 article { class: "settings-card surface-card",
                     div {
-                        p { class: "card-eyebrow", "Wallet protection" }
                         h2 { "{state} · {protection}" }
-                        p {
-                            if available {
-                                "This reports the effective adapter capability. Development-only protection is never a production custody claim."
-                            } else {
-                                "Production composition fails closed until a native Keychain or Keystore adapter is connected. Public profile metadata remains available."
-                            }
+                        if !available {
+                            p { "You can still view your profile." }
+                        } else if protection == "Development only" {
+                            p { "Development protection is for testing only." }
                         }
                     }
                     span {
@@ -11698,8 +8863,6 @@ fn SettingsPage(
                                 security_state.set(SecurityCapabilityState::Loading);
                                 spawn(async move {
                                     let state = status.state_name();
-                                    let rearm_after_success =
-                                        matches!(state, "Uninitialized" | "Locked");
                                     let result = run_ui_blocking(move || {
                                         match state {
                                             "Uninitialized" => Some(
@@ -11717,11 +8880,6 @@ fn SettingsPage(
                                         }
                                     })
                                     .await;
-                                    if rearm_after_success
-                                        && matches!(&result, Ok(Some(Ok(_))))
-                                    {
-                                        secret_mode.rearm();
-                                    }
                                     security_state.set(match result {
                                         Ok(Some(result)) => result.map_or_else(
                                             |error| {
@@ -11747,8 +8905,7 @@ fn SettingsPage(
         SecurityCapabilityState::Failed(message) => rsx! {
             article { class: "settings-card surface-card", role: "alert",
                 div {
-                    p { class: "card-eyebrow", "Wallet protection" }
-                    h2 { "Status unavailable" }
+                    h2 { "Wallet protection unavailable" }
                     p { "{message}" }
                 }
                 span { class: "status-pill", "Error" }
@@ -11763,13 +8920,7 @@ fn SettingsPage(
                 BackupReceiptState::Ready(receipt) => receipt,
                 BackupReceiptState::Loading | BackupReceiptState::Failed => None,
             };
-            let receipt_label = if receipt.is_some() {
-                "Backed up"
-            } else if supported {
-                "Available"
-            } else {
-                "Fail closed"
-            };
+            let receipt_label = backup_receipt_label(receipt.is_some(), supported);
             let busy = matches!(*backup_state.read(), PortableBackupUiState::Working(_));
             let can_export = supported
                 && status.state_name() != "Uninitialized"
@@ -11801,7 +8952,7 @@ fn SettingsPage(
                     }
                     if let Some(receipt) = receipt {
                         p { class: "form-hint",
-                            "Latest completed export: {ui::format_epoch_millis(receipt.completed_at_millis)}. The external document can still be moved or deleted outside {brand.product_name()}."
+                            "Latest recorded export: {ui::format_epoch_millis(receipt.completed_at_millis)}. This receipt does not prove that recovery was tested, and the external document can still be moved or deleted outside {brand.product_name()}."
                         }
                     } else if matches!(*backup_receipt.read(), BackupReceiptState::Failed) {
                         p { class: "form-hint", "Backup completion status could not be read." }
@@ -11900,9 +9051,11 @@ fn SettingsPage(
                                             })
                                             .await;
                                             let next = match package {
-                                                Ok(Ok(package)) => match services
-                                                    .portable_wallet_backup_documents
-                                                    .export(
+                                                Ok(Ok(package)) => {
+                                                    backup_state.set(PortableBackupUiState::Working(
+                                                        "Waiting for a location to save the encrypted document",
+                                                    ));
+                                                    match services.portable_wallet_backup_documents.export(
                                                         PortableWalletBackupDocumentKind::CompleteWallet,
                                                         &package,
                                                     )
@@ -11929,11 +9082,14 @@ fn SettingsPage(
                                                         }
                                                     }
                                                     Err(PortableWalletBackupDocumentError::Cancelled) => {
-                                                        PortableBackupUiState::Cancelled
+                                                        PortableBackupUiState::Cancelled(
+                                                            "Export cancelled. Your Export backup task is still selected, and no export receipt was recorded.",
+                                                        )
                                                     }
                                                     Err(error) => PortableBackupUiState::Failed(
                                                         error.to_string(),
                                                     ),
+                                                }
                                                 },
                                                 Ok(Err(error)) => PortableBackupUiState::Failed(
                                                     error.to_string(),
@@ -12023,7 +9179,7 @@ fn SettingsPage(
                                                                     confirmed: true,
                                                                 },
                                                             })
-                                                            .map_err(|error| error.to_string())?;
+                                                            .map_err(|error| portable_backup_recovery_error_message(&error))?;
                                                         let status = services
                                                             .get_wallet_security_status
                                                             .execute(WalletProfileSecurityCommand {
@@ -12039,7 +9195,9 @@ fn SettingsPage(
                                                     }
                                                 }
                                                 Err(PortableWalletBackupDocumentError::Cancelled) => {
-                                                    backup_state.set(PortableBackupUiState::Cancelled);
+                                                    backup_state.set(PortableBackupUiState::Cancelled(
+                                                        "Document selection cancelled. Your legacy recovery task is still selected; no custody state was changed.",
+                                                    ));
                                                     return;
                                                 }
                                                 Err(error) => Err(error.to_string()),
@@ -12082,14 +9240,14 @@ fn SettingsPage(
                             div { class: "result success backup-celebration", role: "status", aria_live: "polite",
                                 span { class: "empty-state__mark", aria_hidden: "true", "✓" }
                                 div {
-                                    strong { "Backup complete" }
+                                    strong { "Backup document exported" }
                                     p { "Encrypted complete wallet backup saved at {ui::format_epoch_millis(receipt.completed_at_millis)}." }
-                                    small { "{brand.product_name()} recorded this export, but cannot guarantee that the external document remains available." }
+                                    small { "{brand.product_name()}: {BACKUP_EXPORT_EVIDENCE}" }
                                 }
                             }
                         },
-                        PortableBackupUiState::Cancelled => rsx! {
-                            div { class: "result", role: "status", p { "Document selection cancelled. No custody state was changed." } }
+                        PortableBackupUiState::Cancelled(message) => rsx! {
+                            div { class: "result", role: "status", p { "{message}" } }
                         },
                         PortableBackupUiState::Failed(message) => rsx! {
                             div { class: "result error", role: "alert", p { "{message}" } }
@@ -12100,50 +9258,99 @@ fn SettingsPage(
         }
         SecurityCapabilityState::Loading | SecurityCapabilityState::Failed(_) => rsx! {},
     };
-
+    #[cfg(feature = "preprod-observation")]
+    let root_recovery_card = match security.read().clone() {
+        SecurityCapabilityState::Ready(status)
+            if status.state_name() == "Uninitialized"
+                && services.wallet_root_recovery.is_some() =>
+        {
+            let profile = active_profile.clone();
+            rsx! {
+                WalletRootRecoveryForm {
+                    profile,
+                    lifecycle_wake,
+                    on_recovered: on_root_recovered,
+                }
+            }
+        }
+        SecurityCapabilityState::Loading
+        | SecurityCapabilityState::Ready(_)
+        | SecurityCapabilityState::Failed(_) => rsx! {},
+    };
+    #[cfg(not(feature = "preprod-observation"))]
+    let root_recovery_card = {
+        let _ = on_root_recovered;
+        rsx! {}
+    };
+    #[cfg(feature = "standalone-deployment-profile")]
+    let deployment_profile_card = rsx! { DeploymentProfileCard {} };
+    #[cfg(not(feature = "standalone-deployment-profile"))]
+    let deployment_profile_card = rsx! {};
+    let screen_id = settings_screen_id(section);
+    let view_state = match section {
+        SettingsSection::Security | SettingsSection::Backup | SettingsSection::Recovery => {
+            match &*security.read() {
+                SecurityCapabilityState::Loading => "loading",
+                SecurityCapabilityState::Ready(_) => "ready",
+                SecurityCapabilityState::Failed(_) => "error",
+            }
+        }
+        SettingsSection::Hub | SettingsSection::Preferences | SettingsSection::About => "ready",
+    };
     rsx! {
-        section { class: "page-heading",
-            p { class: "eyebrow", "Local controls" }
-            h1 { "Settings" }
-            p { "Security-sensitive settings appear only when their application ports and platform adapters are available." }
+        div { class: "settings-page", "data-screen": "{screen_id}", "data-view-state": "{view_state}",
+            if section == SettingsSection::Hub {
+                SettingsTasks {
+                    on_open_section, on_open_diagnostics, on_open_network_compatibility, on_open_developer,
+                    on_open_proof_service,
+                }
+            }
+            if section == SettingsSection::Preferences {
+                article { class: "settings-card surface-card",
+                    div {
+                        p { class: "card-eyebrow", "Profile" }
+                        h2 { "{active_profile.display_name}" }
+                    }
+                    button {
+                        class: "secondary-action",
+                        r#type: "button",
+                        onclick: move |event| on_open_profile.call(event),
+                        "Open profile page"
+                    }
+                }
+            }
+            if section == SettingsSection::Security {
+                {security_card}
+            }
+            if section == SettingsSection::Backup {
+                {backup_card}
+            }
+            if section == SettingsSection::Recovery {
+                {root_recovery_card}
+                article { class: "settings-card surface-card",
+                    h2 { "Restore only into an empty wallet" }
+                    p { "Complete-wallet restore is available during first-run setup. Legacy recovery restores only older custody keys into this exact empty profile and never overwrites or merges an initialized wallet." }
+                }
+            }
+            if section == SettingsSection::Preferences {
+                {deployment_profile_card}
+                SessionPrivacyCard { secret_mode }
+            }
+            if section == SettingsSection::About {
+                SettingsAbout {}
+            }
         }
-        article { class: "settings-card surface-card",
-            div {
-                p { class: "card-eyebrow", "Profile" }
-                h2 { "{active_profile.display_name}" }
-                p { "Public profile metadata and active selection are persisted. Seeds and keys are never part of this record." }
-            }
-            button {
-                class: "secondary-action",
-                r#type: "button",
-                onclick: move |event| on_open_profile.call(event),
-                "Open profile page"
-            }
-        }
-        {security_card}
-        {backup_card}
-        article { class: "settings-card surface-card",
-            div {
-                p { class: "card-eyebrow", "Privacy" }
-                h2 { "Local-first · telemetry off" }
-                p { "No analytics or remote-storage adapter is active. Development simulation is local and production chain/identity adapters remain explicit capabilities." }
-            }
-            span { class: "status-pill success", "Enforced" }
-        }
-        article { class: "settings-card surface-card",
-            div {
-                p { class: "card-eyebrow", "About" }
-                h2 { "Diagnostics" }
-                p { "Review composed capabilities and bounded local runtime health without exposing wallet payloads." }
-            }
-            button {
-                class: "secondary-action",
-                r#type: "button",
-                aria_label: "Open diagnostics",
-                onclick: move |event| on_open_diagnostics.call(event),
-                "Open diagnostics"
-            }
-        }
+    }
+}
+
+const fn settings_screen_id(section: SettingsSection) -> &'static str {
+    match section {
+        SettingsSection::Hub => "settings-hub",
+        SettingsSection::Security => "settings-security",
+        SettingsSection::Backup => "settings-backup",
+        SettingsSection::Recovery => "settings-recovery",
+        SettingsSection::Preferences => "settings-preferences",
+        SettingsSection::About => "settings-about",
     }
 }
 
@@ -12156,58 +9363,6 @@ fn security_action_label(status: WalletSecurityStatusView) -> &'static str {
     }
 }
 
-#[component]
-fn ProfilePage(
-    active_profile: WalletProfileView,
-    on_selected: EventHandler<WalletProfileView>,
-) -> Element {
-    let services = consume_context::<WalletUiServices>();
-    let mut profiles = use_signal(|| ProfileListState::Loading);
-    use_effect(move || {
-        let service = services.list_wallet_profiles();
-        spawn(async move {
-            let result = run_ui_blocking(move || service.execute()).await;
-            profiles.set(match result {
-                Ok(Ok(profiles)) => ProfileListState::Ready(profiles),
-                Ok(Err(error)) => ProfileListState::Failed(error.to_string()),
-                Err(error) => ProfileListState::Failed(error.to_string()),
-            });
-        });
-    });
-
-    let content = match profiles.read().clone() {
-        ProfileListState::Loading => rsx! {
-            section { class: "gateway-state surface-card", role: "status", aria_busy: "true",
-                span { class: "loading-mark", aria_hidden: "true" }
-                strong { "Loading profiles" }
-            }
-        },
-        ProfileListState::Ready(loaded) => rsx! {
-            ProfileManager {
-                profiles: loaded,
-                active_profile_id: Some(active_profile.id),
-                onboarding: false,
-                on_selected,
-            }
-        },
-        ProfileListState::Failed(message) => rsx! {
-            section { class: "result error", role: "alert",
-                strong { "Profiles could not be loaded" }
-                p { "{message}" }
-            }
-        },
-    };
-
-    rsx! {
-        section { class: "page-heading profile-heading",
-            p { class: "eyebrow", "Wallet profile" }
-            h1 { "Manage profiles" }
-            p { "Choose the active public wallet context or add another. Account keys, DIDs, and credentials remain behind separate protected capabilities." }
-        }
-        {content}
-    }
-}
-
 // Inline Lucide icons retained from the reviewed prototype shell. Lucide's ISC
 // notice is reproduced in THIRD_PARTY_NOTICES.md.
 const LUCIDE_HOME: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>"#;
@@ -12217,12 +9372,80 @@ const LUCIDE_ACTIVITY: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="
 const LUCIDE_SCAN_LINE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/></svg>"#;
 const LUCIDE_RECEIVE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>"#;
 const LUCIDE_SEND: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>"#;
-const LUCIDE_EYE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.06 12.35a1 1 0 0 1 0-.7C3.73 7.6 7.7 5 12 5c4.3 0 8.27 2.6 9.94 6.65a1 1 0 0 1 0 .7C20.27 16.4 16.3 19 12 19c-4.3 0-8.27-2.6-9.94-6.65"/><circle cx="12" cy="12" r="3"/></svg>"#;
-const LUCIDE_EYE_OFF: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2 2 20 20"/><path d="M6.71 6.71C4.9 7.9 3.52 9.6 2.66 11.65a1 1 0 0 0 0 .7C4.33 16.4 8.3 19 12.6 19c1.3 0 2.56-.24 3.72-.68"/><path d="M10.73 5.08A9 9 0 0 1 12.6 5c4.3 0 8.27 2.6 9.94 6.65a1 1 0 0 1 0 .7 11.1 11.1 0 0 1-2.1 3.18"/><path d="M14.72 14.72A3 3 0 0 1 10.48 10.48"/></svg>"#;
+
+// Transfer mode icons use the same NIGHT crescent. The quiet shield outline
+// distinguishes the private route without suggesting that DUST is sent.
+const SEND_PUBLIC_NIGHT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M14.5 5.7a6.6 6.6 0 1 0 3.8 11.5 7 7 0 0 1-3.8-11.5Z"/></svg>"#;
+const SEND_SHIELDED_NIGHT_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 20 6v5.6c0 4.9-3 8.1-8 9.9-5-1.8-8-5-8-9.9V6l8-3.5Z"/><path d="M13.5 7a5 5 0 1 0 2.9 8.7A5.3 5.3 0 0 1 13.5 7Z"/></svg>"#;
+const SEND_BACK_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"#;
+const SEND_REVIEW_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>"#;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destructive_credential_removal_requires_confirmation_and_an_idle_worker() {
+        assert!(!credential_removal_enabled(false, false));
+        assert!(credential_removal_enabled(false, true));
+        assert!(!credential_removal_enabled(true, true));
+    }
+
+    #[cfg(feature = "preprod-observation")]
+    #[test]
+    fn owner_root_input_is_redacted_and_cleared_by_cancel_or_take() {
+        let secret = "31".repeat(32);
+        let mut input = WalletRootInput::new(secret.clone());
+        assert_eq!(format!("{input:?}"), "WalletRootInput([REDACTED])");
+        assert!(!format!("{input:?}").contains(&secret));
+        input.clear();
+        assert!(input.is_empty());
+
+        let mut input = WalletRootInput::new(secret);
+        let taken = input.take();
+        assert_eq!(taken.len(), 64);
+        assert!(input.is_empty());
+    }
+
+    #[test]
+    fn observation_profile_never_admits_wallet_write_actions() {
+        assert!(!wallet_write_actions_available(true));
+        assert!(wallet_write_actions_available(false));
+    }
+
+    #[test]
+    fn observation_profile_finishes_only_an_installed_recovered_account() {
+        assert!(!wallet_account_activation_available(
+            true,
+            true,
+            "Uninitialized",
+            false,
+            false,
+        ));
+        assert!(wallet_account_activation_available(
+            true, true, "Locked", false, false,
+        ));
+        assert!(wallet_account_activation_available(
+            true, true, "Unlocked", false, false,
+        ));
+        assert!(!wallet_account_activation_available(
+            true, true, "Unlocked", true, false,
+        ));
+        assert!(wallet_account_activation_available(
+            false,
+            true,
+            "Uninitialized",
+            false,
+            false,
+        ));
+        assert!(!wallet_account_activation_available(
+            false,
+            true,
+            "Uninitialized",
+            false,
+            true,
+        ));
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
@@ -12247,11 +9470,17 @@ mod tests {
     fn asynchronous_wallet_operations_are_polled_off_the_caller_thread() {
         let caller = std::thread::current().id();
 
-        let worker =
-            futures::executor::block_on(run_ui_future(async move { std::thread::current().id() }))
-                .expect("worker future");
+        let (worker, reactor_available) = futures::executor::block_on(run_ui_future(async move {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            (
+                std::thread::current().id(),
+                tokio::runtime::Handle::try_current().is_ok(),
+            )
+        }))
+        .expect("worker future");
 
         assert_ne!(worker, caller);
+        assert!(reactor_available);
     }
 
     #[test]
@@ -12267,10 +9496,23 @@ mod tests {
     }
 
     #[test]
+    fn identity_scan_admission_rejects_busy_pending_and_late_results() {
+        assert!(identity_scan_is_admitted(false, false));
+        assert!(!identity_scan_is_admitted(true, false));
+        assert!(!identity_scan_is_admitted(false, true));
+        assert!(!identity_scan_is_admitted(true, true));
+    }
+
+    #[test]
     fn primary_navigation_matches_the_reviewed_wallet_shell() {
         let labels = PRIMARY_DESTINATIONS.map(PrimaryDestination::label);
 
         assert_eq!(labels, ["Home", "Wallet", "Documents", "Activity"]);
+        assert_eq!(
+            PRIMARY_DESTINATIONS.map(PrimaryDestination::accessibility_id),
+            ["nav-home", "nav-wallet", "nav-documents", "nav-activity"]
+        );
+        assert!(BASE_STYLES.contains("min-height: 3.6rem;"));
     }
 
     #[test]
@@ -12288,27 +9530,69 @@ mod tests {
 
     #[cfg(feature = "ui-profile-dev")]
     #[test]
-    fn developer_capabilities_are_a_bounded_secondary_route() {
-        assert_eq!(Route::Developer.title(), "Developer capabilities");
-        assert_eq!(Route::Developer.primary(), None);
-        assert!(!route_forces_screen_privacy(Route::Developer));
+    fn developer_tools_are_focused_secondary_routes_without_primary_navigation() {
+        let developer_routes = [
+            Route::Developer,
+            Route::DeveloperManifest,
+            Route::DeveloperProofBenchmark,
+            Route::DeveloperDiagnostics,
+        ];
+        assert_eq!(Route::Developer.title(), "Developer tools");
+        assert!(
+            developer_routes
+                .into_iter()
+                .all(|route| { route.primary().is_none() && is_developer_route(route) })
+        );
 
         let mut navigation = RouteStack::default();
         navigation.push(Route::Developer);
-        assert_eq!(navigation.current(), Route::Developer);
+        navigation.push(Route::DeveloperProofBenchmark);
+        assert_eq!(
+            navigation.routes,
+            vec![
+                Route::Home,
+                Route::Developer,
+                Route::DeveloperProofBenchmark
+            ]
+        );
         assert!(navigation.pop());
-        assert_eq!(navigation.current(), Route::Home);
+        assert_eq!(navigation.current(), Route::Developer);
+
+        navigation.push(Route::DeveloperManifest);
+        navigation.replace_secondary(Route::DeveloperDiagnostics);
+        assert_eq!(
+            navigation.routes,
+            vec![Route::Home, Route::Developer, Route::DeveloperDiagnostics]
+        );
+        assert!(navigation.pop());
+        assert_eq!(navigation.current(), Route::Developer);
     }
 
     #[cfg(feature = "ui-profile-demo")]
     #[test]
     fn demo_profile_has_a_closed_order_and_three_explicit_review_boundaries() {
-        assert_eq!(DEMO_BOOTSTRAP_ACTIONS.len(), 9);
-        assert_eq!(DEMO_SAFE_SETUP_ACTIONS.len(), 6);
-        assert_eq!(DEMO_SAFE_SETUP_ACTIONS[0], DemoBootstrapAction::Profile);
         assert_eq!(
-            DEMO_SAFE_SETUP_ACTIONS[5],
-            DemoBootstrapAction::SimulatedFunding
+            DEMO_SAFE_SETUP_ACTIONS,
+            [
+                DemoBootstrapAction::Profile,
+                DemoBootstrapAction::Protection,
+                DemoBootstrapAction::Account,
+                DemoBootstrapAction::ManagedDid,
+                DemoBootstrapAction::SimulatedFunding,
+            ]
+        );
+        assert_eq!(
+            DEMO_BOOTSTRAP_ACTIONS,
+            [
+                DemoBootstrapAction::Profile,
+                DemoBootstrapAction::Protection,
+                DemoBootstrapAction::Account,
+                DemoBootstrapAction::ManagedDid,
+                DemoBootstrapAction::SimulatedFunding,
+                DemoBootstrapAction::CredentialOffer,
+                DemoBootstrapAction::LoginRequest,
+                DemoBootstrapAction::PresentationRequest,
+            ]
         );
         assert_eq!(
             DEMO_BOOTSTRAP_ACTIONS
@@ -12364,7 +9648,7 @@ mod tests {
             "review".to_owned(),
         );
         state.update(
-            DemoBootstrapAction::InboxFixture,
+            DemoBootstrapAction::SimulatedFunding,
             DemoActionPhase::Failed,
             "retry".to_owned(),
         );
@@ -12378,7 +9662,7 @@ mod tests {
             DemoActionPhase::ReviewRequired
         );
         assert_eq!(
-            state.progress(DemoBootstrapAction::InboxFixture).phase,
+            state.progress(DemoBootstrapAction::SimulatedFunding).phase,
             DemoActionPhase::Failed
         );
         assert!(
@@ -12476,11 +9760,636 @@ mod tests {
     }
 
     #[test]
-    fn demo_review_notice_exposes_only_the_existing_pending_dismiss_path() {
-        assert!(identity_request_dismiss_is_visible(true, true));
-        assert!(!identity_request_dismiss_is_visible(true, false));
-        assert!(!identity_request_dismiss_is_visible(false, true));
-        assert!(!identity_request_dismiss_is_visible(false, false));
+    fn issuance_failure_releases_the_route_after_cleanup_or_proved_no_session() {
+        assert!(!credential_issuance_cleanup_allows_release(&Err(
+            CredentialIssuanceError::InvalidState
+        )));
+        assert!(!credential_issuance_cleanup_allows_release(&Err(
+            CredentialIssuanceError::ActivityCapacityExhausted
+        )));
+        for error in [
+            CredentialIssuanceError::NotFound,
+            CredentialIssuanceError::Unavailable,
+            CredentialIssuanceError::Protocol(
+                oxid_protocol_application::IssuanceProtocolError::InvalidOffer,
+            ),
+        ] {
+            assert!(credential_issuance_cleanup_allows_release(&Err(error)));
+        }
+    }
+
+    #[test]
+    fn uncertain_cleanup_retains_imported_or_manual_review_admission_lock() {
+        fn assert_retained(
+            cleanup: Result<
+                Result<CredentialIssuanceView, CredentialIssuanceError>,
+                UiBlockingTaskError,
+            >,
+            mut pending: Option<PendingIdentityRequest>,
+            mut manual_review_lock: bool,
+            expected_route: Option<Route>,
+        ) {
+            let mut prepared = Some("prepared credential review".to_owned());
+            let mut consent = true;
+
+            assert!(!apply_failed_credential_acceptance_state(
+                &cleanup,
+                &mut pending,
+                &mut manual_review_lock,
+                &mut prepared,
+                &mut consent,
+            ));
+
+            assert!(!consent, "failed acceptance must clear prior consent");
+            assert_eq!(prepared.as_deref(), Some("prepared credential review"));
+            assert_eq!(
+                retained_identity_review_route(&pending, manual_review_lock),
+                expected_route
+            );
+            assert!(!identity_request_admits_new_link(
+                pending.is_some(),
+                manual_review_lock,
+            ));
+        }
+
+        let imported_marker = || {
+            Some(PendingIdentityRequest {
+                kind: IdentityRequestKind::CredentialIssuance,
+                request_uri: String::new(),
+            })
+        };
+        for cleanup in [
+            Ok(Err(CredentialIssuanceError::InvalidState)),
+            Err(UiBlockingTaskError::WorkerFailed),
+        ] {
+            assert_retained(
+                cleanup,
+                imported_marker(),
+                false,
+                Some(Route::CredentialRequest),
+            );
+        }
+        for cleanup in [
+            Ok(Err(CredentialIssuanceError::InvalidState)),
+            Err(UiBlockingTaskError::WorkerFailed),
+        ] {
+            assert_retained(cleanup, None, true, Some(Route::CredentialRequest));
+        }
+    }
+
+    #[test]
+    fn unavailable_cleanup_releases_imported_and_manual_review_without_restart() {
+        for cleanup_error in [
+            CredentialIssuanceError::NotFound,
+            CredentialIssuanceError::Unavailable,
+            CredentialIssuanceError::Protocol(
+                oxid_protocol_application::IssuanceProtocolError::InvalidOffer,
+            ),
+        ] {
+            for imported in [true, false] {
+                let mut pending = imported.then(|| PendingIdentityRequest {
+                    kind: IdentityRequestKind::CredentialIssuance,
+                    request_uri: String::new(),
+                });
+                let mut manual_review_lock = !imported;
+                let mut prepared = Some("prepared credential review".to_owned());
+                let mut consent = true;
+                let cleanup = Ok(Err(cleanup_error.clone()));
+
+                assert!(apply_failed_credential_acceptance_state(
+                    &cleanup,
+                    &mut pending,
+                    &mut manual_review_lock,
+                    &mut prepared,
+                    &mut consent,
+                ));
+                assert!(pending.is_none());
+                assert!(!manual_review_lock);
+                assert!(prepared.is_none());
+                assert!(!consent);
+                assert!(identity_request_admits_new_link(false, false));
+                assert_eq!(
+                    retained_identity_review_route(&pending, manual_review_lock),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn leave_review_treats_unavailable_list_and_missing_refusal_as_no_session() {
+        struct UnavailableList;
+        impl ListCredentialIssuancesUseCase for UnavailableList {
+            fn execute(
+                &self,
+                _: CredentialIssuanceProfileQuery,
+            ) -> Result<Vec<CredentialIssuanceView>, CredentialIssuanceError> {
+                Err(CredentialIssuanceError::Unavailable)
+            }
+        }
+
+        struct AwaitingList;
+        impl ListCredentialIssuancesUseCase for AwaitingList {
+            fn execute(
+                &self,
+                _: CredentialIssuanceProfileQuery,
+            ) -> Result<Vec<CredentialIssuanceView>, CredentialIssuanceError> {
+                Ok(vec![CredentialIssuanceView {
+                    id: "issuance-missing".to_owned(),
+                    issuer: "https://issuer.example".to_owned(),
+                    configuration_ids: vec!["DigitalPassport".to_owned()],
+                    display_names: vec!["Digital Passport".to_owned()],
+                    state: "awaiting_consent".to_owned(),
+                    credential_id: None,
+                    failure_code: None,
+                }])
+            }
+        }
+
+        struct MissingRefusal;
+        impl RefuseCredentialIssuanceUseCase for MissingRefusal {
+            fn execute(
+                &self,
+                _: RefuseCredentialIssuanceCommand,
+            ) -> Result<CredentialIssuanceView, CredentialIssuanceError> {
+                Err(CredentialIssuanceError::NotFound)
+            }
+        }
+
+        assert_eq!(
+            discard_open_credential_issuance_reviews(
+                &UnavailableList,
+                &MissingRefusal,
+                "profile-1",
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            discard_open_credential_issuance_reviews(&AwaitingList, &MissingRefusal, "profile-1"),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn leave_review_discards_failed_and_unknown_issuances_once_and_reports_errors() {
+        fn review(id: &str, state: &str) -> CredentialIssuanceView {
+            CredentialIssuanceView {
+                id: id.to_owned(),
+                issuer: "https://issuer.example".to_owned(),
+                configuration_ids: vec!["DigitalPassport".to_owned()],
+                display_names: vec!["Digital Passport".to_owned()],
+                state: state.to_owned(),
+                credential_id: None,
+                failure_code: None,
+            }
+        }
+
+        struct TerminalList;
+        impl ListCredentialIssuancesUseCase for TerminalList {
+            fn execute(
+                &self,
+                _: CredentialIssuanceProfileQuery,
+            ) -> Result<Vec<CredentialIssuanceView>, CredentialIssuanceError> {
+                Ok(vec![
+                    review("issuance-failed", "failed"),
+                    review("issuance-unknown", "outcome_unknown"),
+                    review("issuance-refused", "refused"),
+                    review("issuance-succeeded", "succeeded"),
+                ])
+            }
+        }
+
+        struct RecordingRefusal {
+            calls: std::sync::Mutex<Vec<String>>,
+            fail: bool,
+        }
+        impl RefuseCredentialIssuanceUseCase for RecordingRefusal {
+            fn execute(
+                &self,
+                command: RefuseCredentialIssuanceCommand,
+            ) -> Result<CredentialIssuanceView, CredentialIssuanceError> {
+                self.calls
+                    .lock()
+                    .expect("test refusal calls")
+                    .push(command.issuance_id.clone());
+                if self.fail {
+                    return Err(CredentialIssuanceError::InvalidState);
+                }
+                let state = if command.issuance_id == "issuance-failed" {
+                    "failed"
+                } else {
+                    "outcome_unknown"
+                };
+                Ok(review(&command.issuance_id, state))
+            }
+        }
+
+        let refusal = RecordingRefusal {
+            calls: std::sync::Mutex::new(Vec::new()),
+            fail: false,
+        };
+        assert_eq!(
+            discard_open_credential_issuance_reviews(&TerminalList, &refusal, "profile-1"),
+            Ok(())
+        );
+        assert_eq!(
+            *refusal.calls.lock().expect("test refusal calls"),
+            ["issuance-failed", "issuance-unknown"],
+            "terminal historical states use the idempotent refusal path exactly once"
+        );
+
+        let failing_refusal = RecordingRefusal {
+            calls: std::sync::Mutex::new(Vec::new()),
+            fail: true,
+        };
+        assert_eq!(
+            discard_open_credential_issuance_reviews(&TerminalList, &failing_refusal, "profile-1"),
+            Err(credential_issuance_message(
+                CredentialIssuanceError::InvalidState
+            ))
+        );
+        assert_eq!(
+            *failing_refusal.calls.lock().expect("test refusal calls"),
+            ["issuance-failed"],
+            "cleanup stops and surfaces refusal failures"
+        );
+    }
+
+    #[test]
+    fn manual_preparation_reserves_before_await_and_pins_credential_review_content() {
+        let pending = None;
+        let mut manual_review_lock = false;
+        let active_route = Route::CredentialRequest;
+        let content_before_reservation =
+            retained_identity_review_route(&pending, manual_review_lock).unwrap_or(active_route);
+
+        let reserved =
+            reserve_manual_credential_review_admission_lock_value(&mut manual_review_lock, false);
+
+        assert!(reserved, "manual preparation must reserve synchronously");
+        assert!(pending.is_none(), "manual review must not create a marker");
+        assert_eq!(content_before_reservation, Route::CredentialRequest);
+        assert_eq!(
+            retained_identity_review_route(&pending, manual_review_lock),
+            Some(Route::CredentialRequest),
+        );
+        assert_eq!(
+            retained_identity_review_route(&pending, manual_review_lock).unwrap_or(active_route),
+            content_before_reservation,
+            "lock acquisition must not remount the Credentials page",
+        );
+        assert!(!identity_request_admits_new_link(
+            pending.is_some(),
+            manual_review_lock,
+        ));
+    }
+
+    #[test]
+    fn credential_preview_duplicate_click_is_single_flight_and_cannot_release_the_winner() {
+        let mut action = CredentialIssuanceAction::Idle;
+        let pending = None;
+        let mut manual_review_lock = false;
+
+        assert!(begin_credential_issuance_action_value(
+            &mut action,
+            CredentialIssuanceAction::Previewing,
+        ));
+        let winning_reservation =
+            reserve_credential_preview_review_admission_value(&pending, &mut manual_review_lock);
+        assert_eq!(winning_reservation, Some(true));
+        assert!(manual_review_lock);
+
+        assert!(!begin_credential_issuance_action_value(
+            &mut action,
+            CredentialIssuanceAction::Previewing,
+        ));
+        assert!(
+            !reserve_manual_credential_review_admission_lock_value(&mut manual_review_lock, false,),
+            "an already-held manual reservation must reject a duplicate",
+        );
+        assert!(
+            !release_manual_credential_review_after_confirmed_prepare_failure_value(
+                &mut manual_review_lock,
+                false,
+            ),
+            "an unadmitted duplicate completion must not release the winning lock",
+        );
+        assert!(manual_review_lock);
+        assert!(credential_review_escape_is_visible(
+            &pending,
+            manual_review_lock,
+        ));
+    }
+
+    #[test]
+    fn credential_preview_admission_rejects_other_request_kinds_but_preserves_imported_issuance() {
+        for kind in [
+            IdentityRequestKind::SelfIssuedAuthentication,
+            IdentityRequestKind::CredentialPresentation,
+        ] {
+            let mut action = CredentialIssuanceAction::Idle;
+            let pending = Some(PendingIdentityRequest {
+                kind,
+                request_uri: "openid://pending-review".to_owned(),
+            });
+            let mut manual_review_lock = false;
+
+            assert!(begin_credential_issuance_action_value(
+                &mut action,
+                CredentialIssuanceAction::Previewing,
+            ));
+            assert_eq!(
+                reserve_credential_preview_review_admission_value(
+                    &pending,
+                    &mut manual_review_lock,
+                ),
+                None,
+            );
+            action = CredentialIssuanceAction::Idle;
+            assert_eq!(action, CredentialIssuanceAction::Idle);
+            assert!(!manual_review_lock);
+            assert_eq!(
+                pending.as_ref().map(|request| request.request_uri.as_str()),
+                Some("openid://pending-review"),
+            );
+        }
+
+        let imported = Some(PendingIdentityRequest {
+            kind: IdentityRequestKind::CredentialIssuance,
+            request_uri: "openid-credential-offer://private".to_owned(),
+        });
+        let mut manual_review_lock = false;
+        assert_eq!(
+            reserve_credential_preview_review_admission_value(&imported, &mut manual_review_lock,),
+            Some(false),
+            "the imported issuance marker remains the review owner",
+        );
+        assert!(!manual_review_lock);
+    }
+
+    #[test]
+    fn only_awaiting_credential_review_blocks_offer_replacement() {
+        let review = |state: &str| CredentialIssuanceView {
+            id: format!("issuance-{state}"),
+            issuer: "https://issuer.example".to_owned(),
+            configuration_ids: vec!["DigitalPassport".to_owned()],
+            display_names: vec!["Digital Passport".to_owned()],
+            state: state.to_owned(),
+            credential_id: None,
+            failure_code: None,
+        };
+        let awaiting = review("awaiting_consent");
+        let issuing = review("issuing");
+        let succeeded = review("succeeded");
+        let refused = review("refused");
+        let failed = review("failed");
+        let expired = review("expired");
+        let unknown = review("outcome_unknown");
+
+        assert!(credential_issuance_review_blocks_replacement(Some(
+            &awaiting
+        )));
+        assert!(!credential_issuance_review_blocks_replacement(Some(
+            &succeeded
+        )));
+        assert!(!credential_issuance_review_blocks_replacement(Some(
+            &refused
+        )));
+        assert!(!credential_issuance_review_blocks_replacement(None));
+        assert!(!credential_issuance_review_is_terminal(Some(&awaiting)));
+        assert!(!credential_issuance_review_is_terminal(Some(&issuing)));
+        assert!(credential_issuance_review_is_terminal(Some(&succeeded)));
+        assert!(credential_issuance_review_is_terminal(Some(&refused)));
+        assert!(credential_issuance_review_is_terminal(Some(&failed)));
+        assert!(credential_issuance_review_is_terminal(Some(&expired)));
+        assert!(credential_issuance_review_is_terminal(Some(&unknown)));
+        assert!(!credential_issuance_review_is_terminal(None));
+    }
+
+    #[test]
+    fn credential_issuance_terminal_states_have_distinct_safe_actions() {
+        assert_eq!(
+            credential_issuance_terminal_heading("refused"),
+            "Credential offer refused"
+        );
+        assert!(credential_issuance_terminal_note("expired").contains("fresh offer"));
+        assert!(
+            credential_issuance_terminal_note("outcome_unknown")
+                .contains("Do not accept the offer again")
+        );
+        assert_ne!(
+            credential_issuance_terminal_heading("failed"),
+            credential_issuance_terminal_heading("succeeded")
+        );
+    }
+
+    #[test]
+    fn confirmed_manual_prepare_failure_releases_reservation_but_uncertainty_retains_it() {
+        let mut manual_review_lock = false;
+        let reserved =
+            reserve_manual_credential_review_admission_lock_value(&mut manual_review_lock, false);
+        assert!(reserved);
+        assert!(manual_review_lock);
+
+        // A worker failure is uncertain: do not invoke the confirmed-failure
+        // release and keep ingress closed.
+        assert_eq!(
+            retained_identity_review_route(&None, manual_review_lock),
+            Some(Route::CredentialRequest)
+        );
+        assert!(!identity_request_admits_new_link(false, manual_review_lock));
+
+        assert!(
+            release_manual_credential_review_after_confirmed_prepare_failure_value(
+                &mut manual_review_lock,
+                reserved,
+            )
+        );
+        assert!(!manual_review_lock);
+        assert_eq!(
+            retained_identity_review_route(&None, manual_review_lock),
+            None
+        );
+        assert!(identity_request_admits_new_link(false, manual_review_lock));
+
+        let mut imported_review_lock = false;
+        assert!(!reserve_manual_credential_review_admission_lock_value(
+            &mut imported_review_lock,
+            true,
+        ));
+        assert!(
+            !release_manual_credential_review_after_confirmed_prepare_failure_value(
+                &mut imported_review_lock,
+                false,
+            ),
+            "imported marker behavior must remain separate",
+        );
+    }
+
+    #[test]
+    fn confirmed_acceptance_cleanup_releases_imported_and_manual_review_state() {
+        let cleanup = Ok(Ok(CredentialIssuanceView {
+            id: "issuance-cleaned".to_owned(),
+            issuer: "https://issuer.example".to_owned(),
+            configuration_ids: vec!["DigitalPassport".to_owned()],
+            display_names: vec!["Digital Passport".to_owned()],
+            state: "refused".to_owned(),
+            credential_id: None,
+            failure_code: None,
+        }));
+
+        for imported in [true, false] {
+            let mut pending = imported.then(|| PendingIdentityRequest {
+                kind: IdentityRequestKind::CredentialIssuance,
+                request_uri: String::new(),
+            });
+            let mut manual_review_lock = !imported;
+            let mut prepared = Some("prepared credential review".to_owned());
+            let mut consent = true;
+
+            assert!(apply_failed_credential_acceptance_state(
+                &cleanup,
+                &mut pending,
+                &mut manual_review_lock,
+                &mut prepared,
+                &mut consent,
+            ));
+            assert!(pending.is_none());
+            assert!(!manual_review_lock);
+            assert!(prepared.is_none());
+            assert!(!consent);
+            assert!(identity_request_admits_new_link(
+                pending.is_some(),
+                manual_review_lock,
+            ));
+            assert_eq!(
+                retained_identity_review_route(&pending, manual_review_lock),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_clear_releases_manual_credential_review_admission_lock() {
+        let mut pending = None;
+        let mut manual_review_lock = true;
+
+        clear_credential_issuance_review_admission_value(&mut pending, &mut manual_review_lock);
+
+        assert!(pending.is_none());
+        assert!(!manual_review_lock);
+        assert!(identity_request_admits_new_link(
+            pending.is_some(),
+            manual_review_lock,
+        ));
+    }
+
+    #[test]
+    fn imported_credential_offer_is_never_rendered_and_is_cleared_after_prepare_or_dismissal() {
+        let raw_offer = "openid-credential-offer://?credential_offer=do_not_render";
+        let mut draft = CredentialOfferDraft::default();
+
+        draft.import(raw_offer.to_owned());
+
+        assert!(draft.has_imported_offer());
+        assert_eq!(draft.rendered_editable_value(), "");
+        assert_eq!(draft.offer_for_prepare(), raw_offer);
+
+        draft.clear_imported();
+
+        assert!(!draft.has_imported_offer());
+        assert!(draft.offer_for_prepare().is_empty());
+
+        draft.import(raw_offer.to_owned());
+        draft.clear_imported();
+
+        assert!(!draft.has_imported_offer());
+        assert!(draft.offer_for_prepare().is_empty());
+    }
+
+    #[test]
+    fn prepared_issuance_scrubs_raw_uri_but_guards_the_active_review_until_terminal_clear() {
+        let mut other_kind_pending = Some(PendingIdentityRequest {
+            kind: IdentityRequestKind::SelfIssuedAuthentication,
+            request_uri: "openid://login".to_owned(),
+        });
+        assert!(!scrub_pending_identity_request_value(
+            &mut other_kind_pending,
+            IdentityRequestKind::CredentialIssuance,
+        ));
+        assert_eq!(
+            other_kind_pending.as_ref().and_then(
+                |request| request.importable_uri(IdentityRequestKind::SelfIssuedAuthentication)
+            ),
+            Some("openid://login")
+        );
+
+        let mut matching_pending = Some(PendingIdentityRequest {
+            kind: IdentityRequestKind::CredentialIssuance,
+            request_uri: "openid-credential-offer://?credential_offer=grant".to_owned(),
+        });
+        assert!(scrub_pending_identity_request_value(
+            &mut matching_pending,
+            IdentityRequestKind::CredentialIssuance,
+        ));
+        let mut manual_review_lock = false;
+        assert!(!reserve_manual_credential_review_admission_lock_value(
+            &mut manual_review_lock,
+            true,
+        ));
+        assert!(!manual_review_lock);
+        let scrubbed_guard = matching_pending.as_ref().expect("review guard retained");
+        assert!(!scrubbed_guard.has_raw_uri());
+        assert_eq!(
+            scrubbed_guard.importable_uri(IdentityRequestKind::CredentialIssuance),
+            None
+        );
+        assert!(credential_review_escape_is_visible(
+            &matching_pending,
+            manual_review_lock,
+        ));
+        assert_eq!(
+            retained_identity_review_route(&matching_pending, manual_review_lock),
+            Some(Route::CredentialRequest)
+        );
+        assert!(!identity_request_admits_new_link(
+            matching_pending.is_some(),
+            manual_review_lock,
+        ));
+
+        assert!(wipe_pending_identity_request_value(
+            &mut matching_pending,
+            Some(IdentityRequestKind::CredentialIssuance),
+        ));
+        assert!(matching_pending.is_none());
+        assert!(!credential_review_escape_is_visible(
+            &matching_pending,
+            manual_review_lock,
+        ));
+        assert_eq!(
+            retained_identity_review_route(&matching_pending, manual_review_lock),
+            None
+        );
+        assert!(identity_request_admits_new_link(
+            matching_pending.is_some(),
+            manual_review_lock,
+        ));
+    }
+
+    #[test]
+    fn wipe_pending_identity_request_on_dismissal_discards_any_kind() {
+        let mut pending = Some(PendingIdentityRequest {
+            kind: IdentityRequestKind::CredentialPresentation,
+            request_uri: "openid4vp://request".to_owned(),
+        });
+        assert!(wipe_pending_identity_request_value(&mut pending, None));
+        assert!(pending.is_none());
+
+        let mut already_empty = None::<PendingIdentityRequest>;
+        assert!(!wipe_pending_identity_request_value(
+            &mut already_empty,
+            None
+        ));
     }
 
     #[test]
@@ -12497,18 +10406,63 @@ mod tests {
             HomeQuickAction::Receive.target(),
             HomeQuickActionTarget::ReceiveSheet
         );
-        assert_eq!(
-            HomeQuickAction::Send.target(),
-            HomeQuickActionTarget::Primary(PrimaryDestination::Wallet)
-        );
+        assert_eq!(HomeQuickAction::Send.target(), HomeQuickActionTarget::Send);
         assert_eq!(
             HomeQuickAction::Present.target(),
-            HomeQuickActionTarget::Primary(PrimaryDestination::Documents)
+            HomeQuickActionTarget::Present
         );
-        assert_eq!(HomeQuickAction::Scan.target(), HomeQuickActionTarget::Scan);
-        assert!(home_quick_action_disabled(HomeQuickAction::Scan, true));
-        assert!(!home_quick_action_disabled(HomeQuickAction::Scan, false));
-        assert!(!home_quick_action_disabled(HomeQuickAction::Receive, true));
+    }
+
+    #[test]
+    fn home_task_entries_keep_the_home_root_for_back_and_tabs() {
+        let mut navigation = RouteStack::default();
+        navigation.push(Route::Send);
+        assert_eq!(navigation.routes, vec![Route::Home, Route::Send]);
+        assert_eq!(navigation.active_primary(), PrimaryDestination::Home);
+        assert!(navigation.pop());
+        assert_eq!(navigation.current(), Route::Home);
+
+        navigation.push(Route::Present);
+        navigation.select_primary(PrimaryDestination::Documents);
+        assert_eq!(navigation.routes, vec![Route::Documents]);
+    }
+
+    #[test]
+    fn profile_switching_is_bounded_to_the_home_root() {
+        assert!(profile_switch_is_allowed(Route::Home));
+        assert!(!profile_switch_is_allowed(Route::Receive));
+        assert!(!profile_switch_is_allowed(Route::Wallet));
+        assert!(!profile_switch_is_allowed(Route::CredentialRequest));
+        assert!(!profile_switch_is_allowed(Route::Settings));
+    }
+
+    #[test]
+    fn home_wallet_summary_is_realm_neutral() {
+        let networks = WalletNetworkListView {
+            selected_network_id: "undeployed".to_owned(),
+            networks: vec![oxid_wallet_application::WalletNetworkView {
+                chain: "midnight".to_owned(),
+                network_id: "undeployed".to_owned(),
+                display_name: "Standalone".to_owned(),
+                environment: "development".to_owned(),
+                selected: true,
+            }],
+        };
+        let mut account = protected_account_placeholder(&networks).expect("selected network");
+        account.balances = vec![oxid_wallet_application::WalletAssetBalanceView {
+            asset_id: "night".to_owned(),
+            symbol: "NIGHT".to_owned(),
+            decimals: 6,
+            atomic_units: "999000000".to_owned(),
+        }];
+
+        let (title, detail) = home_wallet_summary(&account);
+
+        assert_eq!(title, "Standalone");
+        assert!(detail.contains("Unavailable"));
+        assert!(!title.contains("NIGHT"));
+        assert!(!detail.contains("NIGHT"));
+        assert!(!detail.contains("999"));
     }
 
     #[test]
@@ -12568,6 +10522,15 @@ mod tests {
     }
 
     #[test]
+    fn activity_timestamp_is_explicit_about_missing_authoritative_data() {
+        assert_eq!(
+            activity_observed_at(Some(1_700_000_000_000)),
+            "2023-11-14 22:13 UTC"
+        );
+        assert_eq!(activity_observed_at(None), "Timestamp unavailable");
+    }
+
+    #[test]
     fn home_security_labels_report_capability_not_completion() {
         assert_eq!(ui::wallet_security_state("Unlocked"), "Wallet unlocked");
         assert_eq!(
@@ -12576,6 +10539,9 @@ mod tests {
         );
         assert_eq!(ui::backup_capability(true), "Backup available");
         assert_ne!(ui::backup_capability(true), "Backed up");
+        assert_eq!(backup_receipt_label(true, true), "Export recorded");
+        assert_eq!(backup_receipt_label(false, true), "Available");
+        assert!(BACKUP_EXPORT_EVIDENCE.contains("has not tested recovery"));
         assert_eq!(
             ui::wallet_protection("unexpected"),
             "Protection class unavailable"
@@ -12609,6 +10575,8 @@ mod tests {
             state: "prepared".to_owned(),
             proof_required: true,
             submission_ready: false,
+            review_title: "Authorize NIGHT transfer".to_owned(),
+            review_summary: "Trusted application-derived review summary.".to_owned(),
         }
     }
 
@@ -12622,6 +10590,12 @@ mod tests {
 
     #[test]
     fn send_review_summary_uses_only_the_exact_preview() {
+        let preview = transfer_preview("shielded");
+        assert_eq!(preview.review_title, "Authorize NIGHT transfer");
+        assert_eq!(
+            preview.review_summary,
+            "Trusted application-derived review summary."
+        );
         assert_eq!(
             transfer_review_summary(&transfer_preview("shielded")),
             "Send 12.5 NIGHT privately to mn_addr_test on Standalone development."
@@ -12634,6 +10608,48 @@ mod tests {
             ui::transfer_privacy_adverb("unexpected"),
             "with unavailable privacy"
         );
+    }
+
+    #[test]
+    fn send_amount_uses_only_fresh_native_shielded_balance() {
+        let mut status = WalletShieldedSyncView {
+            network_id: "undeployed".to_owned(),
+            state: "synced".to_owned(),
+            current_cursor: Some(7),
+            target_cursor: Some(7),
+            events_processed: 8,
+            owned_note_count: Some(1),
+            commitment_count: Some(1),
+            balances: vec![oxid_wallet_application::WalletShieldedTokenBalanceView {
+                token_type_hex: NATIVE_SHIELDED_NIGHT_TOKEN_TYPE.to_owned(),
+                atomic_units: "12500000".to_owned(),
+            }],
+            updated_at_millis: Some(42),
+            failure: None,
+        };
+
+        assert_eq!(
+            native_shielded_transfer_balance(&status),
+            Some(("12.5 NIGHT".to_owned(), "12.5".to_owned()))
+        );
+        status.state = "syncing".to_owned();
+        assert_eq!(native_shielded_transfer_balance(&status), None);
+    }
+
+    #[test]
+    fn send_review_prefers_the_known_dust_fee() {
+        let mut preview = transfer_preview("unshielded");
+        assert_eq!(
+            transfer_preview_fee_label(&preview),
+            "Calculated during proving"
+        );
+        preview.fee = Some(oxid_wallet_application::WalletTransferAssetView {
+            asset_id: "dust".to_owned(),
+            symbol: "DUST".to_owned(),
+            decimals: 6,
+            atomic_units: "250000".to_owned(),
+        });
+        assert_eq!(transfer_preview_fee_label(&preview), "0.25 DUST");
     }
 
     #[test]
@@ -12658,6 +10674,46 @@ mod tests {
             transfer_failure_note(TransferRecovery::ReconcileUnknown, "Oxid")
                 .contains("check before anything is sent again")
         );
+    }
+
+    #[test]
+    fn route_transitions_reset_top_and_focus_the_destination() {
+        let mut navigation = RouteStack::default();
+
+        navigation.select_primary(PrimaryDestination::Documents);
+        assert_eq!(
+            navigation.transition(),
+            RouteTransition::ResetPageContentToTopAndFocusDestination
+        );
+        navigation.push(Route::Activity);
+        assert_eq!(
+            navigation.transition(),
+            RouteTransition::ResetPageContentToTopAndFocusDestination
+        );
+        navigation.push(GlobalMenuAction::Settings.route());
+        assert_eq!(
+            navigation.transition(),
+            RouteTransition::ResetPageContentToTopAndFocusDestination
+        );
+        assert!(navigation.pop());
+        assert_eq!(navigation.current(), Route::Activity);
+        assert_eq!(
+            navigation.transition(),
+            RouteTransition::BackRestoresOriginAtTop
+        );
+        assert!(navigation.transition().resets_page_content_to_top());
+    }
+
+    #[test]
+    fn primary_navigation_state_follows_only_the_rendered_primary_route() {
+        assert!(primary_destination_is_active(
+            Route::Activity,
+            PrimaryDestination::Activity
+        ));
+        assert!(!primary_destination_is_active(
+            Route::Settings,
+            PrimaryDestination::Activity
+        ));
     }
 
     #[test]
@@ -12706,11 +10762,98 @@ mod tests {
     }
 
     #[test]
+    fn scanned_identity_review_preserves_the_origin_for_back() {
+        let mut navigation = RouteStack::default();
+        navigation.select_primary(PrimaryDestination::Wallet);
+        navigation.route_scanned_identity_request(IdentityRequestKind::CredentialPresentation);
+        assert_eq!(
+            navigation.routes,
+            vec![Route::Wallet, Route::CredentialRequest]
+        );
+        assert!(navigation.pop());
+        assert_eq!(navigation.current(), Route::Wallet);
+    }
+
+    #[test]
+    fn inbound_reviews_have_task_specific_titles() {
+        assert_eq!(
+            review_route_title(Route::Send, None),
+            "Review NIGHT payment"
+        );
+        assert_eq!(
+            review_route_title(
+                Route::CredentialRequest,
+                Some(IdentityRequestKind::CredentialIssuance),
+            ),
+            "Review credential offer"
+        );
+        assert_eq!(
+            review_route_title(
+                Route::CredentialRequest,
+                Some(IdentityRequestKind::CredentialPresentation),
+            ),
+            "Review presentation request"
+        );
+    }
+
+    #[test]
     fn profile_remains_an_explicit_non_primary_route() {
         assert_eq!(Route::Profile.title(), "Wallet profiles");
         assert_eq!(Route::Profile.primary(), None);
+        assert_eq!(Route::BackupRecovery.title(), "Backup & recovery");
+        assert_eq!(Route::BackupRecovery.primary(), None);
         assert_eq!(Route::Receive.title(), "Receive");
         assert_eq!(Route::Receive.primary(), None);
+    }
+
+    #[test]
+    fn settings_task_routes_are_distinct_secondary_destinations() {
+        let sections = [
+            SettingsSection::Security,
+            SettingsSection::Backup,
+            SettingsSection::Recovery,
+            SettingsSection::Preferences,
+            SettingsSection::About,
+        ];
+        assert_eq!(
+            sections.map(SettingsSection::route),
+            [
+                Route::Security,
+                Route::Backup,
+                Route::Recovery,
+                Route::Preferences,
+                Route::About,
+            ]
+        );
+        assert!(
+            sections
+                .into_iter()
+                .all(|section| section.route().primary().is_none())
+        );
+        assert_eq!(Route::Backup.title(), "Backup");
+        assert_eq!(Route::Recovery.title(), "Recovery");
+    }
+
+    #[test]
+    fn settings_surfaces_have_closed_privacy_safe_screen_ids() {
+        assert_eq!(settings_screen_id(SettingsSection::Hub), "settings-hub");
+        assert_eq!(
+            settings_screen_id(SettingsSection::Security),
+            "settings-security"
+        );
+        assert_eq!(
+            settings_screen_id(SettingsSection::Backup),
+            "settings-backup"
+        );
+        assert_eq!(
+            settings_screen_id(SettingsSection::Recovery),
+            "settings-recovery"
+        );
+        assert_eq!(
+            settings_screen_id(SettingsSection::Preferences),
+            "settings-preferences"
+        );
+        assert_eq!(settings_screen_id(SettingsSection::About), "settings-about");
     }
 
     #[test]
@@ -12751,10 +10894,10 @@ mod tests {
         let account = protected_account_placeholder(&networks).expect("selected network");
 
         assert_eq!(account.network_id, "undeployed");
-        assert_eq!(account.source, "unavailable");
+        assert_eq!(account.source, WalletAccountSource::Unavailable);
         assert!(account.account_id.is_none());
         assert!(account.addresses.is_empty());
-        assert_eq!(account.sync.state, "unavailable");
+        assert_eq!(account.sync.state, WalletSyncState::Unavailable);
         assert!(!has_protected_account(&account));
         assert!(protected_receive_addresses(&account).is_none());
     }
@@ -12772,11 +10915,11 @@ mod tests {
             }],
         };
         let mut account = protected_account_placeholder(&networks).expect("selected network");
-        account.source = "simulated".to_owned();
+        account.source = WalletAccountSource::Simulated;
         account.addresses = vec![
             WalletAddressView {
                 kind: "unshielded".to_owned(),
-                value: "mn_addr_fixture".to_owned(),
+                value: "mn_addr_undeployed1fixture".to_owned(),
             },
             WalletAddressView {
                 kind: "shielded".to_owned(),
@@ -12811,14 +10954,38 @@ mod tests {
         );
         assert_eq!(grouped_address_preview("mn_addr_short"), "mn_a ddr_ shor t");
     }
-
     #[test]
-    fn initial_account_read_never_enters_locked_custody() {
-        assert!(!account_read_is_noninteractive("Uninitialized"));
-        assert!(!account_read_is_noninteractive("Locked"));
-        assert!(account_read_is_noninteractive("Unlocked"));
+    fn account_read_distinguishes_empty_locked_and_orphaned_custody() {
+        let cases = [
+            (
+                "Uninitialized",
+                WalletAccountPortError::NotFound,
+                Some(false),
+            ),
+            (
+                "Locked",
+                WalletAccountPortError::ProtectionLocked,
+                Some(false),
+            ),
+            ("Unlocked", WalletAccountPortError::NotFound, Some(false)),
+            (
+                "Uninitialized",
+                WalletAccountPortError::ProtectionNotInitialized,
+                Some(true),
+            ),
+            (
+                "Unlocked",
+                WalletAccountPortError::ProtectionNotInitialized,
+                None,
+            ),
+        ];
+        for (state, error, expected) in cases {
+            assert_eq!(
+                account_placeholder_recovery_required(state, &WalletAccountError::Port(error)),
+                expected
+            );
+        }
     }
-
     #[test]
     fn complete_recovery_feedback_reports_only_bounded_counts() {
         let summary = CompleteWalletRecoverySummary {
@@ -12836,9 +11003,68 @@ mod tests {
     }
 
     #[test]
+    fn complete_recovery_future_version_guidance_is_actionable_and_payload_free() {
+        let message = portable_backup_recovery_error_message(
+            &oxid_wallet_application::WalletPortableBackupUseCaseError::Operation(
+                oxid_wallet_application::WalletPortableBackupPortError::UnsupportedVersion,
+            ),
+        );
+        assert_eq!(
+            message,
+            "This backup appears to use a newer format. Update Oxid and try again. If it still fails, check the file."
+        );
+    }
+
+    #[test]
+    fn complete_recovery_other_errors_keep_their_existing_message() {
+        let error = oxid_wallet_application::WalletPortableBackupUseCaseError::Operation(
+            oxid_wallet_application::WalletPortableBackupPortError::InvalidPackage,
+        );
+        assert_eq!(
+            portable_backup_recovery_error_message(&error),
+            error.to_string()
+        );
+    }
+
+    #[test]
     fn profile_monogram_uses_the_first_visible_character() {
         assert_eq!(profile_monogram("  primary", "oxid"), "P");
         assert_eq!(profile_monogram("---", "oxid"), "O");
+    }
+
+    #[cfg(feature = "public-standalone-genesis")]
+    #[test]
+    fn public_fixture_requires_explicit_selection_and_duplicates_are_blocked() {
+        assert_eq!(profile_creation_default_name(), "My wallet");
+        let profiles = vec![WalletProfileView {
+            id: "profile_demo".to_owned(),
+            display_name: PUBLIC_STANDALONE_PROFILE_NAME.to_owned(),
+            created_at_millis: 1,
+        }];
+
+        assert!(public_fixture_profile_exists(&profiles));
+        assert!(public_fixture_name_conflicts(
+            &profiles,
+            PUBLIC_STANDALONE_PROFILE_NAME
+        ));
+        assert!(public_fixture_name_conflicts(&profiles, "  Demo Wallet  "));
+        assert!(!public_fixture_name_conflicts(
+            &profiles,
+            "Oxid Demo Wallet"
+        ));
+        assert!(!public_fixture_name_conflicts(&profiles, "Another wallet"));
+        assert_eq!(
+            public_fixture_choice_label(false, false),
+            "Use public demo wallet"
+        );
+        assert_eq!(
+            public_fixture_choice_label(false, true),
+            "Public demo wallet selected"
+        );
+        assert_eq!(
+            public_fixture_choice_label(true, false),
+            "Public demo wallet already exists"
+        );
     }
 
     #[test]
@@ -12878,6 +11104,64 @@ mod tests {
         let mut cbor = credential;
         cbor.format = "midnight_cbor_v1".to_owned();
         assert_eq!(compact_credential_policy_summary(&cbor), None);
+    }
+
+    #[test]
+    fn fresh_reverification_marker_requires_an_applied_updated_change() {
+        let credential = CredentialView {
+            id: "credential_test".to_owned(),
+            display_name: "Digital Passport".to_owned(),
+            issuer_did: "did:midnight:undeployed:issuer".to_owned(),
+            subject_did: None,
+            format: "midnight_compact_vc".to_owned(),
+            issued_at_ms: Some(42),
+            verification_outcome: "valid".to_owned(),
+            verification_stages: Vec::new(),
+        };
+
+        let started = credential_page_after_change(
+            vec![credential.clone()],
+            CredentialChange::ReverificationStarted,
+        );
+        assert!(matches!(
+            started,
+            CredentialPageState::Ready {
+                reverification_applied: false,
+                operation_error: None,
+                ..
+            }
+        ));
+
+        let applied = credential_page_after_change(
+            vec![credential.clone()],
+            CredentialChange::Reverified(credential.clone()),
+        );
+        assert!(matches!(
+            applied,
+            CredentialPageState::Ready {
+                reverification_applied: true,
+                operation_error: None,
+                ref credentials,
+                ..
+            } if credentials == std::slice::from_ref(&credential)
+        ));
+
+        let failed = credential_page_after_change(
+            vec![credential],
+            CredentialChange::Failed("payload-free failure".to_owned()),
+        );
+        assert!(matches!(
+            failed,
+            CredentialPageState::Ready {
+                reverification_applied: false,
+                operation_error: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(
+            CREDENTIAL_REVERIFICATION_APPLIED_MARKER,
+            "Credential reverification applied"
+        );
     }
 
     fn presentation_candidate(
@@ -12972,6 +11256,34 @@ mod tests {
     }
 
     #[test]
+    fn presentation_terminal_copy_names_safe_next_actions() {
+        let mut presentation = presentation_with_candidates(Vec::new());
+
+        presentation.state = "succeeded".to_owned();
+        presentation.presentation_generated = true;
+        presentation.verifier_validated = true;
+        assert_eq!(
+            presentation_terminal_copy(&presentation),
+            Some(
+                "Presentation complete. The verifier confirmed the proof. You can safely return to Documents or preview a new request."
+            )
+        );
+
+        presentation.state = "failed".to_owned();
+        presentation.presentation_generated = false;
+        presentation.verifier_validated = false;
+        assert_eq!(
+            presentation_terminal_copy(&presentation),
+            Some(
+                "Presentation failed. No presentation or vp_token was generated. Review the message above, then preview a new request."
+            )
+        );
+
+        presentation.state = "awaiting_consent".to_owned();
+        assert_eq!(presentation_terminal_copy(&presentation), None);
+    }
+
+    #[test]
     fn atomic_units_are_rendered_without_floating_point_loss() {
         assert_eq!(ui::format_atomic_units("5000000", 6), "5");
         assert_eq!(ui::format_atomic_units("12000000000000000", 15), "12");
@@ -13040,6 +11352,38 @@ mod tests {
         }
     }
 
+    fn selected_realm_status(
+        account_state: WalletSyncState,
+        dust: WalletDustSyncView,
+        shielded: WalletShieldedSyncView,
+    ) -> SelectedWalletRealmSyncView {
+        SelectedWalletRealmSyncView {
+            account: WalletRealmFamilyView::Ready(WalletAccountView {
+                chain: "midnight".to_owned(),
+                network_id: "undeployed".to_owned(),
+                network_name: "Standalone".to_owned(),
+                network_environment: "development".to_owned(),
+                account_id: Some("account_1".to_owned()),
+                source: WalletAccountSource::Live,
+                addresses: Vec::new(),
+                balances: Vec::new(),
+                sync: WalletSyncStatusView {
+                    state: account_state,
+                    current_cursor: Some(2),
+                    target_cursor: Some(2),
+                    chain_tip_height: Some(5_255),
+                    updated_at_millis: Some(42),
+                },
+                transactions: Vec::new(),
+            }),
+            dust: WalletRealmFamilyView::Ready(dust),
+            shielded: WalletRealmFamilyView::Ready(shielded),
+        }
+    }
+
+    #[path = "wallet_status_tests.rs"]
+    mod wallet_status_tests;
+
     #[test]
     fn shielded_progress_and_cached_copy_preserve_live_readiness() {
         assert_eq!(
@@ -13067,20 +11411,110 @@ mod tests {
     }
 
     #[test]
+    fn shielded_night_balance_distinguishes_zero_from_unavailable() {
+        let synced_zero = shielded_status("synced", Some(2), Some(2));
+        assert_eq!(home_shielded_value(&synced_zero), "0 NIGHT");
+
+        let mut funded = shielded_status("synced", Some(2), Some(2));
+        funded.balances = vec![oxid_wallet_application::WalletShieldedTokenBalanceView {
+            token_type_hex: NATIVE_SHIELDED_NIGHT_TOKEN_TYPE.to_owned(),
+            atomic_units: "1500000".to_owned(),
+        }];
+        assert_eq!(home_shielded_value(&funded), "1.5 NIGHT");
+
+        let unavailable = shielded_status("unavailable", None, None);
+        assert_eq!(home_shielded_value(&unavailable), "—");
+
+        for incomplete in ["cached", "cancelled", "stalled"] {
+            let mut status = shielded_status(incomplete, Some(2), Some(2));
+            status.balances = funded.balances.clone();
+            assert_eq!(home_shielded_value(&status), "1.5 NIGHT · last known");
+        }
+    }
+
+    #[test]
+    fn shielded_token_rows_exclude_native_night_and_preserve_other_tokens() {
+        let mut status = shielded_status("synced", Some(2), Some(2));
+        status.balances = vec![
+            oxid_wallet_application::WalletShieldedTokenBalanceView {
+                token_type_hex: NATIVE_SHIELDED_NIGHT_TOKEN_TYPE.to_owned(),
+                atomic_units: "1".to_owned(),
+            },
+            oxid_wallet_application::WalletShieldedTokenBalanceView {
+                token_type_hex: "aa".repeat(32),
+                atomic_units: "2".to_owned(),
+            },
+        ];
+
+        let rows = non_native_shielded_balances(&status).collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].token_type_hex, "aa".repeat(32));
+    }
+
+    #[test]
     fn account_sync_card_combines_progress_without_event_count_copy() {
         let dust = dust_status("syncing", Some(0), Some(2));
         let shielded = shielded_status("syncing", Some(2), Some(2));
+        let realm = selected_realm_status(WalletSyncState::Synced, dust.clone(), shielded.clone());
 
-        assert_eq!(account_sync_state(&dust, &shielded), "syncing");
-        assert_eq!(account_sync_progress(&dust, &shielded), Some(66));
+        assert_eq!(selected_realm_sync_state(&realm), "syncing");
+        assert_eq!(selected_realm_sync_progress(&realm), Some(66));
         assert!(!dust_sync_note(&dust).contains("event"));
         assert!(!shielded_sync_note(&shielded).contains("event"));
+        let synced = selected_realm_status(
+            WalletSyncState::Synced,
+            dust_status("synced", Some(2), Some(2)),
+            shielded_status("synced", Some(2), Some(2)),
+        );
+        assert_eq!(selected_realm_sync_state(&synced), "synced");
+    }
+
+    #[test]
+    fn selected_realm_copy_distinguishes_missing_dust_from_zero_and_unavailable() {
+        let mut missing = dust_status("synced", Some(2), Some(2));
+        missing.balance_atomic_units = None;
         assert_eq!(
-            account_sync_state(
-                &dust_status("synced", Some(2), Some(2)),
-                &shielded_status("synced", Some(2), Some(2)),
-            ),
-            "synced"
+            selected_realm_dust_balance(&WalletRealmFamilyView::Ready(missing.clone())),
+            "Not registered"
+        );
+        assert!(
+            selected_realm_dust_note(&WalletRealmFamilyView::Ready(missing))
+                .contains("No registered DUST state")
+        );
+
+        let mut zero = dust_status("synced", Some(2), Some(2));
+        zero.balance_atomic_units = Some("0".to_owned());
+        assert_eq!(
+            selected_realm_dust_balance(&WalletRealmFamilyView::Ready(zero)),
+            "0 DUST"
+        );
+        assert_eq!(
+            selected_realm_dust_balance(&WalletRealmFamilyView::Unavailable),
+            "Unavailable"
+        );
+    }
+
+    #[test]
+    fn selected_realm_provenance_is_public_and_endpoint_free() {
+        let realm = selected_realm_status(
+            WalletSyncState::Synced,
+            dust_status("synced", Some(2), Some(2)),
+            shielded_status("synced", Some(2), Some(2)),
+        );
+        assert_eq!(
+            selected_realm_provenance(&realm),
+            "Standalone · midnight · live source"
+        );
+        assert_eq!(selected_realm_chain_tip(&realm), "Indexer tip · block 5255");
+        assert!(!selected_realm_provenance(&realm).contains("http"));
+
+        let mut missing_tip = realm;
+        if let WalletRealmFamilyView::Ready(account) = &mut missing_tip.account {
+            account.sync.chain_tip_height = None;
+        }
+        assert_eq!(
+            selected_realm_chain_tip(&missing_tip),
+            "Indexer tip unavailable"
         );
     }
 
@@ -13105,6 +11539,40 @@ mod tests {
         );
         assert!(night_display_to_atomic_units("-1").is_err());
         assert!(night_display_to_atomic_units("1.2.3").is_err());
+    }
+
+    #[test]
+    fn receive_exports_require_a_valid_address_for_the_selected_kind_and_network() {
+        const UNSHIELDED: &str =
+            "mn_addr_undeployed1asujt0dayj4pelgq97wv75hjhscqv9epmzzpapkf8sy8c87jhh9smkp9zh";
+        const SHIELDED: &str = concat!(
+            "mn_shield-addr_devnet1p99fzfvf2z2q05zaaqzml8laccfd8uhzm9t2jewxggyr65tj4dp4g",
+            "cfv7e04ka0x7qeajljmln7za5d4edntjxncx4q0uh6gkkj706ggme77n"
+        );
+
+        assert!(receive_address_is_exportable(
+            "unshielded",
+            "undeployed",
+            UNSHIELDED
+        ));
+        assert!(receive_address_is_exportable(
+            "shielded", "devnet", SHIELDED
+        ));
+        assert!(!receive_address_is_exportable(
+            "unshielded",
+            "undeployed",
+            "not a valid address"
+        ));
+        assert!(!receive_address_is_exportable(
+            "unshielded",
+            "preprod",
+            UNSHIELDED
+        ));
+        assert!(!receive_address_is_exportable(
+            "shielded",
+            "undeployed",
+            UNSHIELDED
+        ));
     }
 
     #[test]
@@ -13151,112 +11619,6 @@ mod tests {
         assert!(ui::submission_note("expired", "Oxid").contains("expired"));
     }
 
-    fn vault_contract_inputs(operation: &str) -> PassportVaultContractInputs {
-        PassportVaultContractInputs {
-            operation: operation.to_owned(),
-            lock_id: "7".to_owned(),
-            amount: "10".to_owned(),
-            minimum_age: "18".to_owned(),
-            maximum_claim: "40".to_owned(),
-            initial_amount: "100".to_owned(),
-            required_state: "US".to_owned(),
-            required_document: "AB1234567".to_owned(),
-            credential_id: "credential_test".to_owned(),
-        }
-    }
-
-    #[test]
-    fn mobile_vault_inputs_map_only_the_closed_native_operation_set() {
-        assert!(matches!(
-            vault_contract_inputs("create_lock").action(),
-            Ok(PreparePassportVaultCallAction::CreateLock {
-                minimum_age_years: 18,
-                maximum_claim_amount,
-                initial_amount,
-                ..
-            }) if maximum_claim_amount == "40000000" && initial_amount == "100000000"
-        ));
-        assert!(matches!(
-            vault_contract_inputs("deposit_to_lock").action(),
-            Ok(PreparePassportVaultCallAction::DepositToLock {
-                lock_id: 7,
-                amount,
-            }) if amount == "10000000"
-        ));
-        assert!(matches!(
-            vault_contract_inputs("claim_from_lock").action(),
-            Ok(PreparePassportVaultCallAction::ClaimFromLock {
-                lock_id: 7,
-                amount,
-                credential_id,
-            }) if amount == "10000000" && credential_id == "credential_test"
-        ));
-        assert!(matches!(
-            vault_contract_inputs("withdraw_from_lock").action(),
-            Ok(PreparePassportVaultCallAction::WithdrawFromLock {
-                lock_id: 7,
-                amount,
-            }) if amount == "10000000"
-        ));
-        assert!(
-            vault_contract_inputs("set_trusted_issuer")
-                .action()
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn mobile_vault_claims_require_opaque_credentials_and_nonzero_canonical_amounts() {
-        let mut missing_credential = vault_contract_inputs("claim_from_lock");
-        missing_credential.credential_id.clear();
-        assert!(missing_credential.action().is_err());
-
-        let mut zero = vault_contract_inputs("deposit_to_lock");
-        zero.amount = "0".to_owned();
-        assert!(zero.action().is_err());
-
-        let mut ambiguous_lock = vault_contract_inputs("withdraw_from_lock");
-        ambiguous_lock.lock_id = "07".to_owned();
-        assert!(ambiguous_lock.action().is_err());
-    }
-
-    #[test]
-    fn mobile_vault_modes_and_recovery_copy_never_overstate_settlement() {
-        assert_eq!(
-            ui::vault_call_mode("deterministic_simulation"),
-            "Simulated — runs locally, nothing on Midnight"
-        );
-        assert!(ui::vault_call_mode_note("deterministic_simulation").contains("no node broadcast"));
-        assert_eq!(ui::vault_call_mode("native_settlement"), "Midnight live");
-        assert_eq!(
-            ui::vault_contract_source("deterministic_simulation"),
-            "Simulated — runs locally, nothing on Midnight"
-        );
-        assert_eq!(
-            ui::vault_contract_source("authenticated_node"),
-            "Midnight node"
-        );
-        assert_eq!(
-            ui::vault_submission_mode("deterministic_simulation_only"),
-            "Simulated — runs locally, nothing on Midnight"
-        );
-        assert_eq!(ui::vault_submission_mode("midnight"), "Mode unavailable");
-        assert!(
-            ui::vault_call_mode_note("native_settlement").contains("authenticated finalized state")
-        );
-        assert_eq!(
-            passport_vault_call_recovery(Some("authorized")),
-            PassportVaultCallRecovery::RetryAuthorized
-        );
-        assert_eq!(
-            passport_vault_call_recovery(Some("submitting")),
-            PassportVaultCallRecovery::ReconcileUnknown
-        );
-        assert!(
-            ui::vault_submission_note("outcome_unknown", "Oxid").contains("not submit a duplicate")
-        );
-    }
-
     #[test]
     fn long_public_identifiers_are_shortened_for_mobile_display() {
         assert_eq!(truncate_middle("1234567890", 4, 3), "1234…890");
@@ -13264,226 +11626,210 @@ mod tests {
     }
 
     #[test]
-    fn secret_mode_defaults_masked_and_ignores_stale_timeouts() {
-        let mut state = SecretModeState::default();
-        assert!(state.masked);
+    fn did_creation_requires_explicit_rearming_and_confirmation() {
+        let mut creation = DidCreationState::Ready;
+        assert!(begin_did_creation_value(&mut creation));
+        assert!(!begin_did_creation_value(&mut creation));
+        assert_eq!(creation, DidCreationState::Creating);
 
-        let first_generation = state.toggle().expect("first reveal");
-        assert!(!state.masked);
-        state.rearm();
-        let second_generation = state.toggle().expect("second reveal");
-        assert_ne!(first_generation, second_generation);
-
-        state.timeout(first_generation);
-        assert!(!state.masked, "stale timeout must not hide a newer reveal");
-        state.timeout(second_generation);
-        assert!(state.masked);
+        creation = DidCreationState::Created;
+        assert!(arm_another_did_creation_value(&mut creation));
+        assert_eq!(creation, DidCreationState::AwaitingConfirmation);
+        assert!(confirm_another_did_creation_value(&mut creation));
+        assert_eq!(creation, DidCreationState::Ready);
+        assert!(begin_did_creation_value(&mut creation));
     }
 
     #[test]
-    fn backup_and_credential_routes_force_native_snapshot_protection() {
-        assert!(route_forces_screen_privacy(Route::Settings));
-        assert!(route_forces_screen_privacy(Route::Documents));
-        assert!(route_forces_screen_privacy(Route::CredentialRequest));
-        assert!(!route_forces_screen_privacy(Route::Home));
-        assert!(!route_forces_screen_privacy(Route::Wallet));
+    fn did_records_never_imply_wallet_control_without_managed_metadata() {
+        assert_eq!(
+            did_record_management_label("standalone", &[]),
+            "Standalone example / resolved external — not wallet-managed"
+        );
+        assert_eq!(
+            did_record_management_label("live", &["method-1".to_owned()]),
+            "Wallet-managed record"
+        );
     }
 
-    fn dust_registration_preview(state: &str) -> WalletDustRegistrationPreviewView {
-        WalletDustRegistrationPreviewView {
-            draft_id: "dustreg_do_not_render".to_owned(),
-            authorization_challenge: "dustauth_do_not_render".to_owned(),
-            network_id: "undeployed".to_owned(),
-            account_id: "account_do_not_render".to_owned(),
-            registered_night: WalletDustRegistrationAssetView {
-                asset_id: "midnight:night".to_owned(),
-                symbol: "NIGHT".to_owned(),
-                decimals: 6,
-                atomic_units: "12500000".to_owned(),
-            },
-            input_count: 2,
-            maximum_fee_allowance: WalletDustRegistrationAssetView {
-                asset_id: "midnight:dust".to_owned(),
-                symbol: "DUST".to_owned(),
-                decimals: 15,
-                atomic_units: "2500000000000000".to_owned(),
-            },
-            fee_state: "requires_balancing".to_owned(),
-            expires_at_millis: 1_700_000_000_000,
-            state: state.to_owned(),
-            authorization_ready: state == "prepared",
-            submission_ready: state == "authorized",
+    #[test]
+    fn rendered_identity_and_credential_action_contracts_remain_explicit() {
+        let source = include_str!("lib.rs");
+        for required in [
+            "Creating DID…",
+            "Create another DID",
+            "Confirm create another DID",
+            "Load standalone example DID",
+            "Wallet-managed record",
+            "resolved external — not wallet-managed",
+            "credential-issuance-consent-guidance",
+            "Accept remains disabled until consent is checked",
+            "Issuing credential…",
+            "Refusing offer…",
+        ] {
+            assert!(
+                source.contains(required),
+                "missing rendered contract: {required}"
+            );
         }
+        assert!(source.contains("aria_busy: true"));
+        assert!(source.contains("aria_describedby: \"credential-issuance-consent-guidance\""));
+        let issuer_review = source
+            .split_once("h4 { \"Who is issuing it?\" }")
+            .and_then(|(_, tail)| tail.split_once("h4 { \"What will you receive?\" }"))
+            .expect("issuance issuer review")
+            .0;
+        assert!(issuer_review.contains("Unverified endpoint"));
+        let issuance_consent = source
+            .split("id: \"credential-issuance-consent\"")
+            .nth(1)
+            .expect("credential issuance consent input")
+            .split("}")
+            .next()
+            .expect("credential issuance consent attributes");
+        assert!(issuance_consent.contains("oninput:"));
+        assert!(!issuance_consent.contains("onchange:"));
     }
 
-    fn dust_registration_status(state: &str) -> WalletDustRegistrationSubmissionStatusView {
-        WalletDustRegistrationSubmissionStatusView {
-            draft_id: "dustreg_do_not_render".to_owned(),
-            state: state.to_owned(),
-            transaction_id: Some("transaction_do_not_render".to_owned()),
-            block_id: Some("block_do_not_render".to_owned()),
-            fee: Some(WalletDustRegistrationAssetView {
-                asset_id: "midnight:dust".to_owned(),
-                symbol: "DUST".to_owned(),
-                decimals: 15,
-                atomic_units: "100000000000000".to_owned(),
-            }),
-            mode: Some("live".to_owned()),
-            registration_observation: if state == "included" {
-                "included".to_owned()
-            } else {
-                "not_observed".to_owned()
-            },
-            dust_readiness: if state == "included" {
-                "requires_synchronization".to_owned()
-            } else {
-                "not_established".to_owned()
-            },
-            cancellation_allowed: matches!(state, "running" | "cancellation_requested"),
-            reconciliation_allowed: matches!(state, "broadcasting" | "outcome_unknown"),
+    #[test]
+    fn identity_surfaces_expose_privacy_safe_automation_and_primitive_contracts() {
+        let source = include_str!("lib.rs");
+        let rendered_source = source
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("production source precedes tests");
+        let primitive_source = include_str!("identity_primitives.rs");
+        let rendered_primitive_source = primitive_source
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("production primitive source precedes tests");
+        let credential_inventory_source = include_str!("credential_inventory.rs");
+        let contract_source = format!(
+            "{rendered_source}\n{rendered_primitive_source}\n{credential_inventory_source}"
+        );
+
+        for required in [
+            "identity-document-inventory",
+            "identity-document-item-{item_index}",
+            "identity-document-detail",
+            "credential-inventory-card",
+            "Back to documents",
+            "identity-issuance-review",
+            "identity-presentation-review",
+            "identity-presentation-document-{index}",
+            "data-review-state",
+            "\"CredentialCard\"",
+            "\"IssuerIdentityBlock\"",
+            "\"PredicateRow\"",
+            "\"StatusPill\"",
+            "\"Stepper\"",
+            "\"ConsentChecklist\"",
+            "\"Sheet\"",
+            "\"EmptyState\"",
+        ] {
+            assert!(
+                contract_source.contains(required),
+                "missing identity presentation contract: {required}",
+            );
         }
+
+        assert!(!credential_inventory_source.contains("credential.issuer_did"));
+        assert!(!credential_inventory_source.contains("credential.issued_at_ms"));
+        let accessible_choice =
+            "aria_label: \"Use {candidate.display_name}, matching document {ordinal}\"";
+        assert!(rendered_source.contains(accessible_choice));
+        assert!(!rendered_source.contains("aria_label: \"Use {candidate.display_name} issued by"));
+        assert!(!rendered_source.contains("issued by {candidate.issuer}, credential"));
     }
 
     #[test]
-    fn dust_registration_has_explicit_accessible_actions() {
+    fn protocol_error_feedback_renders_a_durable_sanitized_terminal_status() {
+        let source = include_str!("lib.rs");
+        let rendered_source = source
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("production source precedes tests");
         assert_eq!(
-            DUST_REGISTRATION_CARD_ACCESSIBLE_LABEL,
-            "Protected DUST registration"
+            rendered_source
+                .matches("aria_label: CREDENTIAL_ISSUANCE_TERMINAL_ERROR_STATUS")
+                .count(),
+            1,
+            "the terminal error must have one stable accessibility identifier",
         );
-        assert_eq!(
-            DUST_REGISTRATION_AUTHORIZE_ACCESSIBLE_LABEL,
-            "Authorize DUST registration"
-        );
-        assert_eq!(
-            DUST_REGISTRATION_SUBMIT_ACCESSIBLE_LABEL,
-            "Register on Midnight"
-        );
-        assert_eq!(
-            DUST_REGISTRATION_RECONCILE_ACCESSIBLE_LABEL,
-            "Reconcile DUST registration with Midnight"
-        );
-    }
+        assert!(rendered_source.contains("CREDENTIAL_ISSUANCE_TERMINAL_ERROR_STATUS"));
+        assert!(rendered_source.contains("CREDENTIAL_ISSUANCE_PROTOCOL_ERROR_STATUS"));
+        assert!(rendered_source.contains("credential_issuance_protocol_error_for_message"));
+        assert!(rendered_source.contains("credential_issuance_terminal_error_for_message"));
+        assert!(rendered_source.contains("role: \"status\""));
+        assert!(rendered_source.contains("aria_live: \"polite\""));
 
-    #[test]
-    fn dust_registration_never_starts_or_confirms_implicitly() {
-        assert!(matches!(
-            initial_dust_registration_panel_state(),
-            DustRegistrationPanelState::Idle
+        let unavailable = CredentialIssuanceError::Protocol(
+            oxid_protocol_application::IssuanceProtocolError::Unavailable,
+        );
+        let terminal_error = credential_issuance_terminal_error(&unavailable);
+        assert_eq!(
+            terminal_error,
+            Some(CredentialIssuanceTerminalError::ProtocolUnavailable)
+        );
+        let terminal_error = terminal_error.expect("known terminal category");
+        assert_eq!(
+            CREDENTIAL_ISSUANCE_TERMINAL_ERROR_STATUS,
+            "Credential issuance terminal error: protocol unavailable"
+        );
+        assert_eq!(
+            terminal_error.message(),
+            "This protocol is unavailable in the current build"
+        );
+        assert_eq!(
+            credential_issuance_terminal_error_for_message(terminal_error.message()),
+            Some(CredentialIssuanceTerminalError::ProtocolUnavailable)
+        );
+        assert!(credential_issuance_protocol_error_for_message(
+            terminal_error.message()
         ));
-        let preview = dust_registration_preview("prepared");
-        let declined = authorize_dust_registration_confirmation(&preview, false);
-        let submit_declined = submit_dust_registration_confirmation(&preview, false);
-        assert!(!declined.confirmed);
-        assert!(!submit_declined.confirmed);
-        assert_eq!(declined.title, "Authorize DUST registration");
-        assert_eq!(submit_declined.title, "Register on Midnight");
-    }
-
-    #[test]
-    fn dust_registration_gates_locked_unsynchronized_and_unavailable_accounts() {
-        assert_eq!(
-            dust_registration_availability(false, true, true, false),
-            DustRegistrationAvailability::ProtectionLocked
-        );
-        assert_eq!(
-            dust_registration_action_label(DustRegistrationAvailability::ProtectionLocked),
-            "Unlock wallet to register"
-        );
-        assert_eq!(
-            dust_registration_availability(true, false, true, false),
-            DustRegistrationAvailability::AccountNotDerived
-        );
-        assert_eq!(
-            dust_registration_availability(true, true, false, false),
-            DustRegistrationAvailability::AccountNotSynchronized
-        );
-        assert_eq!(
-            dust_registration_action_label(DustRegistrationAvailability::AccountNotSynchronized),
-            "Sync NIGHT before registration"
-        );
-        assert_eq!(
-            dust_registration_availability(true, true, true, true),
-            DustRegistrationAvailability::Unavailable
-        );
-        assert!(
-            dust_registration_availability_note(DustRegistrationAvailability::Unavailable)
-                .expect("unavailable note")
-                .contains("unavailable")
-        );
-    }
-
-    #[test]
-    fn dust_registration_review_and_status_are_public_aggregate_only() {
-        let preview = dust_registration_preview("prepared");
-        let review = format!("{:?}", dust_registration_review(&preview));
-        let confirmation = authorize_dust_registration_confirmation(&preview, true);
-        let status = DustRegistrationPublicStatus::from(&dust_registration_status("broadcasting"));
-        let public_status = format!("{status:?}");
-
-        assert!(review.contains("12.5 NIGHT"));
-        assert!(review.contains("2.5 DUST"));
-        assert!(!review.contains(&preview.draft_id));
-        assert!(!review.contains(&preview.authorization_challenge));
-        assert!(!review.contains(&preview.account_id));
-        assert!(!confirmation.summary.contains(&preview.draft_id));
-        assert!(
-            !confirmation
-                .summary
-                .contains(&preview.authorization_challenge)
-        );
-        assert!(!public_status.contains("transaction_do_not_render"));
-        assert!(!public_status.contains("block_do_not_render"));
-        assert!(!public_status.contains("100000000000000"));
-    }
-
-    #[test]
-    fn dust_registration_state_machine_is_distinct_from_transfer_and_truthful_after_inclusion() {
-        assert_ne!(
-            std::any::type_name::<DustRegistrationPanelState>(),
-            std::any::type_name::<TransferPanelState>()
-        );
-        assert!(matches!(
-            dust_registration_retry_state(Box::new(dust_registration_preview("authorized"))),
-            DustRegistrationPanelState::Authorized(_)
+        assert!(credential_issuance_protocol_error_for_message(
+            "This protocol is unavailable in the current build. Session cleanup is unavailable; use Leave credential review to retry secret disposal before navigating away."
         ));
-        assert!(matches!(
-            dust_registration_state_from_status(
-                Box::new(dust_registration_preview("submitted")),
-                &dust_registration_status("included"),
-                None,
-            ),
-            DustRegistrationPanelState::Registered(_)
+
+        let mut action = CredentialIssuanceAction::Idle;
+        assert!(begin_credential_issuance_action_value(
+            &mut action,
+            CredentialIssuanceAction::Previewing,
+        ));
+        assert_eq!(action, CredentialIssuanceAction::Previewing);
+        action = CredentialIssuanceAction::Idle;
+        assert_eq!(action, CredentialIssuanceAction::Idle);
+
+        let mut pending = Some(PendingIdentityRequest {
+            kind: IdentityRequestKind::CredentialIssuance,
+            request_uri: String::new(),
+        });
+        let mut manual_review_lock = false;
+        clear_credential_issuance_review_admission_value(&mut pending, &mut manual_review_lock);
+        assert!(pending.is_none());
+        assert!(!manual_review_lock);
+    }
+
+    #[test]
+    fn credential_decision_admission_is_single_flight_and_has_distinct_busy_copy() {
+        let mut action = CredentialIssuanceAction::Idle;
+        assert!(begin_credential_issuance_action_value(
+            &mut action,
+            CredentialIssuanceAction::Accepting,
+        ));
+        assert!(!begin_credential_issuance_action_value(
+            &mut action,
+            CredentialIssuanceAction::Refusing,
         ));
         assert_eq!(
-            dust_registration_observation_label("included"),
-            "DUST key registered"
+            credential_issuance_action_label(action),
+            "Issuing credential…"
         );
-        assert_eq!(
-            dust_registration_readiness_label("requires_synchronization"),
-            "Waiting for spendable DUST — requires DUST synchronization"
-        );
-    }
-
-    #[test]
-    fn dust_registration_unknown_outcomes_require_reconciliation() {
-        let status = dust_registration_status("outcome_unknown");
-        match dust_registration_state_from_status(
-            Box::new(dust_registration_preview("submitting")),
-            &status,
-            Some("outcome unknown".to_owned()),
-        ) {
-            DustRegistrationPanelState::Pending {
-                status,
-                reconciling,
-                operation_error,
-                ..
-            } => {
-                assert!(status.reconciliation_allowed);
-                assert!(!status.cancellation_allowed);
-                assert!(!reconciling);
-                assert_eq!(operation_error.as_deref(), Some("outcome unknown"));
-            }
-            _ => panic!("unknown outcome must remain pending"),
-        }
+        action = CredentialIssuanceAction::Idle;
+        assert!(begin_credential_issuance_action_value(
+            &mut action,
+            CredentialIssuanceAction::Refusing,
+        ));
+        assert_eq!(credential_issuance_action_label(action), "Refusing offer…");
     }
 }

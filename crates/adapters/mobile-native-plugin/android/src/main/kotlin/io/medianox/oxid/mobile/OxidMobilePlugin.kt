@@ -9,6 +9,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
@@ -17,6 +18,7 @@ import android.security.keystore.KeyProperties
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.AtomicFile
 import android.util.Base64
+import android.util.Log
 import android.view.WindowManager
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
@@ -26,6 +28,7 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import java.io.File
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -34,11 +37,20 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 class OxidMobilePlugin(private val activity: Activity) {
+    private val preprodAccess = PreprodAccess(activity)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun readPreprodProjectId(): String = preprodAccess.read()
+
+    fun beginPreprodProjectIdSetup(): String =
+        if (onUiThread { preprodAccess.present() }) "presented" else "unavailable"
+
     fun startScanJson(): String = ScannerState.start(activity)
 
     fun takeScanResultJson(): String = ScannerState.take()
@@ -47,10 +59,23 @@ class OxidMobilePlugin(private val activity: Activity) {
 
     fun takeIdentityLinkJson(): String = IdentityLinkState.take()
 
+    fun virtualDeviceProfileJson(): String {
+        val hardware = Build.HARDWARE.orEmpty().lowercase(Locale.ROOT)
+        val product = Build.PRODUCT.orEmpty().lowercase(Locale.ROOT)
+        val fingerprint = Build.FINGERPRINT.orEmpty().lowercase(Locale.ROOT)
+        val qemuHardware = hardware == "ranchu" || hardware == "goldfish"
+        val emulatorBuild = product.startsWith("sdk_") ||
+            product.contains("emulator") ||
+            fingerprint.startsWith("generic") ||
+            fingerprint.contains("/emu") ||
+            fingerprint.startsWith("google/sdk_gphone")
+        return JSONObject(mapOf("androidQemu" to (qemuHardware && emulatorBuild))).toString()
+    }
+
     fun copyPublicReceiveAddress(value: String): String {
         return if (onUiThread {
             val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("Oxid receive address", value))
+            clipboard.setPrimaryClip(ClipData.newPlainText("Oxid", value))
         }) "copied" else "failed"
     }
 
@@ -65,17 +90,48 @@ class OxidMobilePlugin(private val activity: Activity) {
     }
 
     fun setScreenPrivacy(enabled: Boolean): String {
-        val changed = onUiThread {
+        // Serialize window updates on the Android looper without blocking Wry.
+        // Lifecycle callbacks leave the window's last requested policy intact.
+        val queued = mainHandler.post {
             if (enabled) {
                 activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             } else {
                 activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
-        return if (!changed) "failed" else if (enabled) "protected" else "unprotected"
+        return if (queued) "scheduled" else "failed"
     }
 
-    fun custodyJson(request: String): String = CustodyCoordinator.dispatch(activity, request)
+    fun authorizeRecoveryPhraseRevealJson(): String =
+        CustodyCoordinator.authorizeRecoveryPhraseReveal(activity)
+
+    fun custodyInspectControl(profileId: String): String =
+        CustodyCoordinator.inspectControl(activity, profileId)
+
+    fun custodyInitializeControl(profileId: String, source: ByteBuffer): String =
+        CustodyCoordinator.initializeControl(activity, profileId, source)
+
+    fun custodyPrepareUnlockControl(profileId: String, reason: String): String =
+        CustodyCoordinator.prepareUnlockControl(activity, profileId, reason)
+
+    fun custodyPrepareLoadControl(profileId: String): String =
+        CustodyCoordinator.prepareLoadControl(activity, profileId)
+
+    fun custodyPendingLengthJson(): String = CustodyCoordinator.pendingLengthJson()
+
+    fun custodyTakePending(request: String, destination: ByteBuffer): String =
+        if (CustodyCoordinator.takePending(request, destination)) "taken" else "failed"
+
+    fun custodyDiscardPending(): String {
+        CustodyCoordinator.discardPending()
+        return "discarded"
+    }
+
+    fun custodySaveControl(profileId: String, source: ByteBuffer): String =
+        CustodyCoordinator.saveControl(activity, profileId, source)
+
+    fun custodyLockControl(profileId: String): String =
+        CustodyCoordinator.lockControl(activity, profileId)
 
     fun startBackupExportJson(request: String): String =
         BackupDocumentCoordinator.startExport(activity, request)
@@ -108,6 +164,12 @@ class OxidMobilePlugin(private val activity: Activity) {
         @JvmStatic
         fun captureScanHostSuspended() {
             ScannerState.captureHostSuspended()
+        }
+
+        /** Expire an overdue native handoff before the holder can retry Scan. */
+        @JvmStatic
+        fun expireInterruptedScan() {
+            ScannerState.expire()
         }
 
         /** Called by Oxid's repository-owned MainActivity for the credential prompt result. */
@@ -311,35 +373,29 @@ private object BackupDocumentCoordinator {
 
 private object CustodyCoordinator {
     private const val KEYSTORE = "AndroidKeyStore"
-    private const val KEY_PREFIX = "io.medianox.oxid.custody.v1."
     private const val VAULT_VERSION = 1
     private const val MAX_PLAINTEXT_BYTES = 512 * 1024
     private const val MAX_RECORD_BYTES = MAX_PLAINTEXT_BYTES * 2
-    private const val AUTH_DURATION_SECONDS = 30
     private val aadDomain = "oxid-mobile-custody-v1\u0000".toByteArray(StandardCharsets.UTF_8)
     private val sessions = mutableMapOf<String, Long>()
+    private data class PendingMaterial(
+        val operation: String,
+        val profileId: String,
+        val generation: Long,
+        val bytes: ByteArray,
+    )
+    private var pendingMaterial: PendingMaterial? = null
+    private var generation = 0L
 
-    fun dispatch(activity: Activity, request: String): String {
-        if (request.isEmpty() || request.length > MAX_PLAINTEXT_BYTES * 2) return json("invalid")
-        val body = runCatching { JSONObject(request) }.getOrNull() ?: return json("invalid")
-        val operation = body.optString("operation", "")
-        val profileId = body.optString("profile_id", "")
-        val expected = when (operation) {
-            "initialize", "save" -> setOf("operation", "profile_id", "payload")
-            "unlock" -> setOf("operation", "profile_id", "reason")
-            "inspect", "load", "lock" -> setOf("operation", "profile_id")
-            else -> return json("invalid")
-        }
-        if (body.keys().asSequence().toSet() != expected) return json("invalid")
-        return when (operation) {
-            "inspect" -> inspect(activity, profileId)
-            "initialize" -> initialize(activity, profileId, body.optString("payload", ""))
-            "unlock" -> unlock(activity, profileId, body.optString("reason", ""))
-            "load" -> load(activity, profileId)
-            "save" -> save(activity, profileId, body.optString("payload", ""))
-            "lock" -> lock(activity, profileId)
-            else -> json("invalid")
-        }
+    @Synchronized
+    fun authorizeRecoveryPhraseReveal(activity: Activity): String {
+        val keyguard = activity.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (!keyguard.isDeviceSecure) return json("unavailable")
+        return if (CustodyAuthorization.request(
+                activity,
+                "Reveal wallet recovery phrase",
+                "Confirm the device credential to reveal your new recovery phrase"
+            )) json("succeeded") else json("authorization_denied")
     }
 
     @Synchronized
@@ -354,10 +410,9 @@ private object CustodyCoordinator {
     }
 
     @Synchronized
-    fun initialize(activity: Activity, profileId: String, payload: String): String {
-        if (!validProfileId(profileId)) return json("invalid")
-        val plaintext = decodePayload(payload) ?: return json("invalid")
+    private fun initialize(activity: Activity, profileId: String, plaintext: ByteArray): String {
         try {
+            if (!validProfileId(profileId) || !validPlaintext(plaintext)) return json("invalid")
             when (recordState(activity, profileId)) {
                 RecordState.PRESENT -> return json("already_initialized")
                 RecordState.INVALID -> return json("invalid")
@@ -365,7 +420,8 @@ private object CustodyCoordinator {
             }
             val keyguard = activity.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
             if (!keyguard.isDeviceSecure) return json("unavailable")
-            val generated = generateKey(profileId) ?: return json("unavailable")
+            val slot = VaultSlot.CURRENT
+            val generated = generateKey(profileId, slot) ?: return json("unavailable")
             val key = generated.first
             val protection = generated.second
             if (!CustodyAuthorization.request(
@@ -374,18 +430,18 @@ private object CustodyCoordinator {
                     "Confirm the device credential to create device-bound wallet protection"
                 )
             ) {
-                deleteKey(profileId)
+                deleteKey(profileId, slot)
                 return json("authorization_denied")
             }
             val record = encrypt(profileId, protection, key, plaintext) ?: run {
-                deleteKey(profileId)
+                deleteKey(profileId, slot)
                 return json("unavailable")
             }
-            if (!writeRecord(activity, profileId, record)) {
-                deleteKey(profileId)
+            if (!publishVault(activity, profileId, slot, record, key, plaintext)) {
+                deleteKey(profileId, slot)
                 return json("unavailable")
             }
-            sessions[profileId] = sessionDeadline()
+            sessions[profileId] = sessionDeadline(slot)
             return json("succeeded", protection)
         } finally {
             plaintext.fill(0)
@@ -393,63 +449,74 @@ private object CustodyCoordinator {
     }
 
     @Synchronized
-    fun unlock(activity: Activity, profileId: String, reason: String): String {
-        if (!validProfileId(profileId) || !validReason(reason)) return json("invalid")
+    private fun prepareUnlock(activity: Activity, profileId: String, reason: String): String {
+        clearPending()
+        if (!validProfileId(profileId) || !validReason(reason)) return control("unlock", "invalid")
         when (recordState(activity, profileId)) {
-            RecordState.MISSING -> return json("not_initialized")
-            RecordState.INVALID -> return json("invalid")
+            RecordState.MISSING -> return control("unlock", "not_initialized")
+            RecordState.INVALID -> return control("unlock", "invalid")
             RecordState.PRESENT -> Unit
         }
         sessions.remove(profileId)
         if (!CustodyAuthorization.request(activity, "Unlock Oxid", reason)) {
-            return json("authorization_denied")
+            return control("unlock", "authorization_denied")
         }
-        val plaintext = decrypt(activity, profileId) ?: return json("unavailable")
-        sessions[profileId] = sessionDeadline()
-        return try {
-            json(
-                "succeeded",
-                protection(activity, profileId) ?: "operating_system",
-                Base64.encodeToString(plaintext, Base64.NO_WRAP)
-            )
-        } finally {
+        val slot = recordSlot(activity, profileId) ?: return control("unlock", "unavailable")
+        val previousKey = key(profileId, slot) ?: return control("unlock", "unavailable")
+        val previousProtection = protection(activity, profileId, slot)
+            ?: return control("unlock", "unavailable")
+        val plaintext = decrypt(profileId, recordFile(activity, profileId, slot), previousKey)
+            ?: return control("unlock", "unavailable")
+        val activeSlot = if (slot == VaultSlot.LEGACY &&
+            migrateLegacyVault(activity, profileId, previousProtection, plaintext)
+        ) VaultSlot.CURRENT else slot
+        sessions[profileId] = sessionDeadline(activeSlot)
+        val activeKey = if (activeSlot == slot) previousKey else key(profileId, activeSlot)
+        val keystoreSeconds = activeKey?.let(::keyInfo)?.userAuthenticationValidityDurationSeconds
+        Log.i("OxidCustody", "wallet_session_seconds=${activeSlot.authorizationSeconds} keystore_seconds=$keystoreSeconds")
+        val activeGeneration = nextGeneration() ?: run {
             plaintext.fill(0)
-        }
-    }
-
-    @Synchronized
-    fun load(activity: Activity, profileId: String): String {
-        if (!validProfileId(profileId)) return json("invalid")
-        if (recordState(activity, profileId) == RecordState.MISSING) return json("not_initialized")
-        if (!active(profileId)) return json("locked")
-        val plaintext = decrypt(activity, profileId) ?: run {
             sessions.remove(profileId)
-            return json("locked")
+            return control("unlock", "failed")
         }
-        return try {
-            json(
-                "succeeded",
-                protection(activity, profileId) ?: "operating_system",
-                Base64.encodeToString(plaintext, Base64.NO_WRAP)
-            )
-        } finally {
-            plaintext.fill(0)
-        }
+        pendingMaterial = PendingMaterial("unlock", profileId, activeGeneration, plaintext)
+        return control("unlock", "succeeded", protection(activity, profileId) ?: previousProtection)
     }
 
     @Synchronized
-    fun save(activity: Activity, profileId: String, payload: String): String {
-        if (!validProfileId(profileId)) return json("invalid")
-        val plaintext = decodePayload(payload) ?: return json("invalid")
+    private fun prepareLoad(activity: Activity, profileId: String): String {
+        clearPending()
+        if (!validProfileId(profileId)) return control("load", "invalid")
+        if (recordState(activity, profileId) == RecordState.MISSING) {
+            return control("load", "not_initialized")
+        }
+        if (!active(profileId)) return control("load", "locked")
+        val slot = recordSlot(activity, profileId) ?: return control("load", "invalid")
+        val key = key(profileId, slot) ?: return control("load", "invalid")
+        val plaintext = decrypt(profileId, recordFile(activity, profileId, slot), key) ?: run {
+            sessions.remove(profileId)
+            return control("load", "locked")
+        }
+        val activeGeneration = nextGeneration() ?: run {
+            plaintext.fill(0)
+            return control("load", "failed")
+        }
+        pendingMaterial = PendingMaterial("load", profileId, activeGeneration, plaintext)
+        return control("load", "succeeded", protection(activity, profileId) ?: "operating_system")
+    }
+
+    private fun save(activity: Activity, profileId: String, plaintext: ByteArray): String {
         try {
+            if (!validProfileId(profileId) || !validPlaintext(plaintext)) return json("invalid")
             if (!active(profileId)) return json("locked")
-            val key = key(profileId) ?: return json("not_initialized")
-            val protection = protection(activity, profileId) ?: return json("invalid")
+            val slot = recordSlot(activity, profileId) ?: return json("not_initialized")
+            val key = key(profileId, slot) ?: return json("not_initialized")
+            val protection = protection(activity, profileId, slot) ?: return json("invalid")
             val record = encrypt(profileId, protection, key, plaintext) ?: run {
                 sessions.remove(profileId)
                 return json("locked")
             }
-            if (!writeRecord(activity, profileId, record)) return json("unavailable")
+            if (!writeRecord(activity, profileId, slot, record)) return json("unavailable")
             return json("succeeded", protection)
         } finally {
             plaintext.fill(0)
@@ -464,35 +531,149 @@ private object CustodyCoordinator {
         return json("locked", protection(activity, profileId) ?: "operating_system")
     }
 
-    private enum class RecordState { MISSING, PRESENT, INVALID }
+    @Synchronized
+    fun inspectControl(activity: Activity, profileId: String): String =
+        controlFromLegacy("inspect", inspect(activity, profileId))
 
-    private fun recordState(activity: Activity, profileId: String): RecordState {
-        val hasRecord = recordFile(activity, profileId).isFile
-        val hasKey = runCatching {
-            KeyStore.getInstance(KEYSTORE).apply { load(null) }.containsAlias(alias(profileId))
-        }.getOrDefault(false)
-        return when {
-            hasRecord && hasKey -> RecordState.PRESENT
-            !hasRecord && !hasKey -> RecordState.MISSING
-            else -> RecordState.INVALID
+    @Synchronized
+    fun initializeControl(activity: Activity, profileId: String, source: ByteBuffer): String {
+        val plaintext = readDirect(source)
+            ?: return control("initialize", "invalid")
+        return controlFromLegacy("initialize", initialize(activity, profileId, plaintext))
+    }
+
+    @Synchronized
+    fun prepareUnlockControl(activity: Activity, profileId: String, reason: String): String =
+        prepareUnlock(activity, profileId, reason)
+
+    @Synchronized
+    fun prepareLoadControl(activity: Activity, profileId: String): String =
+        prepareLoad(activity, profileId)
+
+    @Synchronized
+    fun pendingLengthJson(): String {
+        val material = pendingMaterial ?: return JSONObject().apply {
+            put("length", "0")
+            put("generation", "0")
+        }.toString()
+        return JSONObject().apply {
+            put("length", material.bytes.size.toString())
+            put("generation", material.generation.toString())
+        }.toString()
+    }
+
+    @Synchronized
+    fun takePending(request: String, destination: ByteBuffer): Boolean {
+        val body = closedObject(
+            request,
+            setOf("operation", "profile_id", "generation")
+        ) ?: run {
+            clearPending()
+            return false
+        }
+        val operation = body.optString("operation", "")
+        val profileId = body.optString("profile_id", "")
+        val expectedGeneration = body.optString("generation", "").toLongOrNull()
+        val material = pendingMaterial
+        if (expectedGeneration == null || material == null ||
+            material.operation != operation || material.profileId != profileId ||
+            material.generation != expectedGeneration || !destination.isDirect ||
+            destination.capacity() != material.bytes.size
+        ) {
+            clearPending()
+            return false
+        }
+        pendingMaterial = null
+        return try {
+            destination.duplicate().apply {
+                clear()
+                put(material.bytes)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            material.bytes.fill(0)
         }
     }
 
-    private fun generateKey(profileId: String): Pair<SecretKey, String>? {
-        val alias = alias(profileId)
+    @Synchronized
+    fun discardPending() {
+        clearPending()
+    }
+
+    @Synchronized
+    fun saveControl(activity: Activity, profileId: String, source: ByteBuffer): String {
+        val plaintext = readDirect(source) ?: return control("save", "invalid")
+        return controlFromLegacy("save", save(activity, profileId, plaintext))
+    }
+
+    @Synchronized
+    fun lockControl(activity: Activity, profileId: String): String =
+        controlFromLegacy("lock", lock(activity, profileId))
+
+    private enum class RecordState { MISSING, PRESENT, INVALID }
+
+    private fun recordSlot(activity: Activity, profileId: String): VaultSlot? =
+        VaultSlot.recoverable { recordFile(activity, profileId, it) }
+
+    private fun recordState(activity: Activity, profileId: String): RecordState {
+        val slot = recordSlot(activity, profileId)
+        val store = runCatching { KeyStore.getInstance(KEYSTORE).apply { load(null) } }
+            .getOrNull() ?: return RecordState.INVALID
+        return runCatching {
+            when {
+                slot != null && store.containsAlias(alias(profileId, slot)) -> RecordState.PRESENT
+                slot == null && VaultSlot.entries.none { store.containsAlias(alias(profileId, it)) } ->
+                    RecordState.MISSING
+                else -> RecordState.INVALID
+            }
+        }.getOrDefault(RecordState.INVALID)
+    }
+
+    private fun migrateLegacyVault(
+        activity: Activity,
+        profileId: String,
+        previousProtection: String,
+        plaintext: ByteArray,
+    ): Boolean {
+        val slot = VaultSlot.CURRENT
+        val file = recordFile(activity, profileId, slot)
+        // Android may have moved the current base file to .bak during a save.
+        // Never generate over the alias of a recoverable record.
+        if (hasRecoverableVaultRecord(file)) return false
+        val (key, protection) = generateKey(profileId, slot) ?: return false
+        // Keystore authorization parameters are immutable. Rewrap only after
+        // the owner has authorized the old key, keeping the old record for rollback.
+        val record = if (previousProtection == "hardware_backed" && protection != previousProtection) {
+            null
+        } else {
+            encrypt(profileId, protection, key, plaintext)
+        }
+        if (record != null && publishVault(activity, profileId, slot, record, key, plaintext)) return true
+        if (!hasRecoverableVaultRecord(file)) deleteKey(profileId, slot)
+        return false
+    }
+
+    private fun generateKey(profileId: String, slot: VaultSlot): Pair<SecretKey, String>? {
+        val alias = alias(profileId, slot)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val strong = runCatching { generateKey(alias, true) }.getOrNull()
+            val strong = runCatching {
+                generateKey(alias, slot.authorizationSeconds, true)
+            }.getOrNull()
             if (strong != null) {
                 val protection = protection(strong)
                 if (protection != null) return Pair(strong, protection)
             }
-            deleteKey(profileId)
+            deleteKey(profileId, slot)
         }
-        val fallback = runCatching { generateKey(alias, false) }.getOrNull() ?: return null
+        val fallback = runCatching {
+            generateKey(alias, slot.authorizationSeconds, false)
+        }.getOrNull() ?: return null
         return protection(fallback)?.let { Pair(fallback, it) }
     }
 
-    private fun generateKey(alias: String, strongBox: Boolean): SecretKey {
+    private fun generateKey(alias: String, authorizationSeconds: Int, strongBox: Boolean): SecretKey {
         val builder = KeyGenParameterSpec.Builder(
             alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
@@ -504,12 +685,12 @@ private object CustodyCoordinator {
             .setInvalidatedByBiometricEnrollment(true)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setUserAuthenticationParameters(
-                AUTH_DURATION_SECONDS,
+                authorizationSeconds,
                 KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
             )
         } else {
             @Suppress("DEPRECATION")
-            builder.setUserAuthenticationValidityDurationSeconds(AUTH_DURATION_SECONDS)
+            builder.setUserAuthenticationValidityDurationSeconds(authorizationSeconds)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && strongBox) {
             builder.setIsStrongBoxBacked(true)
@@ -519,14 +700,14 @@ private object CustodyCoordinator {
         return generator.generateKey()
     }
 
-    private fun key(profileId: String): SecretKey? = runCatching {
+    private fun key(profileId: String, slot: VaultSlot): SecretKey? = runCatching {
         KeyStore.getInstance(KEYSTORE).apply { load(null) }
-            .getKey(alias(profileId), null) as? SecretKey
+            .getKey(alias(profileId, slot), null) as? SecretKey
     }.getOrNull()
 
-    private fun deleteKey(profileId: String) {
+    private fun deleteKey(profileId: String, slot: VaultSlot) {
         runCatching {
-            KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(alias(profileId))
+            KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(alias(profileId, slot))
         }
     }
 
@@ -554,9 +735,8 @@ private object CustodyCoordinator {
         }
     }
 
-    private fun decrypt(activity: Activity, profileId: String): ByteArray? {
-        val record = readRecord(activity, profileId) ?: return null
-        val key = key(profileId) ?: return null
+    private fun decrypt(profileId: String, file: File, key: SecretKey): ByteArray? {
+        val record = readRecord(file) ?: return null
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, record.iv))
@@ -576,9 +756,9 @@ private object CustodyCoordinator {
         val ciphertext: ByteArray
     )
 
-    private fun readRecord(activity: Activity, profileId: String): SealedRecord? {
+    private fun readRecord(file: File): SealedRecord? {
         return runCatching {
-            val bytes = recordFile(activity, profileId).readBytes()
+            val bytes = AtomicFile(file).readFully()
             if (bytes.isEmpty() || bytes.size > MAX_RECORD_BYTES) return null
             val objectValue = JSONObject(String(bytes, StandardCharsets.UTF_8))
             val keys = objectValue.keys().asSequence().toSet()
@@ -597,10 +777,39 @@ private object CustodyCoordinator {
         }.getOrNull()
     }
 
-    private fun writeRecord(activity: Activity, profileId: String, record: JSONObject): Boolean {
+    private fun publishVault(
+        activity: Activity,
+        profileId: String,
+        slot: VaultSlot,
+        record: JSONObject,
+        key: SecretKey,
+        expected: ByteArray,
+    ): Boolean {
+        val data = record.toString().toByteArray(StandardCharsets.UTF_8)
+        return try {
+            if (data.isEmpty() || data.size > MAX_RECORD_BYTES) return false
+            publishNewVaultRecord(recordFile(activity, profileId, slot), data) { staged ->
+                val verified = decrypt(profileId, staged, key) ?: return@publishNewVaultRecord false
+                try {
+                    MessageDigest.isEqual(verified, expected)
+                } finally {
+                    verified.fill(0)
+                }
+            }
+        } finally {
+            data.fill(0)
+        }
+    }
+
+    private fun writeRecord(
+        activity: Activity,
+        profileId: String,
+        slot: VaultSlot,
+        record: JSONObject,
+    ): Boolean {
         val data = record.toString().toByteArray(StandardCharsets.UTF_8)
         if (data.isEmpty() || data.size > MAX_RECORD_BYTES) return false
-        val file = recordFile(activity, profileId)
+        val file = recordFile(activity, profileId, slot)
         if (!file.parentFile!!.exists() && !file.parentFile!!.mkdirs()) return false
         val atomic = AtomicFile(file)
         val output = runCatching { atomic.startWrite() }.getOrNull() ?: return false
@@ -609,7 +818,8 @@ private object CustodyCoordinator {
             output.flush()
             output.fd.sync()
             atomic.finishWrite(output)
-            true
+            // finishWrite can log a failed rename and return normally.
+            runCatching { atomic.readFully().contentEquals(data) }.getOrDefault(false)
         } catch (_: Exception) {
             atomic.failWrite(output)
             false
@@ -618,25 +828,30 @@ private object CustodyCoordinator {
         }
     }
 
-    private fun protection(key: SecretKey): String? {
-        return runCatching {
-            val factory = SecretKeyFactory.getInstance(key.algorithm, KEYSTORE)
-            val info = factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
-            if (info.isInsideSecureHardware) "hardware_backed" else "operating_system"
-        }.getOrNull()
-    }
+    private fun keyInfo(key: SecretKey): KeyInfo? = runCatching {
+        val factory = SecretKeyFactory.getInstance(key.algorithm, KEYSTORE)
+        factory.getKeySpec(key, KeyInfo::class.java) as KeyInfo
+    }.getOrNull()
 
-    private fun protection(activity: Activity, profileId: String): String? {
-        val record = readRecord(activity, profileId) ?: return null
+    private fun protection(key: SecretKey): String? =
+        keyInfo(key)?.let { if (it.isInsideSecureHardware) "hardware_backed" else "operating_system" }
+
+    private fun protection(
+        activity: Activity,
+        profileId: String,
+        slot: VaultSlot = recordSlot(activity, profileId) ?: VaultSlot.CURRENT,
+    ): String? {
+        val record = readRecord(recordFile(activity, profileId, slot)) ?: return null
         record.ciphertext.fill(0)
         return record.protection
     }
 
-    private fun recordFile(activity: Activity, profileId: String): File {
-        return File(File(activity.noBackupFilesDir, "oxid-custody-v1"), digest(profileId) + ".json")
+    private fun recordFile(activity: Activity, profileId: String, slot: VaultSlot): File {
+        return File(File(activity.noBackupFilesDir, "oxid-custody-v${slot.revision}"), digest(profileId) + ".json")
     }
 
-    private fun alias(profileId: String): String = KEY_PREFIX + digest(profileId)
+    private fun alias(profileId: String, slot: VaultSlot): String =
+        "io.medianox.oxid.custody.v${slot.revision}." + digest(profileId)
 
     private fun digest(value: String): String {
         return MessageDigest.getInstance("SHA-256")
@@ -657,14 +872,63 @@ private object CustodyCoordinator {
         return true
     }
 
-    private fun sessionDeadline(): Long =
-        SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(AUTH_DURATION_SECONDS.toLong())
+    private fun sessionDeadline(slot: VaultSlot): Long =
+        SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(slot.authorizationSeconds.toLong())
 
-    private fun decodePayload(payload: String): ByteArray? {
-        if (payload.isEmpty() || payload.length > MAX_PLAINTEXT_BYTES * 2) return null
-        return runCatching { Base64.decode(payload, Base64.NO_WRAP) }
-            .getOrNull()
-            ?.takeIf { it.isNotEmpty() && it.size <= MAX_PLAINTEXT_BYTES }
+    private fun readDirect(source: ByteBuffer): ByteArray? {
+        if (!source.isDirect || source.capacity() <= 0 ||
+            source.capacity() > MAX_PLAINTEXT_BYTES
+        ) return null
+        val plaintext = ByteArray(source.capacity())
+        return try {
+            source.duplicate().apply {
+                clear()
+                get(plaintext)
+            }
+            plaintext
+        } catch (_: Exception) {
+            plaintext.fill(0)
+            null
+        }
+    }
+
+    private fun validPlaintext(plaintext: ByteArray): Boolean =
+        plaintext.isNotEmpty() && plaintext.size <= MAX_PLAINTEXT_BYTES
+
+    private fun clearPending() {
+        val material = pendingMaterial ?: return
+        pendingMaterial = null
+        material.bytes.fill(0)
+    }
+
+    private fun nextGeneration(): Long? {
+        if (generation == Long.MAX_VALUE) return null
+        generation += 1
+        return generation
+    }
+
+    private fun closedObject(request: String, keys: Set<String>): JSONObject? {
+        if (request.isEmpty() || request.length > 1024) return null
+        val body = runCatching { JSONObject(request) }.getOrNull() ?: return null
+        return body.takeIf { it.keys().asSequence().toSet() == keys }
+    }
+
+    private fun controlFromLegacy(operation: String, legacy: String): String {
+        val body = runCatching { JSONObject(legacy) }.getOrNull()
+            ?: return control(operation, "invalid")
+        if (body.keys().asSequence().toSet().any { it !in setOf("status", "protection") } ||
+            body.has("payload")
+        ) return control(operation, "invalid")
+        return control(operation, body.optString("status", "invalid"), body.optString("protection", null))
+    }
+
+    private fun control(operation: String, status: String, protection: String? = null): String {
+        return JSONObject().apply {
+            put("version", 1)
+            put("operation", operation)
+            put("status", status)
+            if (protection != null) put("protection", protection)
+        }.toString()
     }
 
     private fun validProfileId(value: String): Boolean {
@@ -768,19 +1032,11 @@ private object IdentityLinkState {
 
 private object ScannerState {
     private const val MAX_PAYLOAD_BYTES = 32 * 1024
-    private var status: String = "idle"
-    private var payload: String? = null
-    private var generation: Long = 0
-    private var hostSuspendedDuringScan: Boolean = false
+    private val session = ScannerSession(SystemClock::elapsedRealtime)
 
     @Synchronized
     fun start(activity: Activity): String {
-        if (status == "scanning") return json("failed")
-        generation += 1
-        val activeGeneration = generation
-        status = "scanning"
-        payload = null
-        hostSuspendedDuringScan = false
+        val activeGeneration = session.start() ?: return json("failed")
         activity.runOnUiThread {
             try {
                 val availability = GoogleApiAvailability.getInstance()
@@ -821,67 +1077,49 @@ private object ScannerState {
 
     @Synchronized
     fun captureHostSuspended() {
-        if (status == "scanning") hostSuspendedDuringScan = true
+        session.captureHostSuspended()
     }
 
     @Synchronized
-    fun take(): String {
-        val current = json(status, payload)
-        if (status != "scanning") {
-            status = "idle"
-            payload = null
-            hostSuspendedDuringScan = false
-        }
-        return current
+    fun expire() {
+        session.expire()
     }
+
+    @Synchronized
+    fun take(): String = session.take().let { json(it.status, it.payload) }
 
     @Synchronized
     fun timeout(): String {
-        if (status != "scanning") {
-            val current = json(status, payload)
-            status = "idle"
-            payload = null
-            hostSuspendedDuringScan = false
-            return current
-        }
-        generation += 1
-        status = "idle"
-        payload = null
-        hostSuspendedDuringScan = false
         // Google Code Scanner exposes no programmatic dismissal API. This
         // closes Oxid's logical one-item handoff and makes every eventual task
         // callback stale; the system-owned scanner UI may still require the
         // holder to dismiss it.
-        return json("timed_out")
+        val result = session.timeout()
+        return json(result.status, result.payload)
     }
 
     @Synchronized
     private fun finish(next: String, value: String?, activeGeneration: Long) {
-        if (status != "scanning" || generation != activeGeneration) return
-        status = next
-        payload = value
-        hostSuspendedDuringScan = false
+        session.finish(activeGeneration, next, value)
     }
 
     @Synchronized
     private fun finishFailure(errorCode: Int?, activeGeneration: Long) {
-        if (status != "scanning" || generation != activeGeneration) return
-        status = when {
+        val next = when {
             errorCode == MlKitException.CODE_SCANNER_CANCELLED -> "cancelled"
             // Google Code Scanner 16.1.0 has been observed on Samsung/API 36
             // to return INTERNAL when Back closes its already-presented native
             // activity. Normalize only after Oxid actually lost foreground;
             // pre-presentation internal failures remain fail-closed failures.
-            errorCode == MlKitException.INTERNAL && hostSuspendedDuringScan -> "cancelled"
+            errorCode == MlKitException.INTERNAL && session.hostSuspended -> "cancelled"
             errorCode == MlKitException.CODE_SCANNER_CAMERA_PERMISSION_NOT_GRANTED ->
-                "unavailable"
+                "denied"
             errorCode == MlKitException.CODE_SCANNER_UNAVAILABLE ||
                 errorCode == MlKitException.CODE_SCANNER_GOOGLE_PLAY_SERVICES_VERSION_TOO_OLD ->
                 "unavailable"
             else -> "failed"
         }
-        payload = null
-        hostSuspendedDuringScan = false
+        session.finish(activeGeneration, next)
     }
 
     private fun json(value: String, text: String? = null): String {

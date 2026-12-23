@@ -31,7 +31,7 @@ the transaction types.
 
 Add `midnight-zkir 2.1.0` as a native-only dependency from the official HTTPS
 Git source at the full ledger revision
-`d9414884db9da9e9b1f6f3a7f742d79a5732f817`, with default features disabled.
+`b85f5d8e503fd1d7a1b128bbc1d7156baf823a65`, with default features disabled.
 Use its `LocalProvingProvider` behind the existing Midnight transaction adapter;
 do not expose ZKIR or ledger proof types through application ports.
 
@@ -90,6 +90,25 @@ measured in the proxy-only host environment because weakening the no-proxy
 trust boundary would invalidate the test.
 
 ## Consequences
+
+- Oxid app builds with live wallet submission use in-process proving by
+  default. An endpoint supplied by a signed deployment or a standalone build
+  is an option for eligible development builds. It does not select remote
+  proving. Release builds retain the on-device boundary.
+- Settings → Proof service records the choice for the active deployment.
+  External selection requires approval of the reviewed HTTPS origin (or
+  standalone development loopback) and a compatible version response. It is
+  bound to the complete endpoint and does not carry across a route or network
+  change. Each admitted proof job keeps
+  its original choice. Failed external checks never trigger local fallback,
+  and failed local proofs never send witness material to an external service.
+- Network diagnostics identify on-device proving without probing the
+  deployment's external endpoint. On-device selection does not certify that
+  the public proving artifacts are present or that a particular proof will fit
+  on the device. Wallet reads and synchronization use their own network checks.
+- Ledger 9 local submission dispatches built-in V2 and authenticated DID V3
+  artifacts to their corresponding pinned prover APIs. The worker fetches only
+  allowlisted, size-bounded public parameters and verifies them before proving.
 
 - Private DUST witnesses can remain on the device in the complete standalone
   transaction flow.

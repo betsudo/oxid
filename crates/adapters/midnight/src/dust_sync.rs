@@ -30,14 +30,15 @@ use oxid_wallet_domain::{
 
 use crate::{
     BIP44_PURPOSE, DUST_INDEX, DUST_ROLE, MIDNIGHT_COIN_TYPE, SPECKS_PER_DUST,
-    dust_checkpoint::{
-        DustCheckpointStoreError, MidnightDustCheckpointStore, StoredDustCheckpoint,
-    },
+    dust_checkpoint::{DustCheckpointStoreError, MidnightDustCheckpointStore},
+    dust_replay::DustReplayKeys,
     submission::{
         ChainTip, DustSyncProgress, MidnightStandaloneConfig, ensure_submission_active,
         fetch_chain_tip, synchronize_dust_with_control,
     },
 };
+
+use crate::preprod_transport::MidnightTransportRoute;
 
 #[cfg(test)]
 const DUST_ACCOUNT_INDEX: u32 = 0;
@@ -175,7 +176,7 @@ where
     ) -> Result<WalletDustSyncSnapshot, WalletDustSyncPortError> {
         let path = dust_path(account_index)?;
         self.keys
-            .use_derived_secret(profile_id, &path, &mut |_| Ok(()))
+            .use_unlocked_derived_secret(profile_id, &path, &mut |_| Ok(()))
             .map_err(map_security_error)?;
         let key = Self::key(profile_id, network_id);
         let mut sessions = self
@@ -247,7 +248,7 @@ struct LiveSession {
 trait MidnightDustChainTipSource: Send + Sync {
     fn fetch<'a>(
         &'a self,
-        endpoint: &'a str,
+        route: MidnightTransportRoute<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<ChainTip, WalletTransactionPortError>> + Send + 'a>>;
 }
 
@@ -257,10 +258,10 @@ struct HttpMidnightDustChainTipSource;
 impl MidnightDustChainTipSource for HttpMidnightDustChainTipSource {
     fn fetch<'a>(
         &'a self,
-        endpoint: &'a str,
+        route: MidnightTransportRoute<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<ChainTip, WalletTransactionPortError>> + Send + 'a>>
     {
-        Box::pin(fetch_chain_tip(endpoint))
+        Box::pin(fetch_chain_tip(route))
     }
 }
 
@@ -346,6 +347,9 @@ where
     ) -> Result<WalletDustSyncSnapshot, WalletDustSyncPortError> {
         if network_id != self.config.indexer().network_id() {
             return Err(WalletDustSyncPortError::UnsupportedNetwork);
+        }
+        if !(self.config.replay_allowed()) {
+            return Err(WalletDustSyncPortError::Unavailable);
         }
         let key = (profile_id.clone(), network_id.clone());
         let cancellation = Arc::new(AtomicBool::new(false));
@@ -521,7 +525,7 @@ fn run_live_sync<C, K>(
         }
     };
     let mut sync_result = None;
-    let security_result = keys.use_derived_secret(profile_id, &path, &mut |seed| {
+    let security_result = keys.use_unlocked_derived_secret(profile_id, &path, &mut |seed| {
         sync_result = Some(sync_live_with_seed(
             config,
             checkpoints,
@@ -581,7 +585,10 @@ where
             checkpoint.current_cursor,
             checkpoint.target_cursor,
             0,
-            checkpoint.state.wallet_balance(checkpoint.state.sync_time),
+            checkpoint
+                .state
+                .current()
+                .map(|state| state.wallet_balance(state.sync_time)),
             checkpoint.updated_at,
             None,
         )?;
@@ -594,10 +601,16 @@ where
         .build()
         .map_err(|_| WalletTransactionPortError::Unavailable)?;
     runtime.block_on(async {
-        let chain_tip = chain_tips.fetch(config.indexer_http_url()).await?;
+        let chain_tip = chain_tips.fetch(config.indexer_http_route()).await?;
         ensure_submission_active(cancellation)?;
-        let checkpoint =
-            latest.filter(|checkpoint| checkpoint.state.params == chain_tip.parameters.dust);
+        let route = config.indexer().websocket_route();
+        let checkpoint = latest.filter(|checkpoint| {
+            route.mixed_eras()
+                || checkpoint
+                    .state
+                    .current()
+                    .is_some_and(|state| state.params == chain_tip.parameters.dust)
+        });
         let current_time = |state_time: Timestamp| {
             if chain_tip.timestamp > state_time {
                 chain_tip.timestamp
@@ -605,40 +618,47 @@ where
                 state_time
             }
         };
-        let mut observe = |progress: &DustSyncProgress| {
+        let mut observe = |progress: &DustSyncProgress<'_>| {
             ensure_submission_active(cancellation)?;
             let updated_at = now(clock).map_err(map_dust_to_transaction_error)?;
             checkpoints
-                .save(
+                .save_state(
                     &key.1,
                     &public_key,
-                    &StoredDustCheckpoint {
-                        current_cursor: progress.current_cursor,
-                        target_cursor: progress.target_cursor,
-                        updated_at,
-                        state: progress.state.clone(),
-                    },
+                    progress.current_cursor,
+                    progress.target_cursor,
+                    updated_at,
+                    progress.state,
                 )
                 .map_err(map_checkpoint_error)?;
-            let status = progress_snapshot(
-                &key.1,
-                WalletDustSyncState::Syncing,
-                progress.current_cursor,
-                progress.target_cursor,
-                u64::try_from(progress.events_processed)
-                    .map_err(|_| WalletTransactionPortError::InvalidData)?,
+            let balance = if progress.segment_complete {
                 progress
                     .state
-                    .wallet_balance(current_time(progress.state.sync_time)),
-                updated_at,
+                    .current()
+                    .map(|state| state.wallet_balance(current_time(state.sync_time)))
+            } else {
+                running_balance(sessions, key, cancellation)
+                    .map_err(map_dust_to_transaction_error)?
+            };
+            let status = snapshot(
+                key.1.clone(),
+                WalletDustSyncState::Syncing,
+                Some(progress.current_cursor),
+                Some(progress.target_cursor),
+                u64::try_from(progress.events_processed)
+                    .map_err(|_| WalletTransactionPortError::InvalidData)?,
+                balance,
+                Some(updated_at),
                 None,
-            )?;
+            )
+            .map_err(map_dust_to_transaction_error)?;
             update_running_snapshot(sessions, key, cancellation, status)
                 .map_err(map_dust_to_transaction_error)
         };
+        let keys = DustReplayKeys::new(&secret_key, route.mixed_eras().then_some(seed));
         let synchronized = synchronize_dust_with_control(
-            config.indexer().websocket_url(),
-            &secret_key,
+            route,
+            &keys,
             chain_tip.parameters.dust,
             checkpoint,
             cancellation,
@@ -646,6 +666,9 @@ where
         )
         .await?;
         ensure_submission_active(cancellation)?;
+        if route.mixed_eras() && synchronized.state.params != chain_tip.parameters.dust {
+            return Err(WalletTransactionPortError::InvalidChainState);
+        }
         let updated_at = now(clock).map_err(map_dust_to_transaction_error)?;
         let balance = synchronized
             .state
@@ -657,11 +680,28 @@ where
             synchronized.target_cursor,
             u64::try_from(synchronized.events_processed)
                 .map_err(|_| WalletTransactionPortError::InvalidData)?,
-            balance,
+            Some(balance),
             updated_at,
             None,
         )
     })
+}
+
+fn running_balance(
+    sessions: &Arc<Mutex<HashMap<(WalletProfileId, ChainNetworkId), LiveSession>>>,
+    key: &(WalletProfileId, ChainNetworkId),
+    cancellation: &Arc<AtomicBool>,
+) -> Result<Option<u128>, WalletDustSyncPortError> {
+    let sessions = sessions
+        .lock()
+        .map_err(|_| WalletDustSyncPortError::Unavailable)?;
+    let session = sessions
+        .get(key)
+        .ok_or(WalletDustSyncPortError::Unavailable)?;
+    if !Arc::ptr_eq(&session.cancellation, cancellation) {
+        return Err(WalletDustSyncPortError::Conflict);
+    }
+    Ok(session.snapshot.balance_atomic_units())
 }
 
 fn update_running_snapshot(
@@ -775,7 +815,7 @@ fn progress_snapshot(
     current_cursor: u64,
     target_cursor: u64,
     events_processed: u64,
-    balance_atomic_units: u128,
+    balance_atomic_units: Option<u128>,
     updated_at: oxid_foundation::UnixTimestampMillis,
     failure: Option<WalletDustSyncFailure>,
 ) -> Result<WalletDustSyncSnapshot, WalletTransactionPortError> {
@@ -785,7 +825,7 @@ fn progress_snapshot(
         Some(current_cursor),
         Some(target_cursor),
         events_processed,
-        Some(balance_atomic_units),
+        balance_atomic_units,
         Some(updated_at),
         failure,
     )
@@ -900,6 +940,7 @@ const fn sync_failure(error: WalletTransactionPortError) -> WalletDustSyncFailur
         | WalletTransactionPortError::InsufficientDust
         | WalletTransactionPortError::InvalidChainState
         | WalletTransactionPortError::ProvingFailed
+        | WalletTransactionPortError::PreBroadcastDenied
         | WalletTransactionPortError::SubmissionRejected
         | WalletTransactionPortError::InvalidData => WalletDustSyncFailure::InvalidChainState,
     }
@@ -961,6 +1002,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::dust_checkpoint::StoredDustCheckpoint;
 
     struct FixedClock;
 
@@ -1050,22 +1092,33 @@ mod tests {
                 .lock()
                 .map_err(|_| DustCheckpointStoreError::Unavailable)
                 .map(|checkpoint| {
-                    checkpoint
-                        .clone()
-                        .filter(|checkpoint| checkpoint.state.params == parameters)
+                    checkpoint.clone().filter(|checkpoint| {
+                        checkpoint
+                            .state
+                            .current()
+                            .is_none_or(|state| state.params == parameters)
+                    })
                 })
         }
 
-        fn save(
+        fn save_state(
             &self,
             _: &ChainNetworkId,
             _: &DustPublicKey,
-            checkpoint: &StoredDustCheckpoint,
+            current_cursor: u64,
+            target_cursor: u64,
+            updated_at: UnixTimestampMillis,
+            state: &crate::dust_replay::DustReplayState,
         ) -> Result<(), DustCheckpointStoreError> {
             *self
                 .checkpoint
                 .lock()
-                .map_err(|_| DustCheckpointStoreError::Unavailable)? = Some(checkpoint.clone());
+                .map_err(|_| DustCheckpointStoreError::Unavailable)? = Some(StoredDustCheckpoint {
+                current_cursor,
+                target_cursor,
+                updated_at,
+                state: state.clone(),
+            });
             self.saves.fetch_add(1, Ordering::Relaxed);
             Ok(())
         }
@@ -1078,7 +1131,7 @@ mod tests {
     impl MidnightDustChainTipSource for FixedChainTipSource {
         fn fetch<'a>(
             &'a self,
-            _: &'a str,
+            _: MidnightTransportRoute<'a>,
         ) -> Pin<Box<dyn Future<Output = Result<ChainTip, WalletTransactionPortError>> + Send + 'a>>
         {
             self.calls.fetch_add(1, Ordering::Relaxed);
@@ -1098,7 +1151,7 @@ mod tests {
     impl MidnightDustChainTipSource for FailingChainTipSource {
         fn fetch<'a>(
             &'a self,
-            _: &'a str,
+            _: MidnightTransportRoute<'a>,
         ) -> Pin<Box<dyn Future<Output = Result<ChainTip, WalletTransactionPortError>> + Send + 'a>>
         {
             self.calls.fetch_add(1, Ordering::Relaxed);
@@ -1113,11 +1166,11 @@ mod tests {
     }
 
     const ADDRESS: &str =
-        "mn_addr_devnet1asujt0dayj4pelgq97wv75hjhscqv9epmzzpapkf8sy8c87jhh9syn2j3y";
+        "mn_addr_undeployed1asujt0dayj4pelgq97wv75hjhscqv9epmzzpapkf8sy8c87jhh9smkp9zh";
 
     fn live_config(websocket_url: &str) -> MidnightStandaloneConfig {
         MidnightStandaloneConfig::new(
-            "devnet",
+            "undeployed",
             websocket_url,
             "http://127.0.0.1:8088/api/v1/graphql",
             "ws://127.0.0.1:9944",

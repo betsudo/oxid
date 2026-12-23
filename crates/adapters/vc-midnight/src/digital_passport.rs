@@ -22,8 +22,10 @@ use oxid_credential_domain::{
     CredentialClaimPrivacy, CredentialDisclosureCandidate, CredentialDisclosureManifest,
     MAX_CREDENTIAL_PRIVATE_MATERIAL_BYTES, MAX_SIGNED_CREDENTIAL_BYTES,
 };
+use serde::{Deserialize, Serialize, de};
+use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub const PACKAGE_ID: &str = "midnight:vc:digital-passport";
 pub const SCHEMA_ID: &str = "digital-passport:v1";
@@ -43,7 +45,7 @@ const NULL_DOCUMENT_LABEL: &[u8] = b"document-number";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DigitalPassportDisclosureAdapter;
 
-#[derive(Clone, Copy, PartialEq, Eq, Zeroize)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct ClaimValues {
     pub(crate) first_name: [u8; 64],
     pub(crate) last_name: [u8; 64],
@@ -52,7 +54,7 @@ pub(crate) struct ClaimValues {
     pub(crate) issuing_state: [u8; 32],
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Zeroize)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct ClaimOpenings {
     pub(crate) first_name: [u8; 32],
     pub(crate) last_name: [u8; 32],
@@ -61,7 +63,7 @@ pub(crate) struct ClaimOpenings {
     pub(crate) issuing_state: [u8; 32],
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Zeroize)]
+#[derive(Clone, PartialEq, Eq, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct PrivateParts {
     pub(crate) values: ClaimValues,
     pub(crate) openings: ClaimOpenings,
@@ -256,11 +258,11 @@ fn validate_private_parts(
     {
         return Err(CredentialDisclosurePortError::InvalidPrivateMaterial);
     }
-    decode_padded_text(&private_parts.values.first_name)?;
-    decode_padded_text(&private_parts.values.last_name)?;
-    decode_padded_text(&private_parts.values.issuing_state)?;
+    validated_padded_text(&private_parts.values.first_name)?;
+    validated_padded_text(&private_parts.values.last_name)?;
+    validated_padded_text(&private_parts.values.issuing_state)?;
     if expected.document_number != document_number_null_commitment() {
-        decode_padded_text(&private_parts.values.document_number)?;
+        validated_padded_text(&private_parts.values.document_number)?;
     }
     Ok(())
 }
@@ -362,62 +364,367 @@ fn parse_public_commitments(
     })
 }
 
+/// Payload-free failure returned when Portal private claim/opening JSON cannot
+/// be converted into Oxid's adapter-owned private-material envelope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalPrivateMaterialError {
+    Invalid,
+}
+
+impl std::fmt::Display for PortalPrivateMaterialError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("invalid Portal credential private material")
+    }
+}
+
+impl std::error::Error for PortalPrivateMaterialError {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PortalClaimValues<'a> {
+    #[serde(borrow)]
+    first_name_value_padded: &'a RawValue,
+    #[serde(borrow)]
+    last_name_value_padded: &'a RawValue,
+    date_of_birth_days: Zeroizing<u32>,
+    #[serde(borrow)]
+    document_number_value: &'a RawValue,
+    #[serde(borrow)]
+    issuing_state_value: &'a RawValue,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PortalOpenings<'a> {
+    #[serde(borrow)]
+    first_name_opening: &'a RawValue,
+    #[serde(borrow)]
+    last_name_opening: &'a RawValue,
+    #[serde(borrow)]
+    date_of_birth_opening: &'a RawValue,
+    #[serde(borrow)]
+    document_number_opening: &'a RawValue,
+    #[serde(borrow)]
+    issuing_state_opening: &'a RawValue,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct PortalPrivateParts<'a> {
+    #[serde(borrow)]
+    claim_values: PortalClaimValues<'a>,
+    #[serde(borrow)]
+    openings: PortalOpenings<'a>,
+}
+
+/// Strictly converts Portal's `credentialPrivateParts` JSON object to the
+/// canonical existing five-field CBOR private envelope and verifies that every
+/// value/opening pair matches the commitments in `signed_credential`.
+///
+/// This boundary deliberately accepts only bytes. It exposes neither claims
+/// nor application-layer types to the OpenID adapter.
+pub fn convert_portal_private_parts(
+    signed_credential: &[u8],
+    portal_json: &[u8],
+) -> Result<Vec<u8>, PortalPrivateMaterialError> {
+    if portal_json.is_empty() || portal_json.len() > MAX_CREDENTIAL_PRIVATE_MATERIAL_BYTES {
+        return Err(PortalPrivateMaterialError::Invalid);
+    }
+    let mut deserializer = serde_json::Deserializer::from_slice(portal_json);
+    let value = PortalPrivateParts::deserialize(&mut deserializer)
+        .map_err(|_| PortalPrivateMaterialError::Invalid)?;
+    deserializer
+        .end()
+        .map_err(|_| PortalPrivateMaterialError::Invalid)?;
+
+    fn decode_json_string(
+        raw: &RawValue,
+    ) -> Result<Zeroizing<Vec<u8>>, PortalPrivateMaterialError> {
+        let source = raw.get().as_bytes();
+        if source.len() < 2 || source[0] != b'"' || source[source.len() - 1] != b'"' {
+            return Err(PortalPrivateMaterialError::Invalid);
+        }
+        let mut decoded = Zeroizing::new(Vec::with_capacity(source.len() - 2));
+        let mut index = 1;
+        while index < source.len() - 1 {
+            let byte = source[index];
+            index += 1;
+            if byte != b'\\' {
+                if byte < 0x20 || byte == b'"' {
+                    return Err(PortalPrivateMaterialError::Invalid);
+                }
+                decoded.push(byte);
+                continue;
+            }
+            if index >= source.len() - 1 {
+                return Err(PortalPrivateMaterialError::Invalid);
+            }
+            let escaped = source[index];
+            index += 1;
+            match escaped {
+                b'"' | b'\\' | b'/' => decoded.push(escaped),
+                b'b' => decoded.push(0x08),
+                b'f' => decoded.push(0x0c),
+                b'n' => decoded.push(b'\n'),
+                b'r' => decoded.push(b'\r'),
+                b't' => decoded.push(b'\t'),
+                b'u' => {
+                    let end = index
+                        .checked_add(4)
+                        .filter(|end| *end < source.len())
+                        .ok_or(PortalPrivateMaterialError::Invalid)?;
+                    let code = std::str::from_utf8(&source[index..end])
+                        .ok()
+                        .and_then(|digits| u16::from_str_radix(digits, 16).ok())
+                        .filter(|code| *code <= 0x7f)
+                        .ok_or(PortalPrivateMaterialError::Invalid)?;
+                    decoded.push(code as u8);
+                    index = end;
+                }
+                _ => return Err(PortalPrivateMaterialError::Invalid),
+            }
+        }
+        Ok(decoded)
+    }
+
+    fn decode<const N: usize>(
+        input: &RawValue,
+    ) -> Result<Zeroizing<[u8; N]>, PortalPrivateMaterialError> {
+        use base64::{Engine as _, engine::general_purpose};
+
+        let input = decode_json_string(input)?;
+        let mut decoded = Zeroizing::new(Vec::new());
+        general_purpose::URL_SAFE_NO_PAD
+            .decode_vec(&input, &mut decoded)
+            .map_err(|_| PortalPrivateMaterialError::Invalid)?;
+        if decoded.len() != N {
+            return Err(PortalPrivateMaterialError::Invalid);
+        }
+        let mut bytes = Zeroizing::new([0_u8; N]);
+        bytes.copy_from_slice(&decoded);
+        let canonical = Zeroizing::new(general_purpose::URL_SAFE_NO_PAD.encode(*bytes));
+        if canonical.as_bytes() != input.as_slice() {
+            return Err(PortalPrivateMaterialError::Invalid);
+        }
+        Ok(bytes)
+    }
+
+    // Keep every independently decoded value in a zeroizing owner so that a
+    // later-field failure also wipes values decoded earlier in this sequence.
+    let first_name = decode(value.claim_values.first_name_value_padded)?;
+    let last_name = decode(value.claim_values.last_name_value_padded)?;
+    let document_number = decode(value.claim_values.document_number_value)?;
+    let issuing_state = decode(value.claim_values.issuing_state_value)?;
+    let first_name_opening = decode(value.openings.first_name_opening)?;
+    let last_name_opening = decode(value.openings.last_name_opening)?;
+    let date_of_birth_opening = decode(value.openings.date_of_birth_opening)?;
+    let document_number_opening = decode(value.openings.document_number_opening)?;
+    let issuing_state_opening = decode(value.openings.issuing_state_opening)?;
+    let parts = PrivateParts {
+        values: ClaimValues {
+            first_name: *first_name,
+            last_name: *last_name,
+            date_of_birth_days: *value.claim_values.date_of_birth_days,
+            document_number: *document_number,
+            issuing_state: *issuing_state,
+        },
+        openings: ClaimOpenings {
+            first_name: *first_name_opening,
+            last_name: *last_name_opening,
+            date_of_birth: *date_of_birth_opening,
+            document_number: *document_number_opening,
+            issuing_state: *issuing_state_opening,
+        },
+    };
+    let commitments = parse_public_commitments(signed_credential)
+        .map_err(|_| PortalPrivateMaterialError::Invalid)?;
+    validate_private_parts(&commitments, &parts)
+        .map_err(|_| PortalPrivateMaterialError::Invalid)?;
+    encode_private_parts(&parts).map_err(|_| PortalPrivateMaterialError::Invalid)
+}
+
+/// A fixed-size private CBOR byte string. This copies directly from the
+/// decoder's borrowed input into a zeroizing owner, avoiding a generic CBOR
+/// value tree (and its ordinary byte-vector owners) for stored secrets.
+struct PrivateBytes<const N: usize>(Zeroizing<[u8; N]>);
+
+impl<const N: usize> PrivateBytes<N> {
+    fn into_array(self) -> [u8; N] {
+        *self.0
+    }
+}
+
+impl<'de, const N: usize> Deserialize<'de> for PrivateBytes<N> {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: de::Deserializer<'de>,
+    {
+        struct BytesVisitor<const N: usize>;
+
+        impl<const N: usize> de::Visitor<'_> for BytesVisitor<N> {
+            type Value = PrivateBytes<N>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(formatter, "a {N}-byte CBOR byte string")
+            }
+
+            fn visit_borrowed_bytes<E>(self, value: &'_ [u8]) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                self.visit_bytes(value)
+            }
+
+            fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                if value.len() != N {
+                    return Err(E::invalid_length(value.len(), &self));
+                }
+                let mut bytes = Zeroizing::new([0_u8; N]);
+                bytes.copy_from_slice(value);
+                Ok(PrivateBytes(bytes))
+            }
+        }
+
+        deserializer.deserialize_bytes(BytesVisitor::<N>)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DecodedClaimValues {
+    first_name_value_padded: PrivateBytes<64>,
+    last_name_value_padded: PrivateBytes<64>,
+    date_of_birth_days: Zeroizing<u32>,
+    document_number_value: PrivateBytes<32>,
+    issuing_state_value: PrivateBytes<32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DecodedOpenings {
+    first_name_opening: PrivateBytes<32>,
+    last_name_opening: PrivateBytes<32>,
+    date_of_birth_opening: PrivateBytes<32>,
+    document_number_opening: PrivateBytes<32>,
+    issuing_state_opening: PrivateBytes<32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct DecodedPrivateParts {
+    version: u64,
+    claim_values: DecodedClaimValues,
+    openings: DecodedOpenings,
+}
+
+impl From<DecodedPrivateParts> for PrivateParts {
+    fn from(decoded: DecodedPrivateParts) -> Self {
+        Self {
+            values: ClaimValues {
+                first_name: decoded.claim_values.first_name_value_padded.into_array(),
+                last_name: decoded.claim_values.last_name_value_padded.into_array(),
+                date_of_birth_days: *decoded.claim_values.date_of_birth_days,
+                document_number: decoded.claim_values.document_number_value.into_array(),
+                issuing_state: decoded.claim_values.issuing_state_value.into_array(),
+            },
+            openings: ClaimOpenings {
+                first_name: decoded.openings.first_name_opening.into_array(),
+                last_name: decoded.openings.last_name_opening.into_array(),
+                date_of_birth: decoded.openings.date_of_birth_opening.into_array(),
+                document_number: decoded.openings.document_number_opening.into_array(),
+                issuing_state: decoded.openings.issuing_state_opening.into_array(),
+            },
+        }
+    }
+}
+
 fn parse_private_parts(bytes: &[u8]) -> Result<PrivateParts, CredentialDisclosurePortError> {
     if bytes.is_empty() || bytes.len() > MAX_CREDENTIAL_PRIVATE_MATERIAL_BYTES {
         return Err(CredentialDisclosurePortError::InvalidPrivateMaterial);
     }
+    validate_private_cbor_shape(bytes)?;
     let mut input = bytes;
-    let value: Value = ciborium::de::from_reader_with_recursion_limit(&mut input, 8)
-        .map_err(|_| CredentialDisclosurePortError::InvalidPrivateMaterial)?;
-    if !input.is_empty() {
+    // Ciborium's recursion-limit convenience API owns an ordinary 4 KiB
+    // scratch array. Supply the smallest useful scratch buffer ourselves so
+    // every copied private byte is wiped when parsing returns. The typed
+    // schema accepts only the root map and its two fixed child maps; it never
+    // recursively consumes unknown values.
+    let mut scratch = Zeroizing::new([0_u8; 64]);
+    let decoded: DecodedPrivateParts =
+        ciborium::de::from_reader_with_buffer(&mut input, scratch.as_mut())
+            .map_err(|_| CredentialDisclosurePortError::InvalidPrivateMaterial)?;
+    if !input.is_empty() || decoded.version != PRIVATE_MATERIAL_VERSION {
         return Err(CredentialDisclosurePortError::InvalidPrivateMaterial);
     }
-    let root = value
-        .as_map()
-        .ok_or(CredentialDisclosurePortError::InvalidPrivateMaterial)?;
-    strict_keys(root, &["version", "claimValues", "openings"])?;
-    if required_u64(root, "version")? != PRIVATE_MATERIAL_VERSION {
-        return Err(CredentialDisclosurePortError::InvalidPrivateMaterial);
+    Ok(decoded.into())
+}
+
+fn validate_private_cbor_shape(bytes: &[u8]) -> Result<(), CredentialDisclosurePortError> {
+    fn item(bytes: &[u8], offset: usize, depth: u8) -> Option<usize> {
+        if depth > 8 {
+            return None;
+        }
+        let initial = *bytes.get(offset)?;
+        let major = initial >> 5;
+        let additional = initial & 0x1f;
+        let (argument, header_len) = match additional {
+            value @ 0..=23 => (u64::from(value), 1),
+            24 => (u64::from(*bytes.get(offset + 1)?), 2),
+            25 => (
+                u64::from(u16::from_be_bytes(
+                    bytes.get(offset + 1..offset + 3)?.try_into().ok()?,
+                )),
+                3,
+            ),
+            26 => (
+                u64::from(u32::from_be_bytes(
+                    bytes.get(offset + 1..offset + 5)?.try_into().ok()?,
+                )),
+                5,
+            ),
+            27 => (
+                u64::from_be_bytes(bytes.get(offset + 1..offset + 9)?.try_into().ok()?),
+                9,
+            ),
+            _ => return None,
+        };
+        let mut next = offset.checked_add(header_len)?;
+        match major {
+            0 | 1 | 7 => Some(next),
+            2 | 3 => next
+                .checked_add(usize::try_from(argument).ok()?)
+                .filter(|end| *end <= bytes.len()),
+            // The private envelope contains no arrays. In particular, reject
+            // Serde's positional struct representation and retain the former
+            // map-only contract.
+            4 => None,
+            5 => {
+                for _ in 0..argument {
+                    // Stored-private maps use text field names. Rejecting other
+                    // key types keeps Serde from widening the former exact-key
+                    // contract without ever copying a private value.
+                    if bytes.get(next).copied()? >> 5 != 3 {
+                        return None;
+                    }
+                    next = item(bytes, next, depth + 1)?;
+                    next = item(bytes, next, depth + 1)?;
+                }
+                Some(next)
+            }
+            // Tags would let a typed decoder accept a representation that the
+            // previous strict value parser rejected.
+            6 => None,
+            _ => None,
+        }
     }
-    let values = required_map(root, "claimValues")?;
-    strict_keys(
-        values,
-        &[
-            "firstNameValuePadded",
-            "lastNameValuePadded",
-            "dateOfBirthDays",
-            "documentNumberValue",
-            "issuingStateValue",
-        ],
-    )?;
-    let openings = required_map(root, "openings")?;
-    strict_keys(
-        openings,
-        &[
-            "firstNameOpening",
-            "lastNameOpening",
-            "dateOfBirthOpening",
-            "documentNumberOpening",
-            "issuingStateOpening",
-        ],
-    )?;
-    Ok(PrivateParts {
-        values: ClaimValues {
-            first_name: required_bytes(values, "firstNameValuePadded")?,
-            last_name: required_bytes(values, "lastNameValuePadded")?,
-            date_of_birth_days: u32::try_from(required_u64(values, "dateOfBirthDays")?)
-                .map_err(|_| CredentialDisclosurePortError::InvalidPrivateMaterial)?,
-            document_number: required_bytes(values, "documentNumberValue")?,
-            issuing_state: required_bytes(values, "issuingStateValue")?,
-        },
-        openings: ClaimOpenings {
-            first_name: required_bytes(openings, "firstNameOpening")?,
-            last_name: required_bytes(openings, "lastNameOpening")?,
-            date_of_birth: required_bytes(openings, "dateOfBirthOpening")?,
-            document_number: required_bytes(openings, "documentNumberOpening")?,
-            issuing_state: required_bytes(openings, "issuingStateOpening")?,
-        },
-    })
+
+    match item(bytes, 0, 1) {
+        Some(consumed) if consumed == bytes.len() => Ok(()),
+        _ => Err(CredentialDisclosurePortError::InvalidPrivateMaterial),
+    }
 }
 
 pub(crate) fn validated_private_parts(
@@ -433,68 +740,64 @@ pub(crate) fn validated_private_parts(
 fn encode_private_parts(
     private_parts: &PrivateParts,
 ) -> Result<Vec<u8>, CredentialDisclosurePortError> {
-    let text = |value: &str| Value::Text(value.to_owned());
-    let bytes = |value: &[u8]| Value::Bytes(value.to_vec());
-    let value = Value::Map(vec![
-        (
-            text("version"),
-            Value::Integer(PRIVATE_MATERIAL_VERSION.into()),
-        ),
-        (
-            text("claimValues"),
-            Value::Map(vec![
-                (
-                    text("firstNameValuePadded"),
-                    bytes(&private_parts.values.first_name),
-                ),
-                (
-                    text("lastNameValuePadded"),
-                    bytes(&private_parts.values.last_name),
-                ),
-                (
-                    text("dateOfBirthDays"),
-                    Value::Integer(u64::from(private_parts.values.date_of_birth_days).into()),
-                ),
-                (
-                    text("documentNumberValue"),
-                    bytes(&private_parts.values.document_number),
-                ),
-                (
-                    text("issuingStateValue"),
-                    bytes(&private_parts.values.issuing_state),
-                ),
-            ]),
-        ),
-        (
-            text("openings"),
-            Value::Map(vec![
-                (
-                    text("firstNameOpening"),
-                    bytes(&private_parts.openings.first_name),
-                ),
-                (
-                    text("lastNameOpening"),
-                    bytes(&private_parts.openings.last_name),
-                ),
-                (
-                    text("dateOfBirthOpening"),
-                    bytes(&private_parts.openings.date_of_birth),
-                ),
-                (
-                    text("documentNumberOpening"),
-                    bytes(&private_parts.openings.document_number),
-                ),
-                (
-                    text("issuingStateOpening"),
-                    bytes(&private_parts.openings.issuing_state),
-                ),
-            ]),
-        ),
-    ]);
-    let mut output = Vec::new();
-    ciborium::into_writer(&value, &mut output)
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct EncodedClaimValues<'a> {
+        #[serde(with = "serde_bytes")]
+        first_name_value_padded: &'a [u8],
+        #[serde(with = "serde_bytes")]
+        last_name_value_padded: &'a [u8],
+        date_of_birth_days: &'a u32,
+        #[serde(with = "serde_bytes")]
+        document_number_value: &'a [u8],
+        #[serde(with = "serde_bytes")]
+        issuing_state_value: &'a [u8],
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct EncodedOpenings<'a> {
+        #[serde(with = "serde_bytes")]
+        first_name_opening: &'a [u8],
+        #[serde(with = "serde_bytes")]
+        last_name_opening: &'a [u8],
+        #[serde(with = "serde_bytes")]
+        date_of_birth_opening: &'a [u8],
+        #[serde(with = "serde_bytes")]
+        document_number_opening: &'a [u8],
+        #[serde(with = "serde_bytes")]
+        issuing_state_opening: &'a [u8],
+    }
+
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct EncodedPrivateParts<'a> {
+        version: u64,
+        claim_values: EncodedClaimValues<'a>,
+        openings: EncodedOpenings<'a>,
+    }
+
+    let value = EncodedPrivateParts {
+        version: PRIVATE_MATERIAL_VERSION,
+        claim_values: EncodedClaimValues {
+            first_name_value_padded: &private_parts.values.first_name,
+            last_name_value_padded: &private_parts.values.last_name,
+            date_of_birth_days: &private_parts.values.date_of_birth_days,
+            document_number_value: &private_parts.values.document_number,
+            issuing_state_value: &private_parts.values.issuing_state,
+        },
+        openings: EncodedOpenings {
+            first_name_opening: &private_parts.openings.first_name,
+            last_name_opening: &private_parts.openings.last_name,
+            date_of_birth_opening: &private_parts.openings.date_of_birth,
+            document_number_opening: &private_parts.openings.document_number,
+            issuing_state_opening: &private_parts.openings.issuing_state,
+        },
+    };
+    let mut output = Zeroizing::new(Vec::new());
+    ciborium::into_writer(&value, &mut *output)
         .map_err(|_| CredentialDisclosurePortError::InvalidPrivateMaterial)?;
-    Ok(output)
+    Ok(std::mem::take(&mut output))
 }
 
 fn strict_keys(
@@ -568,16 +871,15 @@ fn required_bytes<const N: usize>(
         .ok_or(CredentialDisclosurePortError::InvalidPrivateMaterial)
 }
 
-fn required_u64(map: &[(Value, Value)], key: &str) -> Result<u64, CredentialDisclosurePortError> {
-    let value = required(map, key)?
-        .as_integer()
-        .ok_or(CredentialDisclosurePortError::InvalidPrivateMaterial)?;
-    u64::try_from(value).map_err(|_| CredentialDisclosurePortError::InvalidPrivateMaterial)
-}
-
 fn decode_padded_text<const N: usize>(
     bytes: &[u8; N],
 ) -> Result<String, CredentialDisclosurePortError> {
+    validated_padded_text(bytes).map(str::to_owned)
+}
+
+fn validated_padded_text<const N: usize>(
+    bytes: &[u8; N],
+) -> Result<&str, CredentialDisclosurePortError> {
     let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(N);
     if end == 0 || bytes[end..].iter().any(|byte| *byte != 0) {
         return Err(CredentialDisclosurePortError::InvalidPrivateMaterial);
@@ -589,7 +891,7 @@ fn decode_padded_text<const N: usize>(
     }) {
         return Err(CredentialDisclosurePortError::InvalidPrivateMaterial);
     }
-    Ok(value.to_owned())
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -626,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn private_codec_rejects_malformed_oversized_tampered_and_duplicate_fields() {
+    fn private_codec_preserves_valid_canonical_envelope_and_rejects_malformed_inputs() {
         let material = standalone_private_material();
         let parts = parse_private_parts(&material).expect("private parts");
         let expected = standalone_commitments();
@@ -668,6 +970,156 @@ mod tests {
             parse_private_parts(&bytes).err(),
             Some(CredentialDisclosurePortError::InvalidPrivateMaterial)
         );
+    }
+
+    #[test]
+    fn private_codec_rejects_deep_and_partial_private_material() {
+        let material = standalone_private_material();
+        let partial = &material[..material.len() - 1];
+        assert_eq!(
+            parse_private_parts(partial).err(),
+            Some(CredentialDisclosurePortError::InvalidPrivateMaterial)
+        );
+
+        let mut deep = Vec::new();
+        for _ in 0..9 {
+            deep.extend_from_slice(b"\xa1\x61x");
+        }
+        deep.push(0);
+        assert_eq!(
+            parse_private_parts(&deep).err(),
+            Some(CredentialDisclosurePortError::InvalidPrivateMaterial)
+        );
+
+        let mut tagged = material.clone();
+        tagged.insert(0, 0xc0);
+        assert_eq!(
+            parse_private_parts(&tagged).err(),
+            Some(CredentialDisclosurePortError::InvalidPrivateMaterial)
+        );
+
+        let version_key = b"\x67version";
+        let key_offset = material
+            .windows(version_key.len())
+            .position(|window| window == version_key)
+            .expect("canonical text key");
+        let mut byte_string_key = material;
+        byte_string_key[key_offset] = 0x47;
+        assert_eq!(
+            parse_private_parts(&byte_string_key).err(),
+            Some(CredentialDisclosurePortError::InvalidPrivateMaterial)
+        );
+
+        let value: Value = ciborium::from_reader(byte_string_key.as_slice())
+            .expect("decode canonical private fixture");
+        let positional = match value {
+            Value::Map(entries) => {
+                Value::Array(entries.into_iter().map(|(_, value)| value).collect())
+            }
+            _ => panic!("canonical private fixture must be a map"),
+        };
+        let mut positional_bytes = Vec::new();
+        ciborium::into_writer(&positional, &mut positional_bytes)
+            .expect("encode positional private fixture");
+        assert_eq!(
+            parse_private_parts(&positional_bytes).err(),
+            Some(CredentialDisclosurePortError::InvalidPrivateMaterial)
+        );
+    }
+
+    fn portal_private_parts_fixture() -> Vec<u8> {
+        use base64::{Engine as _, engine::general_purpose};
+
+        let parts = standalone_private_parts();
+        serde_json::to_vec(&serde_json::json!({
+            "claimValues": {
+                "firstNameValuePadded": general_purpose::URL_SAFE_NO_PAD.encode(parts.values.first_name),
+                "lastNameValuePadded": general_purpose::URL_SAFE_NO_PAD.encode(parts.values.last_name),
+                "dateOfBirthDays": parts.values.date_of_birth_days,
+                "documentNumberValue": general_purpose::URL_SAFE_NO_PAD.encode(parts.values.document_number),
+                "issuingStateValue": general_purpose::URL_SAFE_NO_PAD.encode(parts.values.issuing_state)
+            },
+            "openings": {
+                "firstNameOpening": general_purpose::URL_SAFE_NO_PAD.encode(parts.openings.first_name),
+                "lastNameOpening": general_purpose::URL_SAFE_NO_PAD.encode(parts.openings.last_name),
+                "dateOfBirthOpening": general_purpose::URL_SAFE_NO_PAD.encode(parts.openings.date_of_birth),
+                "documentNumberOpening": general_purpose::URL_SAFE_NO_PAD.encode(parts.openings.document_number),
+                "issuingStateOpening": general_purpose::URL_SAFE_NO_PAD.encode(parts.openings.issuing_state)
+            }
+        }))
+        .expect("fixture")
+    }
+
+    #[test]
+    fn portal_private_parts_convert_to_the_exact_validated_cbor_envelope() {
+        let converted =
+            convert_portal_private_parts(&standalone_credential(), &portal_private_parts_fixture())
+                .expect("exact Portal private parts should convert");
+        assert_eq!(converted, standalone_private_material());
+        validated_private_parts(&standalone_credential(), &converted)
+            .expect("converted material must satisfy signed commitments");
+    }
+
+    #[test]
+    fn portal_private_parts_accept_equivalent_escaped_base64url_text() {
+        let fixture = String::from_utf8(portal_private_parts_fixture()).expect("fixture UTF-8");
+        let marker = r#""firstNameValuePadded":""#;
+        let value_index = fixture.find(marker).expect("first-name field") + marker.len();
+        let escaped = format!(
+            "{}\\u{:04x}{}",
+            &fixture[..value_index],
+            fixture.as_bytes()[value_index],
+            &fixture[value_index + 1..],
+        );
+        let converted = convert_portal_private_parts(&standalone_credential(), escaped.as_bytes())
+            .expect("equivalent JSON escape should preserve protocol behavior");
+        assert_eq!(converted, standalone_private_material());
+    }
+
+    #[test]
+    fn portal_private_parts_reject_missing_extra_duplicate_malformed_and_tampered_fields() {
+        let signed = standalone_credential();
+        let fixture = portal_private_parts_fixture();
+        let value: serde_json::Value = serde_json::from_slice(&fixture).expect("fixture");
+
+        let mut missing = value.clone();
+        missing["openings"]
+            .as_object_mut()
+            .expect("object")
+            .remove("firstNameOpening");
+        let mut extra = value.clone();
+        extra
+            .as_object_mut()
+            .expect("object")
+            .insert("claims".to_owned(), serde_json::Value::Null);
+        let duplicate = format!(
+            "{{\"claimValues\":{},\"claimValues\":{},\"openings\":{}}}",
+            value["claimValues"], value["claimValues"], value["openings"]
+        );
+        let mut malformed = value.clone();
+        malformed["claimValues"]["firstNameValuePadded"] =
+            serde_json::Value::String("not+base64".to_owned());
+        let mut tampered = value;
+        let opening = tampered["openings"]["firstNameOpening"]
+            .as_str()
+            .expect("opening");
+        let replacement = if opening.starts_with('A') { 'B' } else { 'A' };
+        tampered["openings"]["firstNameOpening"] =
+            serde_json::Value::String(format!("{replacement}{}", &opening[1..]));
+
+        for rejected in [
+            serde_json::to_vec(&missing).expect("json"),
+            serde_json::to_vec(&extra).expect("json"),
+            duplicate.into_bytes(),
+            serde_json::to_vec(&malformed).expect("json"),
+            serde_json::to_vec(&tampered).expect("json"),
+            b"{} trailing".to_vec(),
+        ] {
+            assert_eq!(
+                convert_portal_private_parts(&signed, &rejected),
+                Err(PortalPrivateMaterialError::Invalid),
+            );
+        }
     }
 
     #[test]

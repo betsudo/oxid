@@ -1,7 +1,65 @@
 {
+  "defaultProvider": "openai-codex",
+  "defaultModel": "gpt-5.6-terra",
+  "defaultThinkingLevel": "medium",
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 16384,
+    "keepRecentTokens": 20000
+  },
+  "retry": {
+    "enabled": true,
+    "maxRetries": 1,
+    "baseDelayMs": 2000,
+    "provider": {
+      "timeoutMs": 600000,
+      "maxRetries": 0,
+      "maxRetryDelayMs": 60000
+    }
+  },
   "packages": [
-    "npm:dev-loops@0.9.0",
-    "npm:pi-subagents@0.42.1",
-    "npm:@input-output-hk/agent-review-pi@0.5.0"
-  ]
+    {
+      "source": "npm:dev-loops@1.0.2",
+      "extensions": []
+    },
+    "npm:@dev-loops/core@1.0.2",
+    "npm:@playwright/test@1.60.0",
+    "npm:@axe-core/playwright@4.10.0",
+    "npm:pi-subagents@0.70.0",
+    "npm:@earendil-works/pi-agent-core@0.85.1",
+    "npm:@earendil-works/pi-ai@0.85.1",
+    "npm:@earendil-works/pi-coding-agent@0.85.1",
+    "npm:@earendil-works/pi-tui@0.85.1",
+    "npm:typebox@1.3.9",
+    {
+      "source": "npm:pi-taskflow@0.2.10",
+      "extensions": [],
+      "skills": [],
+      "prompts": [],
+      "themes": []
+    },
+    {
+      "source": "npm:@stixxert/pi-docker-sandbox@1.1.6",
+      "extensions": []
+    },
+    "npm:@input-output-hk/agent-review-pi@0.6.0",
+    {
+      "source": "npm:@grafana/agento11y-pi@0.25.0",
+      "extensions": []
+    }
+  ],
+  "subagents": {
+    "projectRootResolution": "git-root",
+    "defaultModel": "openai-codex/gpt-5.6-terra",
+    "defaultThinking": "medium",
+    "modelScope": {
+      "enforce": true,
+      "strict": true,
+      "agents": {
+        "dev-loop": {
+          "allow": ["inherit"]
+        }
+      }
+    }
+  }
 }

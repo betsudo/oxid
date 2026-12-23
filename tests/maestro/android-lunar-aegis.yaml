@@ -1,0 +1,79 @@
+# Local-only Maestro pilot. Run through scripts/run-maestro-android.sh.
+appId: io.medianox.oxid
+name: Lunar Aegis Android simulated holder journey
+androidWebViewHierarchy: devtools
+---
+- launchApp:
+    clearState: true
+- assertVisible: "Create private wallet"
+- takeScreenshot: lunar-aegis-android-01-first-run
+- tapOn: "Create private wallet"
+- scrollUntilVisible:
+    element:
+      text: "Create and continue"
+    direction: DOWN
+- tapOn: "Create and continue"
+- assertVisible: "Device protection is required.*"
+# Stop at the safe explanation boundary. Relaunch cleanly rather than entering
+# native authorization or the recovery ceremony.
+- launchApp:
+    clearState: true
+- assertVisible: "Create private wallet"
+# Maestro records a screenshot automatically after a failed step. Never enter
+# the recovery ceremony here: a later failure could otherwise retain a phrase.
+# The demo drawer creates only a profile and process-local protection. The
+# simulated profile is already synchronized, so stop at Send entry and never
+# enter a recipient, amount, or transfer action.
+- tapOn: "Open standalone demo setup"
+- tapOn: "Run demo action: Create or select demo profile"
+- extendedWaitUntil:
+    visible: "Standalone public profile selected."
+    timeout: 60000
+- tapOn: "Run demo action: Initialize or unlock wallet"
+- extendedWaitUntil:
+    visible: "(Initialized process-local standalone custody.|Wallet session was already unlocked; no key was regenerated.)"
+    timeout: 60000
+- tapOn: "Close standalone demo setup"
+- tapOn: "Home"
+- assertVisible: "Open Wallet for .*"
+- tapOn: "Switch wallet profile"
+- assertVisible: "Active wallet profile"
+- tapOn: "Close profile chooser"
+- tapOn: "Open global application menu"
+- assertVisible: "Settings"
+- assertVisible: "Privacy mode"
+- tapOn: "Close global application menu"
+- assertVisible: "Open Wallet for .*"
+- takeScreenshot: lunar-aegis-android-03-home-public-revealed
+- tapOn: "Open global application menu"
+- assertVisible: "Privacy mode"
+- tapOn: "Privacy mode"
+- tapOn: "Privacy mode"
+- tapOn: "Go back"
+- tapOn: "Open global application menu"
+- tapOn: "Settings"
+- assertVisible: "Settings"
+# Screen protection remains enabled for the rest of the flow.
+- tapOn: "Home"
+- assertVisible: "Open Wallet for .*"
+- tapOn: "Receive"
+- assertVisible: "Receive assets"
+- tapOn: "Close Receive"
+- assertVisible: "Open Wallet for .*"
+- tapOn: "Send"
+- assertVisible: "Recipient address"
+- tapOn: "Go back"
+- assertVisible: "Open Wallet for .*"
+- tapOn: "Documents"
+- scrollUntilVisible:
+    element:
+      text: "No documents yet"
+    direction: DOWN
+- extendedWaitUntil:
+    visible: "No documents yet"
+    timeout: 60000
+- tapOn: "Activity"
+- extendedWaitUntil:
+    visible: "Sent"
+    timeout: 60000
+- assertVisible: "Received"

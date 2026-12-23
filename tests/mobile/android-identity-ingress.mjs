@@ -83,15 +83,15 @@ async function click(label) {
 async function ensureProfile() {
   await waitFor("Boolean(document.body)", "document body");
   await waitFor(
-    `Boolean(${button("Create new wallet")}
+    `Boolean(${button("Create private wallet")}
       || ${button("Create and continue")}
       || ${button("Skip for now")}
       || ${button("Scan")})`,
     "onboarding or composed wallet action",
     60_000,
   );
-  if (await evaluate(`Boolean(${button("Create new wallet")})`)) {
-    await click("Create new wallet");
+  if (await evaluate(`Boolean(${button("Create private wallet")})`)) {
+    await click("Create private wallet");
     await waitFor(`Boolean(${button("Create and continue")})`, "wallet-name step");
   }
   if (await evaluate(`Boolean(${button("Create and continue")})`)) {
@@ -107,7 +107,8 @@ async function ensureProfile() {
 function noImportedRequestExpression() {
   return `!document.body.innerText.includes("recognized as a credential offer")
     && !document.body.innerText.includes("recognized as a DID login request")
-    && !document.body.innerText.includes("recognized as a credential presentation")`;
+    && !document.body.innerText.includes("recognized as a credential presentation")
+    && !document.querySelector('[aria-label="Imported credential offer retained privately"]')`;
 }
 
 try {
@@ -118,34 +119,22 @@ try {
       `Array.from(document.querySelectorAll("button")).some((element) => element.textContent.trim() === "Scan" && element.disabled)`,
       "active native scanner handoff",
     );
-  } else if (mode === "assert-qr-offer") {
+  } else if (mode === "assert-qr-offer" || mode === "assert-app-link") {
     await waitFor(
-      'document.body.innerText.includes("QR recognized as a credential offer. Review the request before consent.")',
-      "strict QR review boundary",
+      `Boolean(document.querySelector('[aria-label="Imported credential offer retained privately"]'))`,
+      "credential offer received in the review",
     );
     const routedOnlyToOffer = await evaluate(`
-      !document.body.innerText.includes("recognized as a DID login request")
-      && !document.body.innerText.includes("recognized as a credential presentation")
+      !document.body.innerText.includes("recognized as")
       && Boolean(${button("Dismiss identity request")})
+      && !document.querySelector("#credential-issuance-consent")
+      && !document.querySelector("#openid4vp-request")
     `);
     if (!routedOnlyToOffer) {
-      throw new Error("QR payload entered an unrelated identity review");
+      throw new Error("Credential offer handoff left a scanner notice or crossed the consent boundary");
     }
     await click("Dismiss identity request");
-  } else if (mode === "assert-app-link") {
-    await waitFor(
-      'document.body.innerText.includes("App link recognized as a credential offer. Review the request before consent.")',
-      "strict app-link review boundary",
-    );
-    const routedOnlyToOffer = await evaluate(`
-      !document.body.innerText.includes("recognized as a DID login request")
-      && !document.body.innerText.includes("recognized as a credential presentation")
-      && Boolean(${button("Dismiss identity request")})
-    `);
-    if (!routedOnlyToOffer) {
-      throw new Error("app link entered an unrelated identity review");
-    }
-    await click("Dismiss identity request");
+    await waitFor(noImportedRequestExpression(), "dismissed offer feedback cleared");
   } else {
     const expected = {
       "assert-cancelled": "QR scan cancelled.",
@@ -160,6 +149,24 @@ try {
     );
     if (!(await evaluate(noImportedRequestExpression()))) {
       throw new Error(`${mode} imported or classified a request`);
+    }
+    if (mode === "assert-cancelled" || mode === "assert-timeout") {
+      await waitFor(
+        "document.querySelector('#nav-scan')?.disabled === false",
+        "scan slot released after returning from the system scanner",
+      );
+      for (const destination of ["Wallet", "Documents"]) {
+        await click(destination);
+        await waitFor(
+          `[...document.querySelectorAll('nav.bottom-nav button[aria-current="page"]')]
+            .some((button) => button.textContent.trim() === ${JSON.stringify(destination)})`,
+          `${destination} navigation after returning from the system scanner`,
+          5000,
+        );
+      }
+      if (!(await evaluate(noImportedRequestExpression()))) {
+        throw new Error(`${mode} imported a late result after navigation`);
+      }
     }
   }
   process.stdout.write(`${JSON.stringify({ mode, passed: true })}\n`);

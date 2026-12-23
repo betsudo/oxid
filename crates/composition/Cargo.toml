@@ -9,19 +9,70 @@ repository.workspace = true
 publish = false
 
 [features]
+development-did-approval = ["oxid-identity-application/development-approval"]
+development-movement-approval = []
 default = []
+# Public standalone genesis custody for explicit development app profiles.
+# Normal composition does not compile the fixture authority.
+standalone-development = ["oxid-adapter-storage-dev/development-fixture"]
+# Sanitized health projection for an explicitly selected local or Tailnet
+# standalone app profile. It never enters normal or production composition.
+standalone-readiness = ["oxid-adapter-deployment-profile/readiness"]
+# Native oxid-headless-only development admission for the exact local Portal +
+# standalone bundle. Other consumers compile without this escape hatch.
+headless-portal-local = []
+# Owner-invoked ARM64-Darwin Dioxus test profile. The app feature is the only
+# caller; normal composition remains unchanged.
+desktop-portal-test = ["oxid-adapter-identity-ingress/desktop-test-qr-scanner"]
 mobile-compact-artifacts = ["oxid-adapter-vc-midnight/mobile-compact-artifacts"]
+mobile-did-compact-artifacts = ["oxid-adapter-did-midnight/mobile-compact-artifacts"]
+# Android HTTPS initialization is owned by composition so the app and UI
+# boundaries never depend on JNI/native adapter implementations directly.
+android-platform-tls = ["dep:oxid-adapter-mobile-native"]
+# Explicit owner-invoked read-only PreProd mobile composition. Public signed
+# deployment material is compiled only into this profile; seed custody remains
+# owner-entered and platform-backed.
+preprod-observation = []
+# Explicit development-only synthetic proof benchmark. The normal composition
+# graph and release profiles do not carry this capability.
+proof-benchmark = ["oxid-adapter-midnight/proving-bench"]
+# Native-mobile Portal identity/HTTP capability. It is target-gated, and its
+# fixed trigger remains runtime-inert until the app-owned standalone-portal path
+# calls the explicit Portal composition constructor.
+mobile-portal = [
+  "dep:oxid-adapter-mobile-native",
+  "oxid-adapter-openid4vci/portal-http-mobile",
+  "oxid-adapter-identity-ingress/loopback-test-offer-trigger",
+]
+# Authenticated live Portal on public Midnight networks. The native path
+# explicitly supplies its signed deployment and uses the real QR/link adapters.
+public-portal = [
+  "mobile-did-compact-artifacts",
+  "oxid-adapter-midnight/mixed-era-replay",
+  "oxid-adapter-openid4vci/portal-http-mobile",
+]
+preprod-portal = ["public-portal", "dep:oxid-adapter-mobile-native"]
+development-dynamic-preprod-issuers = [
+  "preprod-portal",
+  "oxid-adapter-openid4vci/development-dynamic-preprod-issuers",
+  "oxid-adapter-vc-midnight/development-dynamic-preprod-issuers",
+]
+mobile-portal-tailnet = [
+  "mobile-portal",
+  "oxid-adapter-did-midnight/tailnet-test-did-publication",
+  "oxid-adapter-identity-ingress/tailnet-test-offer-trigger",
+]
 android-jni-exception-recovery-test = [
   "dep:oxid-adapter-mobile-native",
   "oxid-adapter-mobile-native/android-jni-exception-recovery-test",
 ]
 
 [dependencies]
-hex.workspace = true
+oxid-foundation.workspace = true
 oxid-adapter-backup-complete.workspace = true
 oxid-adapter-backup-portable.workspace = true
+oxid-adapter-custody-software.workspace = true
 oxid-adapter-did-midnight.workspace = true
-oxid-adapter-backup-document-mobile.workspace = true
 oxid-adapter-diagnostics-memory.workspace = true
 oxid-adapter-deployment-profile.workspace = true
 oxid-adapter-identity-ingress.workspace = true
@@ -35,7 +86,6 @@ oxid-adapter-siopv2.workspace = true
 oxid-adapter-platform-system.workspace = true
 oxid-adapter-storage-json.workspace = true
 oxid-adapter-storage-memory.workspace = true
-oxid-adapter-storage-mobile.workspace = true
 oxid-adapter-storage-dev.workspace = true
 oxid-adapter-storage-identity-json.workspace = true
 oxid-adapter-vc-midnight.workspace = true
@@ -47,16 +97,36 @@ oxid-passport-vault-application.workspace = true
 oxid-platform-ports.workspace = true
 oxid-protocol-application.workspace = true
 oxid-wallet-application.workspace = true
+midnight-transient-crypto.workspace = true
+oxid-capabilities-application.workspace = true
+futures.workspace = true
+hex.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+zeroize.workspace = true
+
+# Native device adapters are available only to iOS/Android composition paths.
+# Non-mobile roots therefore do not resolve their dependency closure.
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+oxid-adapter-backup-document-mobile.workspace = true
+oxid-adapter-storage-mobile.workspace = true
 
 [dev-dependencies]
+oxid-identity-domain.workspace = true
+oxid-identity-application = { workspace = true, features = ["development-approval"] }
+oxid-protocol-domain.workspace = true
+oxid-foundation.workspace = true
+oxid-wallet-domain.workspace = true
 futures.workspace = true
+hex.workspace = true
 midnight-base-crypto.workspace = true
 midnight-ledger.workspace = true
 midnight-onchain-runtime.workspace = true
 midnight-serialize.workspace = true
 midnight-storage.workspace = true
 midnight-zswap.workspace = true
-tokio.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 zeroize.workspace = true
 
 [lints]

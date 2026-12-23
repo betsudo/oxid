@@ -2,9 +2,12 @@
 
 use std::{
     fs,
-    io::{Cursor, Read as _, Write as _},
+    io::{self, Cursor, Read as _, Write as _},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -13,21 +16,24 @@ use midnight_base_crypto::data_provider::{FetchMode, MidnightDataProvider, Outpu
 use midnight_ledger::{
     dust::{DUST_EXPECTED_FILES, DustResolver},
     prove::Resolver as LedgerResolver,
-    structure::{ProofMarker, ProofPreimageMarker, Transaction},
+    structure::{ProofMarker, ProofPreimageMarker, Signature, Transaction},
 };
 use midnight_storage::DefaultDB;
 use midnight_transient_crypto::{
     commitment::{PedersenRandomness, PureGeneratorPedersen},
-    proofs::Zkir as _,
+    curve::Fr,
+    proofs::{
+        ParamsProver, ParamsProverProvider, Proof, ProofPreimage, ProvingProvider, Resolver as _,
+        Zkir as _,
+    },
 };
-use midnight_zkir::{IrSource, LocalProvingProvider};
+use midnight_zkir_v2::{IrSource, LocalProvingProvider};
 use midnight_zswap::{ZSWAP_EXPECTED_FILES, prove::ZswapResolver};
+use oxid_adapter_platform_system::http_client_builder_for;
 use oxid_wallet_application::WalletTransactionPortError;
 use rand::{RngCore as _, rngs::OsRng};
 use reqwest::Url;
 use sha2::{Digest as _, Sha256};
-
-use midnight_base_crypto::signatures::Signature;
 
 const PARAMETER_SOURCE: &str = "https://srs.midnight.network/";
 const DUST_CIRCUIT_K: u8 = 13;
@@ -214,7 +220,14 @@ pub async fn run_local_proving_fixture(
     }));
     let transaction =
         Transaction::from_intents("undeployed", LedgerHashMap::new().insert(0xFEED, intent));
-    let outcome = prove_transaction(transaction, config, cancellation).await?;
+    let outcome = prove_transaction(
+        transaction,
+        config,
+        None,
+        &INITIAL_PARAMETERS.cost_model.runtime_cost_model,
+        cancellation,
+    )
+    .await?;
     let mut proof_bytes = 0_usize;
     for (_, intent) in outcome.transaction.intents() {
         if let Some(actions) = intent.dust_actions {
@@ -250,22 +263,165 @@ struct ExpectedArtifact {
     maximum_bytes: u64,
 }
 
+struct LocalProofParameters<'a> {
+    directory: &'a Path,
+    client: &'a reqwest::Client,
+    source: &'a Url,
+    cancellation: &'a AtomicBool,
+    resolver: &'a LedgerResolver,
+    fetch: tokio::sync::Mutex<()>,
+}
+
+impl ParamsProverProvider for LocalProofParameters<'_> {
+    async fn get_params(&self, k: u8) -> io::Result<ParamsProver> {
+        let artifact = supported_parameters(k)
+            .ok_or_else(|| io::Error::other("circuit parameters exceed the local wallet policy"))?;
+        {
+            let _fetch = self.fetch.lock().await;
+            ensure_artifact(
+                self.directory,
+                self.client,
+                self.source,
+                artifact,
+                self.cancellation,
+            )
+            .await
+            .and_then(|()| audit_cache(self.directory).map(|_| ()))
+            .map_err(|_| {
+                io::Error::other("authenticated public proving parameters are unavailable")
+            })?;
+        }
+        self.resolver.get_params(k).await
+    }
+}
+
+/// The Ledger 9 wallet uses V2 for built-in circuits and the pinned DID
+/// artifacts use V3. Use the same versioned provider APIs as the Ledger 9
+/// proof server, with all key resolution and proving inside the worker.
+#[derive(Clone, Copy)]
+struct LocalLedgerProver<'a> {
+    resolver: &'a LedgerResolver,
+    params: &'a LocalProofParameters<'a>,
+}
+
+impl<'a> LocalLedgerProver<'a> {
+    async fn resolve_ir(&self, preimage: &ProofPreimage) -> io::Result<Vec<u8>> {
+        self.resolver
+            .resolve_key(preimage.key_location.clone())
+            .await?
+            .map(|material| material.ir_source)
+            .ok_or_else(|| io::Error::other("local circuit artifacts are unavailable"))
+    }
+
+    fn legacy(self) -> LocalProvingProvider<'a, OsRng, LedgerResolver, LocalProofParameters<'a>> {
+        LocalProvingProvider {
+            rng: OsRng,
+            resolver: self.resolver,
+            params: self.params,
+        }
+    }
+}
+
+impl ProvingProvider for LocalLedgerProver<'_> {
+    async fn check(&self, preimage: &ProofPreimage) -> anyhow::Result<Vec<Option<usize>>> {
+        let ir = self.resolve_ir(preimage).await?;
+        match midnight_serialize::peek_tag(&mut Cursor::new(&ir))?.as_str() {
+            "ir-source[v2]" | "ir-source[v2-generic]" => {
+                let circuit = IrSource::load_from_tagged(Cursor::new(ir))?;
+                Ok(preimage.check(&circuit)?)
+            }
+            "ir-source[v3-generic]" => {
+                let circuit =
+                    midnight_serialize::tagged_deserialize::<midnight_zkir::IrSource>(&ir[..])?;
+                Ok(preimage.check(&circuit)?)
+            }
+            _ => Err(anyhow::anyhow!("unsupported local circuit format")),
+        }
+    }
+
+    async fn prove(
+        self,
+        preimage: &ProofPreimage,
+        overwrite_binding_input: Option<Fr>,
+    ) -> anyhow::Result<Proof> {
+        let tag = midnight_serialize::peek_tag(&mut Cursor::new(self.resolve_ir(preimage).await?))?;
+        match tag.as_str() {
+            "ir-source[v2]" | "ir-source[v2-generic]" => {
+                self.legacy().prove(preimage, overwrite_binding_input).await
+            }
+            "ir-source[v3-generic]" => {
+                let mut bound = preimage.clone();
+                if let Some(binding) = overwrite_binding_input {
+                    bound.binding_input = binding;
+                }
+                let (proof, _) = bound
+                    .prove::<midnight_zkir::IrSource>(OsRng, self.params, self.resolver)
+                    .await?;
+                Ok(proof)
+            }
+            _ => Err(anyhow::anyhow!("unsupported local circuit format")),
+        }
+    }
+
+    fn split(&mut self) -> Self {
+        *self
+    }
+
+    fn resolver(&self) -> &impl midnight_transient_crypto::proofs::Resolver {
+        self.resolver
+    }
+}
+
+// Hashes come from the pinned Ledger 9 parameter manifest. Admit only the
+// public parameter sizes supported by the wallet's native DUST and DID route.
+fn supported_parameters(k: u8) -> Option<ExpectedArtifact> {
+    let (name, hash) = match k {
+        11 => (
+            "bls_midnight_2p11",
+            hexhash(b"9901589d7956ff58be0d85569b2f455b77b58c3758026ffb5bbe4807000b96d1"),
+        ),
+        12 => (
+            "bls_midnight_2p12",
+            hexhash(b"ef08eb3fcf62df8f72c515cffa027e681808b530cb016eea104115545ef6d5c8"),
+        ),
+        DUST_CIRCUIT_K => (DUST_PARAMETER_NAME, DUST_PARAMETER_HASH),
+        14 => (
+            "bls_midnight_2p14",
+            hexhash(b"fc253016885ec830e97808c9ec920bb5cab5c21af590380a6cb5eb0538e2b244"),
+        ),
+        15 => (
+            "bls_midnight_2p15",
+            hexhash(b"724c7c3d779148bb113c7ee9c034b2f27db16e6bdf315fde90105a9bad00b1de"),
+        ),
+        _ => return None,
+    };
+    Some(ExpectedArtifact {
+        name,
+        hash,
+        maximum_bytes: (MAX_PARAMETER_BYTES >> DUST_CIRCUIT_K) << k,
+    })
+}
+
 pub(crate) async fn prove_transaction(
     transaction: UnprovenTransaction,
     config: &MidnightLocalProvingConfig,
+    application_material: Option<Arc<dyn crate::MidnightRemoteProvingMaterialSource>>,
+    cost_model: &midnight_onchain_runtime::cost_model::CostModel,
     cancellation: &AtomicBool,
 ) -> Result<LocalProvingOutcome, WalletTransactionPortError> {
     ensure_not_cancelled(cancellation)?;
     ensure_tls_provider()?;
     let preparation_started = Instant::now();
-    let client = reqwest::Client::builder()
+    let source =
+        Url::parse(PARAMETER_SOURCE).map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+    let client = http_client_builder_for(&source)
+        .map_err(|_| WalletTransactionPortError::ProvingFailed)?
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
         .timeout(FETCH_TIMEOUT)
         .build()
         .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
-    let source =
-        Url::parse(PARAMETER_SOURCE).map_err(|_| WalletTransactionPortError::ProvingFailed)?;
     #[cfg(feature = "proving-bench")]
     eprintln!("local proving: authenticating bounded cache");
     prepare_cache(config.cache_directory(), &client, &source, cancellation).await?;
@@ -283,7 +439,7 @@ pub(crate) async fn prove_transaction(
         .collect::<Vec<_>>();
     let parameters = MidnightDataProvider {
         fetch_mode: FetchMode::Synchronous,
-        base_url: source,
+        base_url: source.clone(),
         output_mode: OutputMode::Log,
         expected_data,
         dir: config.cache_directory().to_path_buf(),
@@ -291,21 +447,33 @@ pub(crate) async fn prove_transaction(
     let resolver = LedgerResolver::new(
         ZswapResolver(parameters.clone()),
         DustResolver(parameters.clone()),
-        Box::new(|_| Box::pin(async { Ok(None) })),
+        Box::new(move |key| {
+            let material = application_material.clone();
+            Box::pin(async move {
+                match material {
+                    Some(source) => source.resolve_key(key.0.as_ref()),
+                    None => Ok(None),
+                }
+            })
+        }),
     );
-    let provider = LocalProvingProvider {
-        rng: OsRng,
+    let parameters = LocalProofParameters {
+        directory: config.cache_directory(),
+        client: &client,
+        source: &source,
+        cancellation,
         resolver: &resolver,
-        params: &resolver,
+        fetch: tokio::sync::Mutex::new(()),
+    };
+    let provider = LocalLedgerProver {
+        resolver: &resolver,
+        params: &parameters,
     };
     #[cfg(feature = "proving-bench")]
     eprintln!("local proving: generating DUST proof");
     let proving_started = Instant::now();
     let proved = transaction
-        .prove(
-            provider,
-            &midnight_onchain_runtime::cost_model::INITIAL_COST_MODEL,
-        )
+        .prove(provider, cost_model)
         .await
         .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
     let proving_elapsed = proving_started.elapsed();
@@ -401,6 +569,10 @@ async fn ensure_artifact(
         .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
     let response = client
         .get(url)
+        .header(
+            reqwest::header::USER_AGENT,
+            concat!("Oxid/", env!("CARGO_PKG_VERSION")),
+        )
         .send()
         .await
         .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
@@ -741,6 +913,70 @@ mod tests {
         assert_eq!(metrics.preparation_elapsed(), Duration::from_millis(17));
         assert_eq!(metrics.proving_elapsed(), Duration::from_millis(311));
         ensure_tls_provider().expect("the pinned rustls provider installs");
+    }
+
+    #[test]
+    fn cold_artifact_fetch_identifies_oxid_and_authenticates_the_body() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let source =
+                Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let client = http_client_builder_for(&source)
+                .unwrap()
+                .no_proxy()
+                .build()
+                .unwrap();
+            let artifact = ExpectedArtifact {
+                name: "fixture",
+                hash: Sha256::digest(b"test").into(),
+                maximum_bytes: 4,
+            };
+            let cancellation = AtomicBool::new(false);
+            let server = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut lines = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    lines.push(line);
+                }
+                assert!(lines.iter().any(|line| {
+                    line.split_once(':').is_some_and(|(name, value)| {
+                        name.eq_ignore_ascii_case("user-agent")
+                            && value.trim() == concat!("Oxid/", env!("CARGO_PKG_VERSION"))
+                    })
+                }));
+                reader
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntest",
+                    )
+                    .await
+                    .unwrap();
+            };
+            let download =
+                ensure_artifact(directory.path(), &client, &source, artifact, &cancellation);
+            let (installed, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                futures::join!(download, server)
+            })
+            .await
+            .expect("loopback request completes");
+            installed.expect("the authenticated artifact is installed");
+            assert_eq!(
+                validate_cached_artifact(&directory.path().join("fixture"), artifact),
+                Ok(true)
+            );
+        });
     }
 
     #[test]

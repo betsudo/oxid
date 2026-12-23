@@ -1,0 +1,404 @@
+{
+  "schemaVersion": 1,
+  "crates": [
+    {
+      "name": "oxid-headless",
+      "sourceRoot": "apps/oxid-headless/src",
+      "facadeFiles": [
+        "apps/oxid-headless/src/lib.rs"
+      ],
+      "facadeMaximumPhysicalLines": 339,
+      "facadeMaximumPhysicalLinesByPath": {
+        "apps/oxid-headless/src/lib.rs": 339
+      },
+      "capabilityOwners": [
+        {
+          "name": "wallet-accounts",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/accounts"
+          ]
+        },
+        {
+          "name": "identity-protocols",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/identity_protocols"
+          ]
+        },
+        {
+          "name": "system-and-diagnostics",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/system"
+          ]
+        },
+        {
+          "name": "wallet-profiles",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/wallet_profiles"
+          ]
+        },
+        {
+          "name": "did-lifecycle",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/dids"
+          ]
+        },
+        {
+          "name": "midnight-wallet",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/midnight_wallet",
+            "apps/oxid-headless/src/realm_lifecycle"
+          ]
+        },
+        {
+          "name": "passport-vault",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/passport_vault"
+          ]
+        },
+        {
+          "name": "wallet-security",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/security"
+          ]
+        },
+        {
+          "name": "wire-parameters",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/parameters"
+          ]
+        },
+        {
+          "name": "wire-errors",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/errors"
+          ]
+        },
+        {
+          "name": "wire-projections",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/projections"
+          ]
+        },
+        {
+          "name": "protocol-envelope",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/protocol"
+          ]
+        },
+        {
+          "name": "standalone-funding",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/faucet",
+            "apps/oxid-headless/src/faucet_application",
+            "apps/oxid-headless/src/faucet_errors",
+            "apps/oxid-headless/src/faucet_http",
+            "apps/oxid-headless/src/faucet_http_main",
+            "apps/oxid-headless/src/faucet_main",
+            "apps/oxid-headless/src/faucet_tests"
+          ]
+        },
+        {
+          "name": "executable-shell",
+          "modulePathPrefixes": [
+            "apps/oxid-headless/src/main"
+          ]
+        }
+      ],
+      "exclusions": [],
+      "temporaryExceptions": []
+    },
+    {
+      "name": "oxid-ui-dioxus",
+      "sourceRoot": "crates/ui-dioxus/src",
+      "facadeFiles": [
+        "crates/ui-dioxus/src/lib.rs"
+      ],
+      "facadeMaximumPhysicalLines": 11835,
+      "facadeMaximumPhysicalLinesByPath": {
+        "crates/ui-dioxus/src/lib.rs": 11835
+      },
+      "capabilityOwners": [
+        {
+          "name": "android-platform",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/android_platform"
+          ]
+        },
+        {
+          "name": "brand-profile",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/brand"
+          ]
+        },
+        {
+          "name": "decentralized-identities",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/dids"
+          ]
+        },
+        {
+          "name": "credential-inventory",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/credential_inventory"
+          ]
+        },
+        {
+          "name": "identity-interactions",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/identity_management",
+            "crates/ui-dioxus/src/identity_scan",
+            "crates/ui-dioxus/src/identity_primitives"
+          ]
+        },
+        {
+          "name": "desktop-test-driver",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/desktop_developer_pager_driver",
+            "crates/ui-dioxus/src/desktop_test_driver"
+          ]
+        },
+        {
+          "name": "diagnostics",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/diagnostics",
+            "crates/ui-dioxus/src/network_compatibility"
+          ]
+        },
+        {
+          "name": "settings",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/settings_pages"
+          ]
+        },
+        {
+          "name": "developer-tools",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/developer_tools"
+          ]
+        },
+        {
+          "name": "development-notices",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/developer_notices"
+          ]
+        },
+        {
+          "name": "header-menu",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/header_menu"
+          ]
+        },
+        {
+          "name": "proof-benchmark",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/proof_benchmark"
+          ]
+        },
+        {
+          "name": "presentation-labels",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/labels"
+          ]
+        },
+      {
+        "name": "passport-vault",
+        "modulePathPrefixes": [
+          "crates/ui-dioxus/src/activity_page",
+          "crates/ui-dioxus/src/passport_vault"
+        ]
+      },
+      {
+        "name": "wallet-assets",
+        "modulePathPrefixes": [
+          "crates/ui-dioxus/src/assets_page"
+        ]
+      },
+      {
+        "name": "wallet-root-recovery",
+        "modulePathPrefixes": [
+          "crates/ui-dioxus/src/wallet_root_recovery"
+        ]
+      },
+      {
+        "name": "wallet-onboarding",
+        "modulePathPrefixes": [
+          "crates/ui-dioxus/src/wallet_onboarding"
+        ]
+      },
+      {
+        "name": "wallet-receive",
+        "modulePathPrefixes": [
+          "crates/ui-dioxus/src/receive"
+        ]
+      },
+      {
+        "name": "wallet-send",
+        "modulePathPrefixes": [
+          "crates/ui-dioxus/src/send_recipient"
+        ]
+      },
+      {
+        "name": "profile-guard",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/profile_guard"
+          ]
+        },
+        {
+          "name": "profile-quick-switcher",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/profile_quick_switcher"
+          ]
+        },
+        {
+          "name": "screen-privacy",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/screen_privacy",
+            "crates/ui-dioxus/src/secret_mode"
+          ]
+        },
+        {
+          "name": "selected-realm-sync",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/selected_realm_sync",
+            "crates/ui-dioxus/src/wallet_realm_lifecycle",
+            "crates/ui-dioxus/src/wallet_realm_sync_services",
+            "crates/ui-dioxus/src/tests/wallet_status_tests"
+          ]
+        },
+        {
+          "name": "standalone-deployment-profile",
+          "modulePathPrefixes": [
+            "crates/ui-dioxus/src/deployment_profile"
+          ]
+        }
+      ],
+      "exclusions": [],
+      "temporaryExceptions": []
+    },
+    {
+      "name": "oxid-composition",
+      "sourceRoot": "crates/composition/src",
+      "facadeFiles": [
+        "crates/composition/src/lib.rs"
+      ],
+      "facadeMaximumPhysicalLines": 53,
+      "facadeMaximumPhysicalLinesByPath": {
+        "crates/composition/src/lib.rs": 53
+      },
+      "capabilityOwners": [
+        {
+          "name": "dust-settlement",
+          "modulePathPrefixes": [
+            "crates/composition/src/dust_settlement",
+            "crates/composition/src/dust_settlement_tests"
+          ]
+        },
+        {
+          "name": "environment-policy",
+          "modulePathPrefixes": [
+            "crates/composition/src/environment"
+          ]
+        },
+      {
+        "name": "identity-composition",
+        "modulePathPrefixes": [
+          "crates/composition/src/identity"
+        ]
+      },
+      {
+        "name": "did-deployment",
+        "modulePathPrefixes": [
+          "crates/composition/src/did_deployment"
+        ]
+      },
+        {
+          "name": "passport-vault-bridge",
+          "modulePathPrefixes": [
+            "crates/composition/src/passport_vault"
+          ]
+        },
+        {
+          "name": "proof-benchmark",
+          "modulePathPrefixes": [
+            "crates/composition/src/proof_benchmark"
+          ]
+        },
+        {
+          "name": "headless-profiles",
+          "modulePathPrefixes": [
+            "crates/composition/src/profile_headless"
+          ]
+        },
+        {
+      "name": "environment-selected-profile",
+      "modulePathPrefixes": [
+        "crates/composition/src/profile_environment",
+        "crates/composition/src/development_movement_approval_fixture"
+      ]
+        },
+        {
+          "name": "in-memory-profile",
+          "modulePathPrefixes": [
+            "crates/composition/src/profile_in_memory"
+          ]
+        },
+        {
+          "name": "mobile-profiles",
+          "modulePathPrefixes": [
+            "crates/composition/src/profile_mobile"
+          ]
+        },
+      {
+        "name": "production-profile",
+        "modulePathPrefixes": [
+          "crates/composition/src/profile_production"
+        ]
+      },
+      {
+        "name": "preprod-observation-profile",
+        "modulePathPrefixes": [
+          "crates/composition/src/profile_preprod"
+        ]
+      },
+      {
+          "name": "application-services",
+          "modulePathPrefixes": [
+            "crates/composition/src/services"
+          ]
+        },
+        {
+          "name": "capability-wiring",
+          "modulePathPrefixes": [
+            "crates/composition/src/wiring"
+          ]
+        },
+        {
+          "name": "portal-profile",
+          "modulePathPrefixes": [
+            "crates/composition/src/portal"
+          ]
+        },
+        {
+          "name": "standalone-development-wallet",
+          "modulePathPrefixes": [
+            "crates/composition/src/standalone_genesis"
+          ]
+        },
+        {
+          "name": "funded-finality-evidence",
+          "modulePathPrefixes": [
+            "crates/composition/src/standalone_funding_tests"
+          ]
+        },
+        {
+          "name": "composition-contract-tests",
+          "modulePathPrefixes": [
+            "crates/composition/src/verification"
+          ]
+        }
+      ],
+      "exclusions": [],
+      "temporaryExceptions": []
+    }
+  ]
+}

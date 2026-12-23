@@ -17,9 +17,28 @@ mobile = ["dioxus/mobile"]
 app-profile-authority = []
 ui-profile-dev = ["dep:oxid-capabilities-application"]
 ui-profile-demo = []
+# Bounded developer-only mobile/desktop proof benchmark presentation.
+proof-benchmark = ["ui-profile-dev"]
+# Read-only projection of an app-selected standalone route profile. This
+# feature has no endpoint input and cannot change composition.
+standalone-deployment-profile = ["dep:oxid-capabilities-application"]
+# Visible safety marker for the shared, publicly spendable standalone genesis
+# wallet. This feature carries presentation only; composition owns authority.
+public-standalone-genesis = []
+# Owner-entered root recovery UI. Normal desktop/web/mobile artifacts do not
+# compile its controls or copy.
+preprod-observation = []
+# Strictly test-only in-process driver for environments where WKWebView does
+# not expose rendered controls through macOS Accessibility.
+desktop-test-click-driver = []
+# Separate, owner-invoked rendered-control driver for the developer pager smoke.
+# It is never selected by normal desktop, mobile, or release builds.
+desktop-developer-pager-driver = []
 
 [dependencies]
+bech32.workspace = true
 dioxus = { workspace = true, features = ["minimal"] }
+dioxus-document.workspace = true
 oxid-capabilities-application = { workspace = true, optional = true }
 oxid-wallet-application.workspace = true
 oxid-credential-application.workspace = true
@@ -31,11 +50,14 @@ oxid-presentation-application.workspace = true
 oxid-passport-vault-application.workspace = true
 oxid-platform-ports.workspace = true
 qrcode.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 zeroize.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures.workspace = true
+
+[dev-dependencies]
+oxid-composition.workspace = true
 
 [lints]
 workspace = true

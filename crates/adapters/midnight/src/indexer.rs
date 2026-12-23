@@ -14,6 +14,7 @@ use std::{
 
 use bech32::{Bech32m, primitives::decode::CheckedHrpstring};
 use futures::{SinkExt, StreamExt, channel::oneshot, future::BoxFuture};
+use oxid_adapter_platform_system::websocket_connector_for;
 use oxid_foundation::UnixTimestampMillis;
 use oxid_platform_ports::ClockPort;
 use oxid_wallet_application::{
@@ -30,10 +31,10 @@ use oxid_wallet_domain::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::timeout;
-use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
+use tokio_tungstenite::tungstenite::{
+    Message, client::IntoClientRequest, protocol::WebSocketConfig,
 };
+use url::Url;
 
 use super::{
     MidnightAccountSource, MidnightWalletAdapter, ProtectedMidnightAccountDeriver, SPECKS_PER_DUST,
@@ -61,6 +62,8 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(15);
 // retaining the five-minute whole-snapshot deadline.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+use crate::preprod_transport::{MidnightPreprodCredential, MidnightTransportRoute};
+
 const MAX_ENDPOINT_CHARACTERS: usize = 2_048;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 const MAX_FRAME_BYTES: usize = 256 * 1024;
@@ -74,7 +77,9 @@ const NATIVE_NIGHT_TOKEN_TYPE: &str =
 pub struct MidnightIndexerConfig {
     network_id: ChainNetworkId,
     websocket_url: String,
-    unshielded_address: ChainAddress,
+    http_url: Option<String>,
+    pub(crate) preprod_credential: Option<std::sync::Arc<MidnightPreprodCredential>>,
+    pub(crate) public_access: Option<crate::PublicNetworkAccess>,
 }
 
 impl MidnightIndexerConfig {
@@ -94,14 +99,42 @@ impl MidnightIndexerConfig {
         }
 
         let websocket_url = validate_websocket_url(websocket_url.as_ref())?;
-        let unshielded_address =
-            validate_unshielded_address(&network_id, unshielded_address.as_ref())?;
+        validate_unshielded_address(&network_id, unshielded_address.as_ref())?;
 
         Ok(Self {
             network_id,
             websocket_url,
-            unshielded_address,
+            http_url: None,
+            preprod_credential: None,
+            public_access: None,
         })
+    }
+
+    pub(crate) fn without_unshielded_address(
+        network_id: impl Into<String>,
+        websocket_url: impl AsRef<str>,
+    ) -> Result<Self, MidnightIndexerConfigError> {
+        let network_id = ChainNetworkId::parse(network_id.into())
+            .map_err(|_| MidnightIndexerConfigError::InvalidNetwork)?;
+        if network_by_id(&network_id)
+            .map_err(|_| MidnightIndexerConfigError::InvalidNetwork)?
+            .is_none()
+        {
+            return Err(MidnightIndexerConfigError::InvalidNetwork);
+        }
+
+        Ok(Self {
+            network_id,
+            websocket_url: validate_websocket_url(websocket_url.as_ref())?,
+            http_url: None,
+            preprod_credential: None,
+            public_access: None,
+        })
+    }
+
+    pub(crate) fn with_http_url(mut self, http_url: String) -> Self {
+        self.http_url = Some(http_url);
+        self
     }
 
     #[must_use]
@@ -114,9 +147,20 @@ impl MidnightIndexerConfig {
         &self.websocket_url
     }
 
-    #[must_use]
-    pub const fn unshielded_address(&self) -> &ChainAddress {
-        &self.unshielded_address
+    pub(crate) fn websocket_route(&self) -> MidnightTransportRoute<'_> {
+        MidnightTransportRoute::new(self.websocket_url(), self.preprod_credential.as_deref())
+            .with_public_access(
+                self.public_access.as_ref(),
+                crate::public_network::PublicService::IndexerStream,
+            )
+            .with_mixed_eras(crate::replay_era::has_mixed_history(
+                self.network_id.as_str(),
+            ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn http_url(&self) -> Option<&str> {
+        self.http_url.as_deref()
     }
 }
 
@@ -284,23 +328,26 @@ where
 /// Live unshielded account source backed by a replaceable indexer transport.
 pub struct LiveMidnightAccountSource<C> {
     network_id: ChainNetworkId,
-    address: ChainAddress,
     clock: std::sync::Arc<C>,
     transport: std::sync::Arc<dyn MidnightIndexerTransport>,
     checkpoints: std::sync::Arc<dyn MidnightAccountCheckpointStore>,
     cached: std::sync::Mutex<HashMap<WalletProfileId, WalletAccountSnapshot>>,
+    refreshes: std::sync::Mutex<HashMap<WalletProfileId, AccountRefresh>>,
     indexer_snapshots: std::sync::Mutex<HashMap<WalletProfileId, IndexerSnapshot>>,
     derived_accounts: std::sync::Mutex<HashMap<WalletProfileId, DerivedChainAccount>>,
     spendable_utxos: std::sync::Mutex<HashMap<WalletProfileId, Vec<MidnightSpendableUtxo>>>,
 }
 
+struct AccountRefresh {
+    address: ChainAddress,
+    lease: std::sync::Weak<()>,
+}
+
 impl<C> LiveMidnightAccountSource<C> {
     pub(crate) fn new(config: MidnightIndexerConfig, clock: std::sync::Arc<C>) -> Self {
-        let transport =
-            std::sync::Arc::new(WebSocketMidnightIndexerTransport::new(config.websocket_url));
+        let transport = std::sync::Arc::new(WebSocketMidnightIndexerTransport(config.clone()));
         Self::with_transport_and_checkpoints(
             config.network_id,
-            config.unshielded_address,
             clock,
             transport,
             std::sync::Arc::new(UnavailableMidnightAccountCheckpointStore),
@@ -312,11 +359,9 @@ impl<C> LiveMidnightAccountSource<C> {
         checkpoints: MidnightAccountCheckpointConfig,
         clock: std::sync::Arc<C>,
     ) -> Self {
-        let transport =
-            std::sync::Arc::new(WebSocketMidnightIndexerTransport::new(config.websocket_url));
+        let transport = std::sync::Arc::new(WebSocketMidnightIndexerTransport(config.clone()));
         Self::with_transport_and_checkpoints(
             config.network_id,
-            config.unshielded_address,
             clock,
             transport,
             std::sync::Arc::new(JsonMidnightAccountCheckpointStore::new(checkpoints)),
@@ -326,13 +371,12 @@ impl<C> LiveMidnightAccountSource<C> {
     #[cfg(test)]
     fn with_transport(
         network_id: ChainNetworkId,
-        address: ChainAddress,
+        _address: ChainAddress,
         clock: std::sync::Arc<C>,
         transport: std::sync::Arc<dyn MidnightIndexerTransport>,
     ) -> Self {
         Self::with_transport_and_checkpoints(
             network_id,
-            address,
             clock,
             transport,
             std::sync::Arc::new(UnavailableMidnightAccountCheckpointStore),
@@ -341,18 +385,17 @@ impl<C> LiveMidnightAccountSource<C> {
 
     fn with_transport_and_checkpoints(
         network_id: ChainNetworkId,
-        address: ChainAddress,
         clock: std::sync::Arc<C>,
         transport: std::sync::Arc<dyn MidnightIndexerTransport>,
         checkpoints: std::sync::Arc<dyn MidnightAccountCheckpointStore>,
     ) -> Self {
         Self {
             network_id,
-            address,
             clock,
             transport,
             checkpoints,
             cached: std::sync::Mutex::new(HashMap::new()),
+            refreshes: std::sync::Mutex::new(HashMap::new()),
             indexer_snapshots: std::sync::Mutex::new(HashMap::new()),
             derived_accounts: std::sync::Mutex::new(HashMap::new()),
             spendable_utxos: std::sync::Mutex::new(HashMap::new()),
@@ -399,16 +442,7 @@ impl<C> LiveMidnightAccountSource<C> {
                     derived.addresses().to_vec(),
                 )
             })
-            .map_or_else(
-                || {
-                    Ok((
-                        account_id(profile_id)?,
-                        self.address.clone(),
-                        vec![self.address.clone()],
-                    ))
-                },
-                Ok,
-            )
+            .map_or_else(|| Err(WalletAccountPortError::NotFound), Ok)
     }
 
     fn replace_sync_status(
@@ -426,6 +460,34 @@ impl<C> LiveMidnightAccountSource<C> {
             sync,
             snapshot.transactions().to_vec(),
         )
+    }
+
+    // The refresh lifetime follows the requesting futures. Dropping a timed-out
+    // future releases its lease without replacing the last consistent snapshot.
+    fn begin_refresh(
+        &self,
+        profile_id: &WalletProfileId,
+        address: &ChainAddress,
+    ) -> Result<std::sync::Arc<()>, WalletAccountPortError> {
+        let mut refreshes = self
+            .refreshes
+            .lock()
+            .map_err(|_| WalletAccountPortError::Unavailable)?;
+        if let Some(refresh) = refreshes.get(profile_id)
+            && &refresh.address == address
+            && let Some(active) = refresh.lease.upgrade()
+        {
+            return Ok(active);
+        }
+        let lease = std::sync::Arc::new(());
+        refreshes.insert(
+            profile_id.clone(),
+            AccountRefresh {
+                address: address.clone(),
+                lease: std::sync::Arc::downgrade(&lease),
+            },
+        );
+        Ok(lease)
     }
 
     fn store(
@@ -552,7 +614,7 @@ where
         self.ensure_network(network)?;
         let (expected_account_id, expected_address, expected_addresses) =
             self.active_account(profile_id)?;
-        if let Some(snapshot) = self
+        let cached = self
             .cached
             .lock()
             .map_err(|_| WalletAccountPortError::Unavailable)?
@@ -561,18 +623,42 @@ where
             .filter(|snapshot| {
                 snapshot.account_id() == Some(&expected_account_id)
                     && snapshot.addresses() == expected_addresses
-            })
-        {
-            return Ok(snapshot);
+            });
+        let snapshot = match cached {
+            Some(snapshot) => snapshot,
+            None => self
+                .hydrate_checkpoint(
+                    profile_id,
+                    network,
+                    expected_account_id,
+                    expected_address.clone(),
+                    expected_addresses,
+                )?
+                .map_or_else(|| self.initial_snapshot(profile_id, network), Ok)?,
+        };
+        let refreshing = self
+            .refreshes
+            .lock()
+            .map_err(|_| WalletAccountPortError::Unavailable)?
+            .get(profile_id)
+            .is_some_and(|refresh| {
+                refresh.address == expected_address && refresh.lease.strong_count() != 0
+            });
+        if refreshing {
+            Ok(self.replace_sync_status(
+                &snapshot,
+                snapshot.source(),
+                WalletSyncStatus::new(
+                    WalletSyncState::Syncing,
+                    snapshot.sync().current_cursor(),
+                    snapshot.sync().target_cursor(),
+                    snapshot.sync().chain_tip_height(),
+                    snapshot.sync().updated_at(),
+                ),
+            ))
+        } else {
+            Ok(snapshot)
         }
-        self.hydrate_checkpoint(
-            profile_id,
-            network,
-            expected_account_id,
-            expected_address,
-            expected_addresses,
-        )?
-        .map_or_else(|| self.initial_snapshot(profile_id, network), Ok)
     }
 
     fn sync<'a>(
@@ -583,28 +669,16 @@ where
         Box::pin(async move {
             self.ensure_network(network)?;
             let previous = self.account(profile_id, network)?;
-            let syncing = self.replace_sync_status(
-                &previous,
-                previous.source(),
-                WalletSyncStatus::new(
-                    WalletSyncState::Syncing,
-                    previous.sync().current_cursor(),
-                    previous.sync().target_cursor(),
-                    previous.sync().chain_tip_height(),
-                    previous.sync().updated_at(),
-                ),
-            );
-            self.store(profile_id.clone(), syncing)?;
-            self.spendable_utxos
-                .lock()
-                .map_err(|_| WalletAccountPortError::Unavailable)?
-                .remove(profile_id);
-
             let address = previous
                 .addresses()
                 .first()
                 .ok_or(WalletAccountPortError::InvalidData)?
                 .clone();
+            let _refresh = self.begin_refresh(profile_id, &address)?;
+            self.spendable_utxos
+                .lock()
+                .map_err(|_| WalletAccountPortError::Unavailable)?
+                .remove(profile_id);
 
             let checkpoint = self
                 .indexer_snapshots
@@ -746,15 +820,7 @@ trait MidnightIndexerTransport: Send + Sync {
     ) -> BoxFuture<'a, Result<IndexerSnapshot, IndexerTransportError>>;
 }
 
-struct WebSocketMidnightIndexerTransport {
-    endpoint: String,
-}
-
-impl WebSocketMidnightIndexerTransport {
-    fn new(endpoint: String) -> Self {
-        Self { endpoint }
-    }
-}
+struct WebSocketMidnightIndexerTransport(MidnightIndexerConfig);
 
 impl MidnightIndexerTransport for WebSocketMidnightIndexerTransport {
     fn snapshot<'a>(
@@ -762,7 +828,7 @@ impl MidnightIndexerTransport for WebSocketMidnightIndexerTransport {
         address: &'a str,
         checkpoint: Option<IndexerSnapshot>,
     ) -> BoxFuture<'a, Result<IndexerSnapshot, IndexerTransportError>> {
-        let endpoint = self.endpoint.clone();
+        let config = self.0.clone();
         let address = address.to_owned();
         Box::pin(async move {
             let (sender, receiver) = oneshot::channel();
@@ -775,13 +841,53 @@ impl MidnightIndexerTransport for WebSocketMidnightIndexerTransport {
                         .build()
                         .map_err(|_| IndexerTransportError::Runtime)
                         .and_then(|runtime| {
-                            runtime.block_on(indexer_snapshot(&endpoint, &address, checkpoint))
+                            runtime.block_on(async {
+                                let mut snapshot = indexer_snapshot(
+                                    config.websocket_route(),
+                                    &address,
+                                    checkpoint,
+                                )
+                                .await?;
+                                if let Some(endpoint) = &config.http_url {
+                                    let route = MidnightTransportRoute::new(
+                                        endpoint,
+                                        config.preprod_credential.as_deref(),
+                                    )
+                                    .with_public_access(
+                                        config.public_access.as_ref(),
+                                        crate::public_network::PublicService::IndexerHttp,
+                                    );
+                                    let (height, _, _) =
+                                        super::submission::fetch_identified_chain_tip(route)
+                                            .await
+                                            .map_err(map_chain_tip_error)?;
+                                    snapshot = attach_authoritative_chain_tip(snapshot, height)?;
+                                }
+                                Ok(snapshot)
+                            })
                         });
                     let _ = sender.send(result);
                 })
                 .map_err(|_| IndexerTransportError::Runtime)?;
             receiver.await.map_err(|_| IndexerTransportError::Runtime)?
         })
+    }
+}
+
+fn attach_authoritative_chain_tip(
+    mut snapshot: IndexerSnapshot,
+    height: u64,
+) -> Result<IndexerSnapshot, IndexerTransportError> {
+    snapshot.chain_tip_height = Some(height);
+    snapshot.validate_checkpoint()?;
+    Ok(snapshot)
+}
+
+const fn map_chain_tip_error(error: WalletTransactionPortError) -> IndexerTransportError {
+    match error {
+        WalletTransactionPortError::Timeout => IndexerTransportError::Timeout,
+        WalletTransactionPortError::Unavailable => IndexerTransportError::Connect,
+        _ => IndexerTransportError::InvalidData,
     }
 }
 
@@ -807,7 +913,7 @@ impl IndexerTransportError {
 }
 
 async fn indexer_snapshot(
-    endpoint: &str,
+    route: MidnightTransportRoute<'_>,
     address: &str,
     checkpoint: Option<IndexerSnapshot>,
 ) -> Result<IndexerSnapshot, IndexerTransportError> {
@@ -818,44 +924,7 @@ async fn indexer_snapshot(
             .and_then(|cursor| i64::try_from(cursor).ok())
             .ok_or(IndexerTransportError::InvalidData)
     })?;
-    ensure_tls_provider()?;
-    let mut request = endpoint
-        .into_client_request()
-        .map_err(|_| IndexerTransportError::Connect)?;
-    request.headers_mut().insert(
-        "Sec-WebSocket-Protocol",
-        "graphql-transport-ws"
-            .parse()
-            .map_err(|_| IndexerTransportError::Protocol)?,
-    );
-    let mut config = WebSocketConfig::default();
-    config.max_message_size = Some(MAX_MESSAGE_BYTES);
-    config.max_frame_size = Some(MAX_FRAME_BYTES);
-    let (mut socket, response) = timeout(
-        CONNECT_TIMEOUT,
-        connect_async_with_config(request, Some(config), false),
-    )
-    .await
-    .map_err(|_| IndexerTransportError::Timeout)?
-    .map_err(|_| IndexerTransportError::Connect)?;
-    if response
-        .headers()
-        .get("Sec-WebSocket-Protocol")
-        .and_then(|value| value.to_str().ok())
-        != Some("graphql-transport-ws")
-    {
-        return Err(IndexerTransportError::Protocol);
-    }
-
-    socket
-        .send(Message::Text(
-            json!({ "type": "connection_init", "payload": {} })
-                .to_string()
-                .into(),
-        ))
-        .await
-        .map_err(|_| IndexerTransportError::Protocol)?;
-    wait_for_ack(&mut socket).await?;
+    let mut socket = connect_graphql_indexer(route).await?;
 
     socket
         .send(Message::Text(
@@ -937,6 +1006,58 @@ async fn indexer_snapshot(
         .await;
     let _ = socket.close(None).await;
     accumulator.finish()
+}
+
+type GraphqlIndexerSocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect_graphql_indexer(
+    route: MidnightTransportRoute<'_>,
+) -> Result<GraphqlIndexerSocket, IndexerTransportError> {
+    ensure_tls_provider()?;
+    let request = route
+        .graphql_request()
+        .map_err(|_| IndexerTransportError::Connect)?;
+    let mut config = WebSocketConfig::default();
+    config.max_message_size = Some(MAX_MESSAGE_BYTES);
+    config.max_frame_size = Some(MAX_FRAME_BYTES);
+    let endpoint_url = Url::parse(route.endpoint()).map_err(|_| IndexerTransportError::Connect)?;
+    let connector =
+        websocket_connector_for(&endpoint_url).map_err(|_| IndexerTransportError::Connect)?;
+    let (mut socket, response) = timeout(
+        CONNECT_TIMEOUT,
+        tokio_tungstenite::connect_async_tls_with_config(request, Some(config), false, connector),
+    )
+    .await
+    .map_err(|_| IndexerTransportError::Timeout)?
+    .map_err(|_| IndexerTransportError::Connect)?;
+    if response
+        .headers()
+        .get("Sec-WebSocket-Protocol")
+        .and_then(|value| value.to_str().ok())
+        != Some("graphql-transport-ws")
+    {
+        return Err(IndexerTransportError::Protocol);
+    }
+
+    socket
+        .send(Message::Text(
+            json!({ "type": "connection_init", "payload": {} })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .map_err(|_| IndexerTransportError::Protocol)?;
+    wait_for_ack(&mut socket).await?;
+    Ok(socket)
+}
+
+pub(crate) async fn verify_graphql_transport(
+    route: MidnightTransportRoute<'_>,
+) -> Result<(), IndexerTransportError> {
+    let mut socket = connect_graphql_indexer(route).await?;
+    let _ = timeout(CONNECT_TIMEOUT, socket.close(None)).await;
+    Ok(())
 }
 
 fn ensure_tls_provider() -> Result<(), IndexerTransportError> {
@@ -1104,12 +1225,11 @@ impl IndexerSnapshot {
                 validate_indexer_utxo(utxo)?;
             }
         }
-        let expected_tip = self
-            .transactions
-            .iter()
-            .map(|transaction| transaction.block_height)
-            .max();
-        if self.chain_tip_height != expected_tip {
+        if self.chain_tip_height.is_some_and(|chain_tip_height| {
+            self.transactions
+                .iter()
+                .any(|transaction| transaction.block_height > chain_tip_height)
+        }) {
             return Err(IndexerTransportError::InvalidData);
         }
         Ok(())
@@ -1228,15 +1348,14 @@ impl SnapshotAccumulator {
         if self.current_cursor < target_cursor {
             return Err(IndexerTransportError::Protocol);
         }
-        let chain_tip_height = self
-            .transactions
-            .values()
-            .map(|transaction| transaction.block_height)
-            .max();
         Ok(IndexerSnapshot {
             current_cursor: self.current_cursor,
             target_cursor,
-            chain_tip_height,
+            // The address-scoped subscription cannot establish the network
+            // height: an inactive wallet may have no matching transaction at
+            // all. The native transport attaches the authoritative indexer tip
+            // from its bounded HTTP query after this fold completes.
+            chain_tip_height: None,
             utxos: self.utxos.into_values().collect(),
             transactions: self.transactions.into_values().collect(),
         })
@@ -1600,11 +1719,6 @@ fn asset_for_token(token_type: &str) -> Result<ChainAsset, WalletAccountPortErro
     ))
 }
 
-fn account_id(profile_id: &WalletProfileId) -> Result<ChainAccountId, WalletAccountPortError> {
-    ChainAccountId::parse(profile_id.as_str().to_owned())
-        .map_err(|_| WalletAccountPortError::InvalidData)
-}
-
 pub(crate) fn validate_websocket_url(value: &str) -> Result<String, MidnightIndexerConfigError> {
     if value.chars().count() > MAX_ENDPOINT_CHARACTERS {
         return Err(MidnightIndexerConfigError::EndpointTooLong);
@@ -1803,6 +1917,17 @@ mod tests {
     }
 
     #[test]
+    fn authoritative_network_tip_is_independent_of_latest_wallet_transaction() {
+        let snapshot = attach_authoritative_chain_tip(live_snapshot(), 5_255)
+            .expect("network tip may be ahead of the wallet's latest transaction");
+        assert_eq!(snapshot.chain_tip_height, Some(5_255));
+        assert_eq!(
+            attach_authoritative_chain_tip(live_snapshot(), 76),
+            Err(IndexerTransportError::InvalidData)
+        );
+    }
+
+    #[test]
     fn configuration_rejects_routes_with_credentials_queries_and_wrong_address_networks() {
         let standalone_address = address();
         assert!(
@@ -1932,7 +2057,7 @@ mod tests {
         let snapshot = fold.finish().expect("fold is complete");
         assert!(snapshot.utxos.is_empty());
         assert_eq!(snapshot.current_cursor, 4);
-        assert_eq!(snapshot.chain_tip_height, Some(8));
+        assert!(snapshot.chain_tip_height.is_none());
         assert_eq!(snapshot.transactions.len(), 2);
     }
 
@@ -1961,7 +2086,7 @@ mod tests {
         let resumed = fold.finish().expect("delta fold should finish");
         assert_eq!(resumed.current_cursor, 12);
         assert_eq!(resumed.target_cursor, 12);
-        assert_eq!(resumed.chain_tip_height, Some(78));
+        assert!(resumed.chain_tip_height.is_none());
         assert_eq!(resumed.transactions.len(), 2);
         assert_eq!(
             resumed
@@ -2193,6 +2318,9 @@ mod tests {
             Arc::new(FixedClock),
             transport,
         );
+        source
+            .bind_derived_account(&profile(), &network(), &derived_account())
+            .expect("derived account binds");
         let before = source
             .account(&profile(), &network())
             .expect("configured account is readable");
@@ -2226,6 +2354,88 @@ mod tests {
     }
 
     #[test]
+    fn dropping_account_refresh_releases_syncing_without_discarding_cached_state() {
+        struct InterruptibleTransport(Mutex<VecDeque<bool>>);
+
+        impl MidnightIndexerTransport for InterruptibleTransport {
+            fn snapshot<'a>(
+                &'a self,
+                _address: &'a str,
+                _checkpoint: Option<IndexerSnapshot>,
+            ) -> BoxFuture<'a, Result<IndexerSnapshot, IndexerTransportError>> {
+                let pending = self.0.lock().unwrap().pop_front().unwrap();
+                Box::pin(async move {
+                    if pending {
+                        std::future::pending().await
+                    } else {
+                        Ok(live_snapshot())
+                    }
+                })
+            }
+        }
+
+        let profile = profile();
+        let network = network();
+        let source = LiveMidnightAccountSource::with_transport(
+            network.id().clone(),
+            address(),
+            Arc::new(FixedClock),
+            Arc::new(InterruptibleTransport(Mutex::new(VecDeque::from([
+                true, true, false, true,
+            ])))),
+        );
+        source
+            .bind_derived_account(&profile, &network, &derived_account())
+            .unwrap();
+        let mut context = Context::from_waker(Waker::noop());
+        let mut first = source.sync(&profile, &network);
+        let mut second = source.sync(&profile, &network);
+        assert!(first.as_mut().poll(&mut context).is_pending());
+        assert!(second.as_mut().poll(&mut context).is_pending());
+
+        drop(first);
+        assert_eq!(
+            source.account(&profile, &network).unwrap().sync().state(),
+            WalletSyncState::Syncing
+        );
+        drop(second);
+        assert_eq!(
+            source.account(&profile, &network).unwrap().sync().state(),
+            WalletSyncState::NeverSynced
+        );
+
+        resolve(source.sync(&profile, &network)).unwrap();
+        let cached = source.account(&profile, &network).unwrap();
+        let mut refresh = source.sync(&profile, &network);
+        assert!(refresh.as_mut().poll(&mut context).is_pending());
+        drop(refresh);
+        assert_eq!(source.account(&profile, &network).unwrap(), cached);
+    }
+
+    #[test]
+    fn live_source_reports_an_unbound_profile_as_not_found() {
+        let source = LiveMidnightAccountSource::with_transport(
+            network().id().clone(),
+            address(),
+            Arc::new(FixedClock),
+            Arc::new(ScriptedTransport {
+                results: Mutex::new(VecDeque::new()),
+                addresses: Mutex::new(Vec::new()),
+                starting_cursors: Mutex::new(Vec::new()),
+            }),
+        );
+
+        assert_eq!(
+            source.account(&profile(), &network()),
+            Err(WalletAccountPortError::NotFound)
+        );
+        assert_eq!(
+            resolve(source.sync(&profile(), &network())),
+            Err(WalletAccountPortError::NotFound)
+        );
+    }
+
+    #[test]
     fn failed_refresh_preserves_cached_values_and_marks_them_stalled() {
         let transport = Arc::new(ScriptedTransport {
             results: Mutex::new(VecDeque::from([
@@ -2241,6 +2451,9 @@ mod tests {
             Arc::new(FixedClock),
             transport,
         );
+        source
+            .bind_derived_account(&profile(), &network(), &derived_account())
+            .expect("derived account binds");
         let live = resolve(source.sync(&profile(), &network())).expect("initial sync succeeds");
         assert_eq!(
             resolve(source.sync(&profile(), &network())),
@@ -2273,6 +2486,9 @@ mod tests {
             Arc::new(FixedClock),
             transport.clone(),
         );
+        source
+            .bind_derived_account(&profile(), &network(), &derived_account())
+            .expect("derived account binds");
 
         resolve(source.sync(&profile(), &network())).expect("initial replay should succeed");
         resolve(source.sync(&profile(), &network()))
@@ -2315,7 +2531,6 @@ mod tests {
         });
         let source = LiveMidnightAccountSource::with_transport_and_checkpoints(
             network().id().clone(),
-            address(),
             Arc::new(FixedClock),
             transport.clone(),
             checkpoints,
@@ -2366,7 +2581,6 @@ mod tests {
             transport.clone(),
         );
 
-        resolve(source.sync(&profile(), &network())).expect("configured watch sync succeeds");
         let derived = derived_account();
         let derived_address = derived.receive_address().clone();
         source
@@ -2393,10 +2607,7 @@ mod tests {
                 .addresses
                 .lock()
                 .expect("recorded addresses are readable"),
-            vec![
-                configured_address.value().to_owned(),
-                derived_address.value().to_owned(),
-            ]
+            vec![derived_address.value().to_owned()]
         );
     }
 }

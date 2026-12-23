@@ -75,12 +75,11 @@ thin-app build decision; no runtime brand configuration was added.
 
 ## Phase 4 — UI profiles
 
-1. **Secret mode and native screen privacy** (delivered by ADR-0093/0094 and
-   issue #85): every build defaults to a render-only matrix mask, one explicit
-   reveal auto-re-arms after 30 seconds/background/unlock, exact consent stays
-   visible, and one boolean platform port sets Android `FLAG_SECURE` or an
-   honest iOS scene-background overlay. Settings/credential routes force host
-   protection; physical-device evidence remains issue #32.
+1. **Privacy mode and native screen protection** (ADR-0093/0094, issues #85
+   and #1279). The Settings → Preferences switch starts off each session and
+   controls value masking and native protection together. Exact consent stays
+   visible in the app. Android uses `FLAG_SECURE`. iOS covers the app-switcher
+   preview through the existing scene overlay.
 2. **Developer profile** (ADR-0095 / issue #87): one UI-neutral closed
    capability manifest feeds both `system.capabilities` and the opt-in
    standalone Dioxus viewer; confirmation declarations, build feature guards,
