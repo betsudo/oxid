@@ -956,9 +956,9 @@ where
                     options.remote_proving_material.clone(),
                     cost_model,
                     &cancellation,
+                    request.diagnostics(),
                 )
                 .await?;
-                let _metrics = outcome.metrics;
                 outcome.transaction
             }
             MidnightProvingMode::Remote { proof_server_url } => {
