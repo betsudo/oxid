@@ -408,6 +408,15 @@ pub(super) fn wallet_dust_status(
                 ("Waiting for Midnight", "syncing")
             }
         }
+        Some(DustSettlement::Degraded)
+            if settlement.registration.as_ref().is_some_and(|registration| {
+                registration.authorization_phase
+                    == oxid_wallet_application::WalletDustRegistrationSettlementAuthorizationPhase::Submitting
+                    && registration.transaction_id.is_none()
+            }) =>
+        {
+            ("Registration outcome unknown", "stalled")
+        }
         Some(
             DustSettlement::Cancelled
             | DustSettlement::Offline

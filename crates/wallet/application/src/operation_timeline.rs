@@ -269,6 +269,7 @@ pub enum WalletDustRegistrationTimelineCode {
     Prepared,
     AuthorizationSucceeded,
     AuthorizationRejected,
+    SubmissionCancelledBeforeBroadcast,
     SubmissionAccepted,
     FinalityObserved,
     ReconciliationPending,

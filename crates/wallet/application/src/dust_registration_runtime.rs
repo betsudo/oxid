@@ -556,6 +556,10 @@ fn event_identity(
         | WalletDustRegistrationSettlementEvent::AuthorizationRequested { identity, .. }
         | WalletDustRegistrationSettlementEvent::AuthorizationSucceeded { identity, .. }
         | WalletDustRegistrationSettlementEvent::AuthorizationRejected { identity, .. }
+        | WalletDustRegistrationSettlementEvent::SubmissionCancelledBeforeBroadcast {
+            identity,
+            ..
+        }
         | WalletDustRegistrationSettlementEvent::SubmissionAccepted { identity, .. }
         | WalletDustRegistrationSettlementEvent::FinalityObserved { identity, .. }
         | WalletDustRegistrationSettlementEvent::RegistrationReconciled { identity, .. }
@@ -592,6 +596,9 @@ const fn event_code(
         }
         WalletDustRegistrationSettlementEvent::AuthorizationRejected { .. } => {
             WalletDustRegistrationTimelineCode::AuthorizationRejected
+        }
+        WalletDustRegistrationSettlementEvent::SubmissionCancelledBeforeBroadcast { .. } => {
+            WalletDustRegistrationTimelineCode::SubmissionCancelledBeforeBroadcast
         }
         WalletDustRegistrationSettlementEvent::SubmissionAccepted { .. } => {
             WalletDustRegistrationTimelineCode::SubmissionAccepted

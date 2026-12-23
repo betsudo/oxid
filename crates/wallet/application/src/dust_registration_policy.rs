@@ -193,6 +193,11 @@ pub enum WalletDustRegistrationSettlementEvent {
         identity: WalletDustRegistrationSettlementIdentity,
         draft_id: WalletTransactionDraftId,
     },
+    /// Exact executor evidence that the approved draft stopped before broadcast.
+    SubmissionCancelledBeforeBroadcast {
+        identity: WalletDustRegistrationSettlementIdentity,
+        draft_id: WalletTransactionDraftId,
+    },
     SubmissionAccepted {
         identity: WalletDustRegistrationSettlementIdentity,
         draft_id: WalletTransactionDraftId,
@@ -546,6 +551,16 @@ pub fn reduce_wallet_dust_registration_settlement(
                 effective_state(projection),
                 WalletDustRegistrationSettlementState::AwaitingAuthorization
             ) && has_draft(projection, &draft_id) =>
+        {
+            next.registration = next.abandoned_registration.take();
+            set_effective_state(&mut next, latest_eligibility_state(projection));
+        }
+        WalletDustRegistrationSettlementEvent::SubmissionCancelledBeforeBroadcast {
+            draft_id,
+            ..
+        } if effective_state(projection) == State::Submitting
+            && has_draft(projection, &draft_id)
+            && !has_submitted_registration(projection) =>
         {
             next.registration = next.abandoned_registration.take();
             set_effective_state(&mut next, latest_eligibility_state(projection));
@@ -949,6 +964,10 @@ fn event_identity(
         | WalletDustRegistrationSettlementEvent::AuthorizationRequested { identity, .. }
         | WalletDustRegistrationSettlementEvent::AuthorizationSucceeded { identity, .. }
         | WalletDustRegistrationSettlementEvent::AuthorizationRejected { identity, .. }
+        | WalletDustRegistrationSettlementEvent::SubmissionCancelledBeforeBroadcast {
+            identity,
+            ..
+        }
         | WalletDustRegistrationSettlementEvent::SubmissionAccepted { identity, .. }
         | WalletDustRegistrationSettlementEvent::FinalityObserved { identity, .. }
         | WalletDustRegistrationSettlementEvent::RegistrationReconciled { identity, .. }

@@ -161,6 +161,9 @@ const fn dust_registration_code_label(code: WalletDustRegistrationTimelineCode) 
         WalletDustRegistrationTimelineCode::Prepared => "prepared",
         WalletDustRegistrationTimelineCode::AuthorizationSucceeded => "authorization succeeded",
         WalletDustRegistrationTimelineCode::AuthorizationRejected => "authorization rejected",
+        WalletDustRegistrationTimelineCode::SubmissionCancelledBeforeBroadcast => {
+            "submission cancelled before broadcast"
+        }
         WalletDustRegistrationTimelineCode::SubmissionAccepted => "submission accepted",
         WalletDustRegistrationTimelineCode::FinalityObserved => "finality observed",
         WalletDustRegistrationTimelineCode::ReconciliationPending => "reconciliation pending",
