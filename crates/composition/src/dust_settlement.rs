@@ -1376,6 +1376,20 @@ impl ComposedDustRegistrationExecutor {
         &self,
         identity: &WalletDustRegistrationSettlementIdentity,
     ) -> Result<SelectedWalletRealmProjection, WalletDustRegistrationExecutorFailure> {
+        let (bound, current) = self.selected_in_scope(identity)?;
+        if current.revision != bound.revision {
+            return Err(WalletDustRegistrationExecutorFailure::Degraded);
+        }
+        Ok(bound)
+    }
+
+    fn selected_in_scope(
+        &self,
+        identity: &WalletDustRegistrationSettlementIdentity,
+    ) -> Result<
+        (SelectedWalletRealmProjection, SelectedWalletRealmProjection),
+        WalletDustRegistrationExecutorFailure,
+    > {
         let bound = self
             .retained
             .lock()
@@ -1392,13 +1406,10 @@ impl ComposedDustRegistrationExecutor {
                 profile_id: identity.profile.as_str().to_owned(),
             })
             .map_err(|_| WalletDustRegistrationExecutorFailure::Unavailable)?;
-        if current.identity != bound.identity
-            || current.generation != bound.generation
-            || current.revision != bound.revision
-        {
+        if settlement_identity(&current) != *identity {
             return Err(WalletDustRegistrationExecutorFailure::Degraded);
         }
-        Ok(bound)
+        Ok((bound, current))
     }
 
     fn next_revision(&self) -> Result<u64, WalletDustRegistrationExecutorFailure> {
@@ -1519,7 +1530,7 @@ impl ComposedDustRegistrationExecutor {
     {
         #[cfg(all(target_os = "android", debug_assertions))]
         eprintln!("oxid_dust_registration authorization_started");
-        self.validate_bound(&identity)?;
+        self.selected_in_scope(&identity)?;
         let (preview, confirmation) = {
             let mut retained = self
                 .retained
@@ -1594,7 +1605,10 @@ impl ComposedDustRegistrationExecutor {
         draft_id: WalletTransactionDraftId,
     ) -> Result<WalletDustRegistrationOperationCompletion, WalletDustRegistrationExecutorFailure>
     {
-        self.validate_bound(&identity)?;
+        // Sync observations may advance during native authorization. Keep
+        // the authority generation fixed; the native adapter rechecks the
+        // exact signed inputs after its separate submission approval.
+        self.selected_in_scope(&identity)?;
         // A restored approval has no in-memory signing intent. Its exact
         // journal can be read without reserving a new broadcast checkpoint.
         if self
@@ -1832,7 +1846,7 @@ impl ComposedDustRegistrationExecutor {
         transaction_id: ChainTransactionId,
     ) -> Result<WalletDustRegistrationOperationCompletion, WalletDustRegistrationExecutorFailure>
     {
-        self.validate_bound(&identity)?;
+        self.selected_in_scope(&identity)?;
         let (draft_id, finality_observed) = {
             let retained = self
                 .retained
@@ -1866,7 +1880,12 @@ impl ComposedDustRegistrationExecutor {
             })
             .await;
         let status = match status {
-            Ok(status) if status.state == "included" && !finality_observed => {
+            Ok(status)
+                if status.draft_id == draft_id
+                    && status.transaction_id.as_deref() == Some(transaction_id.as_str())
+                    && status.state == "included"
+                    && !finality_observed =>
+            {
                 let revision = self.next_chain_observation_revision()?;
                 self.retained
                     .lock()
@@ -1885,15 +1904,13 @@ impl ComposedDustRegistrationExecutor {
                 .reconcile
                 .execute(ReconcileWalletDustRegistrationSubmissionCommand {
                     profile_id: identity.profile.as_str().to_owned(),
-                    draft_id,
+                    draft_id: draft_id.clone(),
                 })
                 .await
                 .map_err(map_registration_failure)?,
         };
-        if status
-            .transaction_id
-            .as_deref()
-            .is_some_and(|id| id != transaction_id.as_str())
+        if status.draft_id != draft_id
+            || status.transaction_id.as_deref() != Some(transaction_id.as_str())
         {
             return Err(WalletDustRegistrationExecutorFailure::Degraded);
         }
@@ -1919,7 +1936,7 @@ impl ComposedDustRegistrationExecutor {
         transaction_id: ChainTransactionId,
     ) -> Result<WalletDustRegistrationOperationCompletion, WalletDustRegistrationExecutorFailure>
     {
-        let previous = self.validate_bound(&identity)?;
+        let (_, previous) = self.selected_in_scope(&identity)?;
         let after_observation_revision = self.current_chain_observation_revision()?;
         let current_dust = self.dust_status.execute(WalletDustSyncCommand {
             profile_id: identity.profile.as_str().to_owned(),

@@ -33,6 +33,7 @@ struct FakeServices {
     submit_unknown: Mutex<bool>,
     submit_timeout: Mutex<bool>,
     submit_delay: Mutex<Option<Duration>>,
+    authorization_observation: Mutex<Option<bool>>,
     submit_rejected: Mutex<bool>,
     registration_already_current: Mutex<bool>,
     registration_prepare_failure: Mutex<Option<WalletDustRegistrationPortError>>,
@@ -51,6 +52,7 @@ impl FakeServices {
             submit_unknown: Mutex::new(false),
             submit_timeout: Mutex::new(false),
             submit_delay: Mutex::new(None),
+            authorization_observation: Mutex::new(None),
             submit_rejected: Mutex::new(false),
             registration_already_current: Mutex::new(false),
             registration_prepare_failure: Mutex::new(None),
@@ -216,6 +218,13 @@ impl AuthorizeWalletDustRegistrationUseCase for FakeServices {
             assert_eq!(command.draft_id, "dustreg_test");
             assert_eq!(command.authorization_challenge, "dustauth_test");
             assert!(command.confirmation.confirmed);
+            if let Some(change_authority) = *self.authorization_observation.lock().unwrap() {
+                let mut selected = self.selected.lock().unwrap();
+                selected.revision += 1;
+                if change_authority {
+                    selected.generation += 1;
+                }
+            }
             Ok(self.preview(true))
         })
     }
@@ -905,6 +914,35 @@ fn declined_authorization_performs_no_protected_or_chain_operation() {
         oxid_wallet_application::WalletDustRegistrationSettlementState::ActionRequired
     );
     assert_eq!(*fake.calls.lock().unwrap(), ["prepare"]);
+}
+
+#[test]
+fn approval_survives_a_sync_revision_but_not_an_authority_change() {
+    use oxid_wallet_application::WalletDustRegistrationSettlementState as State;
+
+    for change_authority in [false, true] {
+        let fake = Arc::new(FakeServices::new());
+        let capability = capability(&fake);
+        block_on(capability.refresh("profile_test".to_owned())).unwrap();
+        *fake.authorization_observation.lock().unwrap() = Some(change_authority);
+
+        let result = block_on(capability.authorize(confirmation(true)));
+        if change_authority {
+            assert!(result.is_err());
+            assert!(!fake.calls.lock().unwrap().contains(&"submit"));
+        } else {
+            assert_eq!(result.unwrap().state, State::Ready);
+            assert_eq!(
+                fake.calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|call| **call == "submit")
+                    .count(),
+                1,
+            );
+        }
+    }
 }
 
 #[test]

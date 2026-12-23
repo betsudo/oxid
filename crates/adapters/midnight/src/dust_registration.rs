@@ -373,8 +373,10 @@ where
                 .source
                 .spendable_account(profile_id, &network)
                 .map_err(map_transaction_error)?;
-            if spendable.account.account_id() != retained.preview.account_id()
+            if spendable.account.network_id() != &selected
+                || spendable.account.account_id() != retained.preview.account_id()
                 || spendable.account.account_index() != retained.account_index
+                || !registration_inputs_are_current(&retained.unsigned_intent, &spendable.utxos)
             {
                 return Err(WalletDustRegistrationPortError::DraftConflict);
             }
@@ -478,6 +480,24 @@ where
                 if request.now.value() >= retained.preview.expires_at().value() {
                     expire_retained(retained);
                     return Err(WalletDustRegistrationPortError::DraftExpired);
+                }
+                let selected = self.selected(profile_id).map_err(map_account_error)?;
+                if &selected != retained.preview.network_id() {
+                    return Err(WalletDustRegistrationPortError::DraftConflict);
+                }
+                let network = network_by_id(&selected)
+                    .map_err(map_account_error)?
+                    .ok_or(WalletDustRegistrationPortError::InvalidChainState)?;
+                let current = self
+                    .source
+                    .spendable_account(profile_id, &network)
+                    .map_err(map_transaction_error)?;
+                if current.account.network_id() != &selected
+                    || current.account.account_id() != retained.preview.account_id()
+                    || current.account.account_index() != retained.account_index
+                    || !registration_inputs_are_current(&retained.unsigned_intent, &current.utxos)
+                {
+                    return Err(WalletDustRegistrationPortError::DraftConflict);
                 }
                 let transaction = retained
                     .signed_transaction
@@ -890,6 +910,33 @@ fn registration_challenge(
         hex::encode(digest.finalize())
     ))
     .map_err(|_| WalletDustRegistrationPortError::InvalidData)
+}
+
+fn registration_inputs_are_current(
+    intent: &LedgerIntent,
+    current: &[MidnightSpendableUtxo],
+) -> bool {
+    let eligible: Vec<_> = current
+        .iter()
+        .filter(|utxo| !utxo.registered_for_dust_generation)
+        .collect();
+    let inputs = [
+        intent.guaranteed_unshielded_offer.as_ref(),
+        intent.fallible_unshielded_offer.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|offer| offer.inputs.iter())
+    .collect::<Vec<_>>();
+    !inputs.is_empty()
+        && inputs.len() == eligible.len()
+        && inputs.into_iter().all(|input| {
+            eligible.iter().any(|utxo| {
+                utxo.intent_hash == input.intent_hash.0.0
+                    && utxo.output_index == input.output_no
+                    && utxo.value == input.value
+            })
+        })
 }
 
 fn registration_fingerprint(
@@ -1576,6 +1623,49 @@ mod tests {
             generated_dust(&utxo(2, 1, Some(1_000_001), false), 1_000_001, &context),
             Ok(0)
         );
+    }
+
+    #[test]
+    fn registration_accepts_refreshed_inputs_only_when_the_authorized_set_is_unchanged() {
+        let context = MidnightRegistrationContext {
+            timestamp: Timestamp::from_secs(100),
+            parameters: INITIAL_PARAMETERS,
+        };
+        let night_key = SignatureVerifyingKey::Schnorr(
+            midnight_base_crypto::schnorr::SigningKey::from_bytes(&[3; 32])
+                .unwrap()
+                .verifying_key(),
+        );
+        let first = utxo(5_000_000_000, 1, Some(0), false);
+        let second = utxo(1_000_000_000, 2, Some(0), false);
+        let plan = plan_registration(
+            &ChainNetworkId::parse("undeployed").unwrap(),
+            night_key,
+            DustPublicKey::from(midnight_ledger::dust::DustSecretKey::derive_secret_key(
+                &[4; 32],
+            )),
+            vec![first.clone(), second.clone()],
+            &context,
+            3_700,
+        )
+        .unwrap();
+
+        assert!(registration_inputs_are_current(
+            &plan.intent,
+            &[second.clone(), first.clone()]
+        ));
+        assert!(!registration_inputs_are_current(
+            &plan.intent,
+            std::slice::from_ref(&first)
+        ));
+        assert!(!registration_inputs_are_current(
+            &plan.intent,
+            &[first.clone(), utxo(second.value, 3, Some(0), false)],
+        ));
+        assert!(!registration_inputs_are_current(
+            &plan.intent,
+            &[first, utxo(second.value, 2, Some(0), true)],
+        ));
     }
 
     #[test]
