@@ -158,6 +158,28 @@ impl PrepareWalletDustRegistrationUseCase for FakeServices {
 }
 
 #[test]
+fn protected_registration_waits_for_account_derivation_then_offers_review() {
+    use oxid_wallet_application::WalletDustRegistrationPreparationBlocker as Blocker;
+    use oxid_wallet_application::WalletDustRegistrationSettlementState as State;
+
+    let fake = Arc::new(FakeServices::new());
+    let capability = capability(&fake);
+    *fake.registration_prepare_failure.lock().unwrap() =
+        Some(WalletDustRegistrationPortError::AccountNotDerived);
+
+    let waiting = block_on(capability.refresh("profile_test".to_owned())).unwrap();
+    assert_eq!(waiting.state, State::ActionRequired);
+    assert_eq!(waiting.preparation_blocker(), Some(Blocker::InputsSettling));
+
+    *fake.registration_prepare_failure.lock().unwrap() = None;
+    fake.selected.lock().unwrap().revision += 1;
+    let review = block_on(capability.refresh("profile_test".to_owned())).unwrap();
+    assert_eq!(review.state, State::AwaitingAuthorization);
+    assert_eq!(review.preparation_blocker(), None);
+    assert_eq!(*fake.calls.lock().unwrap(), ["prepare", "prepare"]);
+}
+
+#[test]
 fn missing_or_locked_custody_is_not_flattened_into_generic_degradation() {
     for (port_failure, expected) in [
         (
@@ -1072,6 +1094,55 @@ fn restart_reconciles_public_transaction_without_reauthorization_or_resubmission
 }
 
 #[test]
+fn restart_recovers_included_submission_with_no_settlement_transaction_id() {
+    use oxid_wallet_application::{
+        WalletDustRegistrationSettlementAuthorizationPhase as Phase,
+        WalletDustRegistrationSettlementState as State,
+    };
+
+    let fake = Arc::new(FakeServices::new());
+    let preparation = capability(&fake);
+    let review = block_on(preparation.refresh("profile_test".to_owned())).unwrap();
+    let mut record = WalletDustRegistrationRecoveryRecord::from_projection(&review).unwrap();
+    record.state = State::Submitting;
+    let registration = record.registration.as_mut().unwrap();
+    registration.authorization_phase = Phase::Submitting;
+    assert!(registration.transaction_id.is_none());
+    let store: Arc<dyn WalletDustRegistrationRecoveryStore> =
+        Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
+    store.save(record).unwrap();
+    *fake.status_state.lock().unwrap() = "included".to_owned();
+    fake.calls.lock().unwrap().clear();
+
+    fake.selected.lock().unwrap().revision += 1;
+    let restarted = capability_with_store(&fake, Arc::clone(&store));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let result = restarted.refresh("profile_test".to_owned()).await.unwrap();
+        assert_eq!(result.state, State::Ready);
+        tokio::time::timeout(Duration::from_secs(2), restarted.ensure_latest_persisted())
+            .await
+            .expect("journal reconciliation must not pin the recovery store")
+            .unwrap();
+    });
+    drop(restarted);
+    assert_eq!(
+        capability_with_store(&fake, store)
+            .projection()
+            .unwrap()
+            .state,
+        State::Ready
+    );
+    let calls = fake.calls.lock().unwrap();
+    assert!(calls.contains(&"status"));
+    assert!(!calls.contains(&"authorize"));
+    assert!(!calls.contains(&"submit"));
+}
+
+#[test]
 fn unavailable_recovery_store_keeps_wallet_available_but_blocks_broadcast() {
     let fake = Arc::new(FakeServices::new());
     let capability = capability_with_store(&fake, Arc::new(UnavailableRecoveryStore));
@@ -1189,8 +1260,8 @@ fn later_projection_cannot_replace_the_submission_checkpoint_before_verification
     let persistence =
         RecoveryPersistence::spawn(store.clone(), Arc::new(AtomicBool::new(false))).unwrap();
 
-    persistence.enqueue(submitting);
-    persistence.enqueue(later);
+    persistence.enqueue(submitting, true);
+    persistence.enqueue(later, false);
 
     let submission_generation = block_on(persistence.await_submission())
         .expect("the exact submission checkpoint must be pinned");
@@ -1218,17 +1289,17 @@ fn invalid_projection_cannot_acknowledge_a_previous_durable_record() {
         RecoveryPersistence::spawn(store.clone(), Arc::new(AtomicBool::new(false))).unwrap();
     let (sink, observer) = watch::channel(valid.clone());
 
-    persistence.publish_projection(&sink, valid.clone());
+    persistence.publish_projection(&sink, valid.clone(), false);
     assert!(block_on(persistence.await_latest()));
     let durable = store.load().unwrap().unwrap();
 
-    persistence.publish_projection(&sink, invalid.clone());
+    persistence.publish_projection(&sink, invalid.clone(), false);
     assert_eq!(*observer.borrow(), invalid);
     assert!(!block_on(persistence.await_latest()));
     assert_eq!(block_on(persistence.await_submission()), None);
     assert_eq!(store.load().unwrap(), Some(durable));
 
-    persistence.publish_projection(&sink, valid);
+    persistence.publish_projection(&sink, valid, false);
     assert!(block_on(persistence.await_latest()));
 }
 
@@ -1251,8 +1322,8 @@ fn stale_projection_cannot_overwrite_a_newer_submission_checkpoint_after_release
     let persistence =
         RecoveryPersistence::spawn(store.clone(), Arc::new(AtomicBool::new(false))).unwrap();
 
-    persistence.enqueue(stale);
-    persistence.enqueue(submitting);
+    persistence.enqueue(stale, false);
+    persistence.enqueue(submitting, true);
 
     let submission_generation = block_on(persistence.await_submission())
         .expect("the newer submission checkpoint must be pinned");
@@ -1261,6 +1332,47 @@ fn stale_projection_cannot_overwrite_a_newer_submission_checkpoint_after_release
     assert_eq!(
         store.load().unwrap().unwrap().state,
         oxid_wallet_application::WalletDustRegistrationSettlementState::Submitting
+    );
+}
+
+#[test]
+fn observing_the_same_approved_draft_does_not_park_its_submission_barrier() {
+    use oxid_wallet_application::{
+        WalletDustRegistrationSettlementAuthorizationPhase as Authorization,
+        WalletDustRegistrationSettlementState as State,
+    };
+
+    let fake = Arc::new(FakeServices::new());
+    let capability = capability(&fake);
+    let projection = block_on(capability.refresh("profile_test".to_owned())).unwrap();
+    let mut record = WalletDustRegistrationRecoveryRecord::from_projection(&projection).unwrap();
+    record.state = State::Submitting;
+    record.registration.as_mut().unwrap().authorization_phase = Authorization::Submitting;
+    let mut refreshed = record.clone();
+    refreshed.eligibility_revision += 1;
+    let store = Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
+    let persistence = RecoveryPersistence::spawn(store, Arc::new(AtomicBool::new(false))).unwrap();
+
+    persistence.enqueue(record, true);
+    let pinned = block_on(persistence.await_submission()).expect("initial submission persisted");
+    persistence.enqueue(refreshed, true);
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let waiter_persistence = persistence.clone();
+    let waiter = std::thread::spawn(move || {
+        let generation = block_on(waiter_persistence.await_submission()).unwrap();
+        let _ = sender.send(generation);
+        waiter_persistence.release_submission(generation);
+    });
+    let result = receiver.recv_timeout(Duration::from_millis(500));
+    if result.is_err() {
+        // Let a regressed waiter exit too, so the test leaves no blocked worker.
+        persistence.release_submission(pinned);
+    }
+    waiter.join().unwrap();
+    assert_eq!(
+        result.expect("same-draft refresh parked the submit waiter"),
+        pinned
     );
 }
 
@@ -1289,15 +1401,15 @@ fn each_submission_waiter_releases_the_generation_the_worker_pinned() {
     let store = Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
     let persistence = RecoveryPersistence::spawn(store, Arc::new(AtomicBool::new(false))).unwrap();
 
-    persistence.enqueue(first);
+    persistence.enqueue(first, true);
     let first_generation = block_on(persistence.await_submission())
         .expect("the first submission checkpoint must be pinned");
-    persistence.enqueue(second);
+    persistence.enqueue(second, true);
     persistence.release_submission(first_generation);
     let second_generation = block_on(persistence.await_submission())
         .expect("the second submission checkpoint must be pinned");
     assert!(second_generation > first_generation);
-    persistence.enqueue(later);
+    persistence.enqueue(later, false);
     persistence.release_submission(second_generation);
     assert!(block_on(persistence.await_latest()));
 }

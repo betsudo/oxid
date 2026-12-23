@@ -332,9 +332,15 @@ pub struct LiveMidnightAccountSource<C> {
     transport: std::sync::Arc<dyn MidnightIndexerTransport>,
     checkpoints: std::sync::Arc<dyn MidnightAccountCheckpointStore>,
     cached: std::sync::Mutex<HashMap<WalletProfileId, WalletAccountSnapshot>>,
+    refreshes: std::sync::Mutex<HashMap<WalletProfileId, AccountRefresh>>,
     indexer_snapshots: std::sync::Mutex<HashMap<WalletProfileId, IndexerSnapshot>>,
     derived_accounts: std::sync::Mutex<HashMap<WalletProfileId, DerivedChainAccount>>,
     spendable_utxos: std::sync::Mutex<HashMap<WalletProfileId, Vec<MidnightSpendableUtxo>>>,
+}
+
+struct AccountRefresh {
+    address: ChainAddress,
+    lease: std::sync::Weak<()>,
 }
 
 impl<C> LiveMidnightAccountSource<C> {
@@ -389,6 +395,7 @@ impl<C> LiveMidnightAccountSource<C> {
             transport,
             checkpoints,
             cached: std::sync::Mutex::new(HashMap::new()),
+            refreshes: std::sync::Mutex::new(HashMap::new()),
             indexer_snapshots: std::sync::Mutex::new(HashMap::new()),
             derived_accounts: std::sync::Mutex::new(HashMap::new()),
             spendable_utxos: std::sync::Mutex::new(HashMap::new()),
@@ -453,6 +460,34 @@ impl<C> LiveMidnightAccountSource<C> {
             sync,
             snapshot.transactions().to_vec(),
         )
+    }
+
+    // The refresh lifetime follows the requesting futures. Dropping a timed-out
+    // future releases its lease without replacing the last consistent snapshot.
+    fn begin_refresh(
+        &self,
+        profile_id: &WalletProfileId,
+        address: &ChainAddress,
+    ) -> Result<std::sync::Arc<()>, WalletAccountPortError> {
+        let mut refreshes = self
+            .refreshes
+            .lock()
+            .map_err(|_| WalletAccountPortError::Unavailable)?;
+        if let Some(refresh) = refreshes.get(profile_id)
+            && &refresh.address == address
+            && let Some(active) = refresh.lease.upgrade()
+        {
+            return Ok(active);
+        }
+        let lease = std::sync::Arc::new(());
+        refreshes.insert(
+            profile_id.clone(),
+            AccountRefresh {
+                address: address.clone(),
+                lease: std::sync::Arc::downgrade(&lease),
+            },
+        );
+        Ok(lease)
     }
 
     fn store(
@@ -579,7 +614,7 @@ where
         self.ensure_network(network)?;
         let (expected_account_id, expected_address, expected_addresses) =
             self.active_account(profile_id)?;
-        if let Some(snapshot) = self
+        let cached = self
             .cached
             .lock()
             .map_err(|_| WalletAccountPortError::Unavailable)?
@@ -588,18 +623,42 @@ where
             .filter(|snapshot| {
                 snapshot.account_id() == Some(&expected_account_id)
                     && snapshot.addresses() == expected_addresses
-            })
-        {
-            return Ok(snapshot);
+            });
+        let snapshot = match cached {
+            Some(snapshot) => snapshot,
+            None => self
+                .hydrate_checkpoint(
+                    profile_id,
+                    network,
+                    expected_account_id,
+                    expected_address.clone(),
+                    expected_addresses,
+                )?
+                .map_or_else(|| self.initial_snapshot(profile_id, network), Ok)?,
+        };
+        let refreshing = self
+            .refreshes
+            .lock()
+            .map_err(|_| WalletAccountPortError::Unavailable)?
+            .get(profile_id)
+            .is_some_and(|refresh| {
+                refresh.address == expected_address && refresh.lease.strong_count() != 0
+            });
+        if refreshing {
+            Ok(self.replace_sync_status(
+                &snapshot,
+                snapshot.source(),
+                WalletSyncStatus::new(
+                    WalletSyncState::Syncing,
+                    snapshot.sync().current_cursor(),
+                    snapshot.sync().target_cursor(),
+                    snapshot.sync().chain_tip_height(),
+                    snapshot.sync().updated_at(),
+                ),
+            ))
+        } else {
+            Ok(snapshot)
         }
-        self.hydrate_checkpoint(
-            profile_id,
-            network,
-            expected_account_id,
-            expected_address,
-            expected_addresses,
-        )?
-        .map_or_else(|| self.initial_snapshot(profile_id, network), Ok)
     }
 
     fn sync<'a>(
@@ -610,28 +669,16 @@ where
         Box::pin(async move {
             self.ensure_network(network)?;
             let previous = self.account(profile_id, network)?;
-            let syncing = self.replace_sync_status(
-                &previous,
-                previous.source(),
-                WalletSyncStatus::new(
-                    WalletSyncState::Syncing,
-                    previous.sync().current_cursor(),
-                    previous.sync().target_cursor(),
-                    previous.sync().chain_tip_height(),
-                    previous.sync().updated_at(),
-                ),
-            );
-            self.store(profile_id.clone(), syncing)?;
-            self.spendable_utxos
-                .lock()
-                .map_err(|_| WalletAccountPortError::Unavailable)?
-                .remove(profile_id);
-
             let address = previous
                 .addresses()
                 .first()
                 .ok_or(WalletAccountPortError::InvalidData)?
                 .clone();
+            let _refresh = self.begin_refresh(profile_id, &address)?;
+            self.spendable_utxos
+                .lock()
+                .map_err(|_| WalletAccountPortError::Unavailable)?
+                .remove(profile_id);
 
             let checkpoint = self
                 .indexer_snapshots
@@ -2304,6 +2351,65 @@ mod tests {
             .expect("cached account is readable");
         assert_eq!(cached.source(), WalletAccountSource::Cached);
         assert_eq!(cached.balances(), live.balances());
+    }
+
+    #[test]
+    fn dropping_account_refresh_releases_syncing_without_discarding_cached_state() {
+        struct InterruptibleTransport(Mutex<VecDeque<bool>>);
+
+        impl MidnightIndexerTransport for InterruptibleTransport {
+            fn snapshot<'a>(
+                &'a self,
+                _address: &'a str,
+                _checkpoint: Option<IndexerSnapshot>,
+            ) -> BoxFuture<'a, Result<IndexerSnapshot, IndexerTransportError>> {
+                let pending = self.0.lock().unwrap().pop_front().unwrap();
+                Box::pin(async move {
+                    if pending {
+                        std::future::pending().await
+                    } else {
+                        Ok(live_snapshot())
+                    }
+                })
+            }
+        }
+
+        let profile = profile();
+        let network = network();
+        let source = LiveMidnightAccountSource::with_transport(
+            network.id().clone(),
+            address(),
+            Arc::new(FixedClock),
+            Arc::new(InterruptibleTransport(Mutex::new(VecDeque::from([
+                true, true, false, true,
+            ])))),
+        );
+        source
+            .bind_derived_account(&profile, &network, &derived_account())
+            .unwrap();
+        let mut context = Context::from_waker(Waker::noop());
+        let mut first = source.sync(&profile, &network);
+        let mut second = source.sync(&profile, &network);
+        assert!(first.as_mut().poll(&mut context).is_pending());
+        assert!(second.as_mut().poll(&mut context).is_pending());
+
+        drop(first);
+        assert_eq!(
+            source.account(&profile, &network).unwrap().sync().state(),
+            WalletSyncState::Syncing
+        );
+        drop(second);
+        assert_eq!(
+            source.account(&profile, &network).unwrap().sync().state(),
+            WalletSyncState::NeverSynced
+        );
+
+        resolve(source.sync(&profile, &network)).unwrap();
+        let cached = source.account(&profile, &network).unwrap();
+        let mut refresh = source.sync(&profile, &network);
+        assert!(refresh.as_mut().poll(&mut context).is_pending());
+        drop(refresh);
+        assert_eq!(source.account(&profile, &network).unwrap(), cached);
     }
 
     #[test]

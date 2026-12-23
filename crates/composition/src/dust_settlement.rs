@@ -30,10 +30,20 @@ struct RecoveryPersistenceJob {
     record: WalletDustRegistrationRecoveryRecord,
 }
 
+#[derive(PartialEq, Eq)]
+struct SubmissionBarrierScope {
+    profile_id: String,
+    realm_id: String,
+    realm_generation: u64,
+    draft_id: String,
+    eligible: bool,
+}
+
 #[derive(Default)]
 struct PendingRecoveryPersistence {
     latest: Option<RecoveryPersistenceJob>,
     submission: Option<RecoveryPersistenceJob>,
+    submission_scope: Option<(SubmissionBarrierScope, u64)>,
 }
 
 struct RecoveryPersistenceState {
@@ -172,11 +182,12 @@ impl RecoveryPersistence {
         &self,
         sink: &watch::Sender<WalletDustRegistrationSettlementProjection>,
         projection: WalletDustRegistrationSettlementProjection,
+        submission_barrier: bool,
     ) {
         let record = WalletDustRegistrationRecoveryRecord::from_projection(&projection);
         sink.send_replace(projection);
         match record {
-            Ok(record) => self.enqueue(record),
+            Ok(record) => self.enqueue(record, submission_barrier),
             Err(_) => self.reject_current(
                 self.state
                     .pending
@@ -186,15 +197,53 @@ impl RecoveryPersistence {
         }
     }
 
-    fn enqueue(&self, record: WalletDustRegistrationRecoveryRecord) {
-        let submission_barrier = matches!(
-            record.state,
-            oxid_wallet_application::WalletDustRegistrationSettlementState::Submitting
-        );
+    fn enqueue(&self, record: WalletDustRegistrationRecoveryRecord, submission_barrier: bool) {
+        let scope = if submission_barrier {
+            record
+                .registration
+                .as_ref()
+                .map(|registration| SubmissionBarrierScope {
+                    profile_id: record.profile_id.clone(),
+                    realm_id: record.realm_id.clone(),
+                    realm_generation: record.generation,
+                    draft_id: registration.draft_id.clone(),
+                    eligible: record.eligible,
+                })
+        } else {
+            None
+        };
         let mut pending = match self.state.pending.lock() {
             Ok(pending) => pending,
             Err(poisoned) => return self.reject_current(poisoned.into_inner()),
         };
+        // The worker pins the durable checkpoint until its submitter releases
+        // it. An eligibility refresh for that same approval cannot replace the
+        // submission barrier with a later generation waiting behind the pin.
+        if let Some(scope) = scope.as_ref()
+            && pending
+                .submission_scope
+                .as_ref()
+                .is_some_and(|(active, generation)| {
+                    active == scope
+                        && self
+                            .state
+                            .required_submission_generation
+                            .load(Ordering::Acquire)
+                            == *generation
+                        && self
+                            .state
+                            .failed_submission_generation
+                            .load(Ordering::Acquire)
+                            < *generation
+                        && self
+                            .state
+                            .released_submission_generation
+                            .load(Ordering::Acquire)
+                            < *generation
+                })
+        {
+            return;
+        }
         let generation = self
             .state
             .next_generation
@@ -206,6 +255,7 @@ impl RecoveryPersistence {
             record,
         };
         if submission_barrier {
+            pending.submission_scope = scope.map(|scope| (scope, generation));
             self.state
                 .required_submission_generation
                 .fetch_max(generation, Ordering::AcqRel);
@@ -639,9 +689,15 @@ impl WalletDustSettlementCapability {
         let (projections, _) = watch::channel(initial.clone());
         let projection_sink = projections.clone();
         let observer_persistence = persistence.clone();
+        let observer_executor = executor.clone();
         let observer: oxid_wallet_application::WalletDustRegistrationProjectionObserver =
             Arc::new(move |projection| {
-                observer_persistence.publish_projection(&projection_sink, projection);
+                let submission_barrier = observer_executor.has_live_submission(&projection);
+                observer_persistence.publish_projection(
+                    &projection_sink,
+                    projection,
+                    submission_barrier,
+                );
             });
         let driver = match restored {
             Some(runtime) => {
@@ -1206,6 +1262,31 @@ impl ComposedDustRegistrationExecutor {
         Ok(())
     }
 
+    fn has_live_submission(&self, projection: &WalletDustRegistrationSettlementProjection) -> bool {
+        if projection.state
+            != oxid_wallet_application::WalletDustRegistrationSettlementState::Submitting
+        {
+            return false;
+        }
+        let (Some(identity), Some(registration)) = (
+            projection.identity.as_ref(),
+            projection.registration.as_ref(),
+        ) else {
+            return false;
+        };
+        // A restored draft can reconcile the journal without a signing preview.
+        // Only a matching live authorization can reserve the broadcast barrier.
+        self.retained.lock().is_ok_and(|retained| {
+            retained
+                .bound
+                .as_ref()
+                .is_some_and(|bound| settlement_identity(bound) == *identity)
+                && retained.preview.as_ref().is_some_and(|preview| {
+                    preview.submission_ready && preview.draft_id == registration.draft_id.as_str()
+                })
+        })
+    }
+
     fn bound_revision(&self) -> Result<u64, WalletDustSettlementError> {
         self.retained
             .lock()
@@ -1381,7 +1462,8 @@ impl ComposedDustRegistrationExecutor {
                 ));
             }
             Err(oxid_wallet_application::WalletDustRegistrationError::Operation(
-                oxid_wallet_application::WalletDustRegistrationPortError::AccountNotSynchronized
+                oxid_wallet_application::WalletDustRegistrationPortError::AccountNotDerived
+                | oxid_wallet_application::WalletDustRegistrationPortError::AccountNotSynchronized
                 | oxid_wallet_application::WalletDustRegistrationPortError::NoEligibleNight
                 | oxid_wallet_application::WalletDustRegistrationPortError::InsufficientRegistrationAllowance,
             )) => {
@@ -1494,13 +1576,8 @@ impl ComposedDustRegistrationExecutor {
     ) -> Result<WalletDustRegistrationOperationCompletion, WalletDustRegistrationExecutorFailure>
     {
         self.validate_bound(&identity)?;
-        let Some(submission_generation) = self.persistence.await_submission().await else {
-            return Err(WalletDustRegistrationExecutorFailure::Unavailable);
-        };
-        let _persistence_guard = SubmissionPersistenceGuard {
-            generation: submission_generation,
-            persistence: self.persistence.clone(),
-        };
+        // A restored approval has no in-memory signing intent. Its exact
+        // journal can be read without reserving a new broadcast checkpoint.
         if self
             .retained
             .lock()
@@ -1519,6 +1596,13 @@ impl ComposedDustRegistrationExecutor {
                 transaction_id,
             ));
         }
+        let Some(submission_generation) = self.persistence.await_submission().await else {
+            return Err(WalletDustRegistrationExecutorFailure::Unavailable);
+        };
+        let _persistence_guard = SubmissionPersistenceGuard {
+            generation: submission_generation,
+            persistence: self.persistence.clone(),
+        };
         let preview = self
             .retained
             .lock()

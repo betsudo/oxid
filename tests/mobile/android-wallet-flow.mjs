@@ -1257,17 +1257,16 @@ try {
     }
     process.stdout.write(`${JSON.stringify({ mode, protection, receiveAddress })}\n`);
   } else {
-    const appLinkNotice =
-      "App link recognized as a credential offer. Review the request before consent.";
+    const offerReceived = "Offer received. Your one-time code is hidden.";
     const appLinkDeadline = Date.now() + 15_000;
     while (Date.now() < appLinkDeadline) {
-      if (await evaluate(`document.body.innerText.includes(${JSON.stringify(appLinkNotice)})`)) {
+      if (await evaluate(`document.body.innerText.includes(${JSON.stringify(offerReceived)})`)) {
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     const appLinkObserved = await evaluate(
-      `document.body.innerText.includes(${JSON.stringify(appLinkNotice)})`,
+      `document.body.innerText.includes(${JSON.stringify(offerReceived)})`,
     );
     if (!appLinkObserved) {
       const state = await evaluate(`(() => ({
@@ -1282,7 +1281,9 @@ try {
     await waitForButton("Dismiss identity request");
     const routed = await evaluate(`(() => ({
       credentialsPage: document.body.innerText.includes("Credentials"),
-      consentPending: document.body.innerText.includes("App link recognized as a credential offer. Review the request before consent."),
+      consentPending: document.body.innerText.includes(${JSON.stringify(offerReceived)})
+        && !document.body.innerText.includes("recognized as a credential offer")
+        && !document.querySelector("#credential-issuance-consent"),
       dismissAvailable: Boolean(${buttonExpression("Dismiss identity request")}),
     }))()`);
     if (!routed.credentialsPage || !routed.consentPending || !routed.dismissAvailable) {
