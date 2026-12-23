@@ -139,7 +139,7 @@ comparison_revision="HEAD"
 # Pull-request CI must have the protected base ref. A shallow checkout that
 # lacks it cannot prove that the ceiling has not risen.
 if [ -n "${GITHUB_BASE_REF:-}" ]; then
-  if [[ "$GITHUB_BASE_REF" != develop && ! "$GITHUB_BASE_REF" =~ ^milestone-[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  if [[ "$GITHUB_BASE_REF" != main && "$GITHUB_BASE_REF" != develop && ! "$GITHUB_BASE_REF" =~ ^milestone-[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     fail "unsupported protected delivery ref '$GITHUB_BASE_REF'."
   fi
   delivery_ref="refs/remotes/origin/$GITHUB_BASE_REF"
