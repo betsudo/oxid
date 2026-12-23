@@ -227,8 +227,6 @@ const CREDENTIAL_ISSUANCE_TERMINAL_ERROR_STATUS: &str =
     "Credential issuance terminal error: protocol unavailable";
 const CREDENTIAL_ISSUANCE_PROTOCOL_ERROR_STATUS: &str =
     "Credential issuance protocol error: protocol unavailable";
-const IMPORTED_CREDENTIAL_OFFER_NOTICE: &str =
-    "Imported credential offer loaded. Preview it before accepting.";
 const NATIVE_SHIELDED_NIGHT_TOKEN_TYPE: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 #[cfg(not(target_arch = "wasm32"))]
@@ -3366,10 +3364,6 @@ const fn html_boolean_attribute(enabled: bool) -> Option<&'static str> {
     if enabled { Some("true") } else { None }
 }
 
-const fn identity_request_dismiss_is_visible(has_notice: bool, has_raw_request: bool) -> bool {
-    has_notice && has_raw_request
-}
-
 const fn identity_request_admits_new_link(
     request_waiting: bool,
     manual_credential_review_locked: bool,
@@ -3658,15 +3652,11 @@ fn WalletApp() -> Element {
     });
     let can_go_back = navigation.read().can_go_back();
     let profile_monogram = profile_monogram(&active_profile.display_name, brand.wordmark());
-    let pending_identity_request_has_raw_uri = pending_identity_request
+    let identity_request_dismiss_visible = pending_identity_request
         .read()
         .as_ref()
         .is_some_and(PendingIdentityRequest::has_raw_uri);
     let identity_ingress_notice_snapshot = identity_ingress_notice.read().clone();
-    let identity_request_dismiss_visible = identity_request_dismiss_is_visible(
-        identity_ingress_notice_snapshot.is_some(),
-        pending_identity_request_has_raw_uri,
-    );
     let on_select_primary = move |destination| {
         navigation.write().select_primary(destination);
         header_menu.set(HeaderMenu::Closed);
@@ -3802,9 +3792,12 @@ fn WalletApp() -> Element {
                 }
             }
 
-            if let Some(message) = identity_ingress_notice_snapshot.as_deref() {
-                div { class: "identity-ingress-notice", role: "status",
-                    "{message}"
+            if identity_ingress_notice_snapshot.is_some() || identity_request_dismiss_visible {
+                div {
+                    class: if identity_ingress_notice_snapshot.is_some() { "identity-ingress-notice" } else { "identity-ingress-actions" },
+                    if let Some(message) = identity_ingress_notice_snapshot.as_deref() {
+                        span { role: "status", "{message}" }
+                    }
                     if identity_request_dismiss_visible {
                         button {
                             class: "identity-ingress-dismiss",
@@ -7012,12 +7005,6 @@ fn credential_issuance_protocol_error_for_message(message: &str) -> bool {
         })
 }
 
-fn clear_imported_credential_offer_notice(notice: &mut Option<String>) {
-    if notice.as_deref() == Some(IMPORTED_CREDENTIAL_OFFER_NOTICE) {
-        *notice = None;
-    }
-}
-
 fn credential_issuance_error_proves_no_retained_session(error: &CredentialIssuanceError) -> bool {
     matches!(
         error,
@@ -7161,10 +7148,12 @@ fn route_pending_identity_link(
         Ok(kind) => {
             pending_identity_request.set(Some(PendingIdentityRequest { kind, request_uri }));
             navigation.write().route_identity_request(kind);
-            notice.set(Some(format!(
-                "App link recognized as {}. Review the request before consent.",
-                ui::identity_request_kind(kind)
-            )));
+            notice.set((kind != IdentityRequestKind::CredentialIssuance).then(|| {
+                format!(
+                    "App link recognized as {}. Review the request before consent.",
+                    ui::identity_request_kind(kind)
+                )
+            }));
         }
         Err(error) => notice.set(Some(identity_request_routing_message(error))),
     }
@@ -8107,12 +8096,11 @@ fn CredentialsPage(
             offer_draft.write().import(request_uri);
             prepared_issuance.set(None);
             issuance_consent.set(false);
-            issuance_notice.set(Some(IMPORTED_CREDENTIAL_OFFER_NOTICE.to_owned()));
+            issuance_notice.set(None);
         } else if offer_draft.read().has_imported_offer() {
             offer_draft.write().clear_imported();
             prepared_issuance.set(None);
             issuance_consent.set(false);
-            clear_imported_credential_offer_notice(&mut issuance_notice.write());
         }
     });
     let profile_id = active_profile.id.clone();
@@ -8211,6 +8199,8 @@ fn CredentialsPage(
                         if offer_draft.read().has_imported_offer() {
                             p {
                                 class: "form-hint",
+                                role: "status",
+                                aria_live: "polite",
                                 aria_label: "Imported credential offer retained privately",
                                 "Offer received. Your one-time code is hidden."
                             }
@@ -8718,10 +8708,6 @@ fn CredentialsPage(
                             }
                         }
                     }
-                }
-                CredentialPresentationPanel {
-                    profile_id: profile_id.clone(),
-                    pending_identity_request,
                 }
                 if reverification_applied {
                     p {
@@ -9774,14 +9760,6 @@ mod tests {
     }
 
     #[test]
-    fn demo_review_notice_exposes_only_the_existing_pending_dismiss_path() {
-        assert!(identity_request_dismiss_is_visible(true, true));
-        assert!(!identity_request_dismiss_is_visible(true, false));
-        assert!(!identity_request_dismiss_is_visible(false, true));
-        assert!(!identity_request_dismiss_is_visible(false, false));
-    }
-
-    #[test]
     fn issuance_failure_releases_the_route_after_cleanup_or_proved_no_session() {
         assert!(!credential_issuance_cleanup_allows_release(&Err(
             CredentialIssuanceError::InvalidState
@@ -10366,10 +10344,6 @@ mod tests {
             scrubbed_guard.importable_uri(IdentityRequestKind::CredentialIssuance),
             None
         );
-        assert!(!identity_request_dismiss_is_visible(
-            true,
-            scrubbed_guard.has_raw_uri()
-        ));
         assert!(credential_review_escape_is_visible(
             &matching_pending,
             manual_review_lock,
@@ -11834,24 +11808,6 @@ mod tests {
         clear_credential_issuance_review_admission_value(&mut pending, &mut manual_review_lock);
         assert!(pending.is_none());
         assert!(!manual_review_lock);
-    }
-
-    #[test]
-    fn imported_offer_cleanup_preserves_newer_sanitized_feedback() {
-        let mut imported = Some(IMPORTED_CREDENTIAL_OFFER_NOTICE.to_owned());
-        clear_imported_credential_offer_notice(&mut imported);
-        assert!(imported.is_none());
-
-        let mut terminal = Some(
-            CredentialIssuanceTerminalError::ProtocolUnavailable
-                .message()
-                .to_owned(),
-        );
-        clear_imported_credential_offer_notice(&mut terminal);
-        assert_eq!(
-            terminal.as_deref(),
-            Some(CredentialIssuanceTerminalError::ProtocolUnavailable.message())
-        );
     }
 
     #[test]

@@ -379,9 +379,6 @@ pub(super) fn AssetsPage(
                                     aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
                                     "{night}"
                                 }
-                                if account.source == WalletAccountSource::Cached {
-                                    span { class: "wallet-balance-note", "Saved balance" }
-                                }
                             }
                             div { class: "wallet-balance-row",
                                 span { class: "wallet-balance-label", "Shielded NIGHT" }
@@ -390,9 +387,6 @@ pub(super) fn AssetsPage(
                                     "data-testid": "wallet-shielded-night-amount",
                                     aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
                                     {balances.as_ref().and_then(|view| view.shielded_night_amount.as_deref()).unwrap_or("—")}
-                                }
-                                if balances.as_ref().is_some_and(|view| view.shielded_night_amount.is_some() && !view.has_current_shielded_night) {
-                                    span { class: "wallet-balance-note", "Saved balance" }
                                 }
                             }
                             div { class: "wallet-balance-row wallet-balance-row--dust",
@@ -403,15 +397,13 @@ pub(super) fn AssetsPage(
                                     aria_hidden: if secret_mode.is_masked() { "true" } else { "false" },
                                     {balances.as_ref().and_then(|view| view.dust_amount.as_deref()).unwrap_or("—")}
                                 }
-                                if let Some(view) = balances.as_ref() {
-                                    if view.dust_amount.is_some() && !view.has_current_dust {
-                                        span { class: "wallet-balance-note", "Saved balance" }
-                                    }
-                                    span {
-                                        class: "wallet-balance-note",
-                                        role: "status",
-                                        aria_label: "DUST {view.dust_label}",
-                                        "{view.dust_label}"
+                                div { class: "wallet-balance-note",
+                                    if let Some(view) = balances.as_ref() {
+                                        span {
+                                            role: "status",
+                                            aria_label: "DUST {view.dust_label}",
+                                            "{view.dust_label}"
+                                        }
                                     }
                                 }
                             }
@@ -582,27 +574,28 @@ pub(super) fn AssetsPage(
                     if let Some(lifecycle_label) = lifecycle_label.as_deref() {
                         small { class: "dev-lifecycle-marker", "{lifecycle_label}" }
                     }
-                    AccountSyncCard {
-                        key: "{realm_card_key}",
-                        profile_id: active_profile.id.clone(),
-                        secret_mode,
-                        can_sync: protection_unlocked,
-                        account_unavailable: unavailable,
-                        on_balances_updated: move |balances: Option<WalletSyncOverview>| {
-                            if *sync_overview.peek() != balances {
-                                sync_overview.set(balances);
-                            }
-                        },
-                        on_account_updated: move |updated_account: WalletAccountView| {
-                            if let AccountPageState::Ready {
-                                account, busy: None, ..
-                            } = &mut *state.write()
-                                && account.network_id == updated_account.network_id
-                            {
-                                **account = updated_account;
-                            }
-                        },
-                    }
+                }
+                AccountSyncCard {
+                    key: "{realm_card_key}",
+                    profile_id: active_profile.id.clone(),
+                    secret_mode,
+                    show_status: network_details_open(),
+                    can_sync: protection_unlocked,
+                    account_unavailable: unavailable,
+                    on_balances_updated: move |balances: Option<WalletSyncOverview>| {
+                        if *sync_overview.peek() != balances {
+                            sync_overview.set(balances);
+                        }
+                    },
+                    on_account_updated: move |updated_account: WalletAccountView| {
+                        if let AccountPageState::Ready {
+                            account, busy: None, ..
+                        } = &mut *state.write()
+                            && account.network_id == updated_account.network_id
+                        {
+                            **account = updated_account;
+                        }
+                    },
                 }
 
                 if custody_recovery_required {

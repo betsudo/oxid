@@ -114,10 +114,12 @@ pub(super) fn start_identity_scan(
                     Ok(kind) => {
                         pending_request.set(Some(PendingIdentityRequest { kind, request_uri }));
                         navigation.write().route_scanned_identity_request(kind);
-                        notice.set(Some(format!(
-                            "QR recognized as {}. Review the request before consent.",
-                            ui::identity_request_kind(kind)
-                        )));
+                        if kind != IdentityRequestKind::CredentialIssuance {
+                            notice.set(Some(format!(
+                                "QR recognized as {}. Review the request before consent.",
+                                ui::identity_request_kind(kind)
+                            )));
+                        }
                     }
                     Err(error) => {
                         notice.set(Some(identity_request_routing_message(error)));

@@ -12,15 +12,14 @@ pub(super) struct WalletSyncOverview {
     pub(super) network_id: String,
     pub(super) dust_amount: Option<String>,
     pub(super) dust_label: &'static str,
-    pub(super) has_current_dust: bool,
     pub(super) shielded_night_amount: Option<String>,
-    pub(super) has_current_shielded_night: bool,
 }
 
 #[component]
 pub(super) fn AccountSyncCard(
     profile_id: String,
     secret_mode: SecretModeController,
+    show_status: bool,
     can_sync: bool,
     account_unavailable: bool,
     on_balances_updated: EventHandler<Option<WalletSyncOverview>>,
@@ -51,22 +50,16 @@ pub(super) fn AccountSyncCard(
         let balances = match &*state.read() {
             AccountSyncCardState::Ready { realm, .. } => {
                 let (dust_label, _) = wallet_dust_status(realm, &dust_settlement.read());
-                let (shielded_night_amount, has_current_shielded_night) = match &realm.view.shielded
-                {
-                    WalletRealmFamilyView::Ready(status) => (
-                        observed_shielded_night_units(status)
-                            .map(|amount| ui::format_wallet_balance(amount, ui::NIGHT_DECIMALS)),
-                        status.is_complete(),
-                    ),
-                    _ => (None, false),
+                let shielded_night_amount = match &realm.view.shielded {
+                    WalletRealmFamilyView::Ready(status) => observed_shielded_night_units(status)
+                        .map(|amount| ui::format_wallet_balance(amount, ui::NIGHT_DECIMALS)),
+                    _ => None,
                 };
                 Some(WalletSyncOverview {
                     network_id: realm.identity.realm.as_str().to_owned(),
                     dust_amount: wallet_dust_observed_amount(&realm.view.dust),
                     dust_label,
-                    has_current_dust: current_dust_balance(&realm.view.dust).is_some(),
                     shielded_night_amount,
-                    has_current_shielded_night,
                 })
             }
             _ => None,
@@ -88,7 +81,7 @@ pub(super) fn AccountSyncCard(
 
     match state.read().clone() {
         AccountSyncCardState::Loading => rsx! {
-            article { class: "surface-card account-sync-card", role: "status", aria_busy: "true",
+            article { class: "surface-card account-sync-card", hidden: !show_status, role: "status", aria_busy: "true",
                 p { class: "card-eyebrow", "Account sync" }
                 h2 { "Loading wallet status…" }
             }
@@ -97,7 +90,7 @@ pub(super) fn AccountSyncCard(
             let retry_services = services.clone();
             let retry_profile = profile_id.clone();
             rsx! {
-                article { class: "surface-card account-sync-card", role: "alert",
+                article { class: "surface-card account-sync-card", hidden: !show_status, role: "alert",
                     div { class: "wallet-sync-row__heading",
                         div {
                             p { class: "card-eyebrow", "Account sync" }
@@ -173,7 +166,13 @@ pub(super) fn AccountSyncCard(
             let action_profile = profile_id.clone();
             let mut action_state = state;
             rsx! {
-                article { class: "surface-card account-sync-card",
+                if let Some(review) = review {
+                    dust_authorization::ProtectedDustReviewCard {
+                        key: "{projection.identity.profile.as_str()}-{projection.identity.realm.as_str()}-{projection.generation}",
+                        review,
+                    }
+                }
+                article { class: "surface-card account-sync-card", hidden: !show_status,
                     h2 { "Wallet status" }
                     div { class: "account-sync-card__rows", "data-testid": "wallet-status-facets",
                         div { class: "account-sync-card__row", "data-testid": "wallet-night-status",
@@ -192,12 +191,6 @@ pub(super) fn AccountSyncCard(
                                 aria_label: "DUST {dust_label}",
                                 "{dust_label}"
                             }
-                        }
-                    }
-                    if let Some(review) = review {
-                        dust_authorization::ProtectedDustReviewCard {
-                            key: "{projection.identity.profile.as_str()}-{projection.identity.realm.as_str()}-{projection.generation}",
-                            review,
                         }
                     }
                     if lifecycle.retry {
@@ -362,6 +355,7 @@ pub(super) fn wallet_dust_status(
     let state =
         dust_authorization::settlement_matches_realm(realm, settlement).then_some(settlement.state);
     let live_balance = current_dust_balance(&realm.view.dust);
+    let dust_sync_state = selected_realm_dust_state(&realm.view.dust);
     let dust_locked = match &realm.view.dust {
         WalletRealmFamilyView::ProtectionLocked => true,
         WalletRealmFamilyView::Ready(status) => {
@@ -375,6 +369,21 @@ pub(super) fn wallet_dust_status(
     {
         return ("Unlock to sync", "stalled");
     }
+    let registration_status_takes_priority = matches!(
+        state,
+        Some(
+            DustSettlement::NotEligible
+                | DustSettlement::AwaitingAuthorization
+                | DustSettlement::Submitting
+                | DustSettlement::Confirming
+                | DustSettlement::Reconciling
+        )
+    ) || (state == Some(DustSettlement::ActionRequired)
+        && settlement.preparation_blocker()
+            == Some(oxid_wallet_application::WalletDustRegistrationPreparationBlocker::InsufficientNight));
+    if dust_sync_state == "syncing" && !registration_status_takes_priority {
+        return ("Syncing", "syncing");
+    }
     match state {
         Some(DustSettlement::NotEligible) if live_balance.unwrap_or(0) == 0 => {
             ("Waiting for eligible NIGHT", "never_synced")
@@ -386,9 +395,8 @@ pub(super) fn wallet_dust_status(
             ("Add more NIGHT to enable DUST", "stalled")
         }
         Some(DustSettlement::ActionRequired) => ("Registration pending", "syncing"),
-        Some(DustSettlement::AwaitingAuthorization | DustSettlement::Submitting) => {
-            ("Registering", "syncing")
-        }
+        Some(DustSettlement::AwaitingAuthorization) => ("Review needed", "syncing"),
+        Some(DustSettlement::Submitting) => ("Registering", "syncing"),
         Some(DustSettlement::Confirming | DustSettlement::Reconciling) => {
             if settlement
                 .registration
@@ -400,6 +408,15 @@ pub(super) fn wallet_dust_status(
                 ("Waiting for Midnight", "syncing")
             }
         }
+        Some(DustSettlement::Degraded)
+            if settlement.registration.as_ref().is_some_and(|registration| {
+                registration.authorization_phase
+                    == oxid_wallet_application::WalletDustRegistrationSettlementAuthorizationPhase::Submitting
+                    && registration.transaction_id.is_none()
+            }) =>
+        {
+            ("Registration outcome unknown", "stalled")
+        }
         Some(
             DustSettlement::Cancelled
             | DustSettlement::Offline
@@ -410,7 +427,7 @@ pub(super) fn wallet_dust_status(
         _ => match live_balance {
             Some(1..) => ("Ready", "synced"),
             Some(0) => ("No spendable DUST", "never_synced"),
-            None => match selected_realm_dust_state(&realm.view.dust) {
+            None => match dust_sync_state {
                 "synced" if state != Some(DustSettlement::Ready) => {
                     ("Not registered", "never_synced")
                 }

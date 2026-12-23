@@ -102,8 +102,13 @@ The operation has three explicit stages:
    machinery. The registration allowance must cover the canonical fee without
    borrowing another wallet's fee authority. The adapter writes a
    registration-domain-separated public attempt to the bounded submission
-   journal before broadcast. Registration and transfer attempts must not
-   collide in lookup, history, replay barriers, or compaction.
+   journal before broadcast. If the eligible NIGHT inputs change during
+   submission approval, the adapter retires the exact draft before broadcast
+   and persists cancellation for that profile and network. Recovery can then
+   prepare a new draft and require fresh consent after restart. A missing
+   cancellation record leaves an uncertain attempt in reconciliation.
+   Registration and transfer attempts remain distinct in lookup, history,
+   replay barriers, and compaction.
 
 Extend the indexer projection with `ctime` and
 `registeredForDustGeneration`. Public account checkpoints move to schema

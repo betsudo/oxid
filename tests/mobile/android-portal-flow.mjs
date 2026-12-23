@@ -149,7 +149,8 @@ function strictReviewBoundaryExpression() {
     dismiss: Boolean(${button("Dismiss identity request")}),
     hidden: document.body.innerText.includes("Offer received. Your one-time code is hidden."),
     noEditableOffer: !document.querySelector("#credential-offer"),
-    noConsent: !document.querySelector("#credential-issuance-consent")
+    noConsent: !document.querySelector("#credential-issuance-consent"),
+    noStaleIngressNotice: !document.body.innerText.includes("recognized as a credential offer")
   }))()`;
 }
 
@@ -292,7 +293,7 @@ function controlFetch(path, options = {}) {
 async function assertRouted() {
   try {
     await waitFor(
-      'document.body.innerText.includes("App link recognized as a credential offer. Review the request before consent.")',
+      'document.body.innerText.includes("Offer received. Your one-time code is hidden.")',
       "credential-offer route",
     );
   } catch (error) {

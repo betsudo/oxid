@@ -119,6 +119,19 @@ impl WalletDustRegistrationOperationCompletion {
     }
 
     #[must_use]
+    pub fn submission_cancelled_before_broadcast(
+        identity: WalletDustRegistrationSettlementIdentity,
+        draft_id: WalletTransactionDraftId,
+    ) -> Self {
+        Self(
+            WalletDustRegistrationSettlementEvent::SubmissionCancelledBeforeBroadcast {
+                identity,
+                draft_id,
+            },
+        )
+    }
+
+    #[must_use]
     pub fn submitted(
         identity: WalletDustRegistrationSettlementIdentity,
         draft_id: WalletTransactionDraftId,
@@ -612,6 +625,7 @@ fn is_executor_completion(event: &WalletDustRegistrationSettlementEvent) -> bool
             | WalletDustRegistrationSettlementEvent::RegistrationAlreadyCurrent { .. }
             | WalletDustRegistrationSettlementEvent::AuthorizationSucceeded { .. }
             | WalletDustRegistrationSettlementEvent::AuthorizationRejected { .. }
+            | WalletDustRegistrationSettlementEvent::SubmissionCancelledBeforeBroadcast { .. }
             | WalletDustRegistrationSettlementEvent::SubmissionAccepted { .. }
             | WalletDustRegistrationSettlementEvent::FinalityObserved { .. }
             | WalletDustRegistrationSettlementEvent::RegistrationReconciled { .. }
@@ -652,7 +666,11 @@ fn completion_matches_operation(
                 identity: expected_identity,
                 draft_id: expected_draft,
             }),
-            WalletDustRegistrationSettlementEvent::SubmissionAccepted {
+            WalletDustRegistrationSettlementEvent::SubmissionCancelledBeforeBroadcast {
+                identity,
+                draft_id,
+            }
+            | WalletDustRegistrationSettlementEvent::SubmissionAccepted {
                 identity, draft_id, ..
             },
         ) => identity == expected_identity && draft_id == expected_draft,

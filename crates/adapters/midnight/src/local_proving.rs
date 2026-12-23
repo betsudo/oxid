@@ -569,6 +569,10 @@ async fn ensure_artifact(
         .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
     let response = client
         .get(url)
+        .header(
+            reqwest::header::USER_AGENT,
+            concat!("Oxid/", env!("CARGO_PKG_VERSION")),
+        )
         .send()
         .await
         .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
@@ -909,6 +913,70 @@ mod tests {
         assert_eq!(metrics.preparation_elapsed(), Duration::from_millis(17));
         assert_eq!(metrics.proving_elapsed(), Duration::from_millis(311));
         ensure_tls_provider().expect("the pinned rustls provider installs");
+    }
+
+    #[test]
+    fn cold_artifact_fetch_identifies_oxid_and_authenticates_the_body() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let source =
+                Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+            let directory = tempfile::tempdir().unwrap();
+            let client = http_client_builder_for(&source)
+                .unwrap()
+                .no_proxy()
+                .build()
+                .unwrap();
+            let artifact = ExpectedArtifact {
+                name: "fixture",
+                hash: Sha256::digest(b"test").into(),
+                maximum_bytes: 4,
+            };
+            let cancellation = AtomicBool::new(false);
+            let server = async {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut lines = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    lines.push(line);
+                }
+                assert!(lines.iter().any(|line| {
+                    line.split_once(':').is_some_and(|(name, value)| {
+                        name.eq_ignore_ascii_case("user-agent")
+                            && value.trim() == concat!("Oxid/", env!("CARGO_PKG_VERSION"))
+                    })
+                }));
+                reader
+                    .get_mut()
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ntest",
+                    )
+                    .await
+                    .unwrap();
+            };
+            let download =
+                ensure_artifact(directory.path(), &client, &source, artifact, &cancellation);
+            let (installed, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                futures::join!(download, server)
+            })
+            .await
+            .expect("loopback request completes");
+            installed.expect("the authenticated artifact is installed");
+            assert_eq!(
+                validate_cached_artifact(&directory.path().join("fixture"), artifact),
+                Ok(true)
+            );
+        });
     }
 
     #[test]

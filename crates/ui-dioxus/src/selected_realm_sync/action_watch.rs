@@ -545,9 +545,43 @@ const fn present(state: WalletActionWatchState) -> WalletActionWatchPresentation
     }
 }
 
+const fn present_action_watch(
+    kind: WalletActionWatchKind,
+    state: WalletActionWatchState,
+) -> Option<WalletActionWatchPresentation> {
+    if matches!(kind, WalletActionWatchKind::SubmittedTransaction) {
+        return Some(present(state));
+    }
+
+    match state {
+        WalletActionWatchState::Confirmed => Some(WalletActionWatchPresentation {
+            class: "is-confirmed",
+            eyebrow: "",
+            title: "Funds received",
+            note: "",
+            busy: false,
+            alert: false,
+        }),
+        WalletActionWatchState::Offline | WalletActionWatchState::Degraded => {
+            Some(WalletActionWatchPresentation {
+                class: "needs-attention",
+                eyebrow: "",
+                title: "Incoming transfer updates are unavailable",
+                note: "You can still share this address.",
+                busy: false,
+                alert: true,
+            })
+        }
+        // A passive receive watch has no submitted transaction to reconcile.
+        _ => None,
+    }
+}
+
 #[component]
 pub(crate) fn WalletActionWatchStatus(projection: WalletActionWatchProjection) -> Element {
-    let presentation = present(projection.state);
+    let Some(presentation) = present_action_watch(projection.kind, projection.state) else {
+        return rsx! {};
+    };
     let class = format!("action-watch-status {}", presentation.class);
     rsx! {
         aside {
@@ -557,9 +591,13 @@ pub(crate) fn WalletActionWatchStatus(projection: WalletActionWatchProjection) -
             aria_busy: if presentation.busy { "true" } else { "false" },
             span { class: "action-watch-status__mark", aria_hidden: "true" }
             div {
-                p { class: "card-eyebrow", "{presentation.eyebrow}" }
+                if !presentation.eyebrow.is_empty() {
+                    p { class: "card-eyebrow", "{presentation.eyebrow}" }
+                }
                 strong { "{presentation.title}" }
-                p { "{presentation.note}" }
+                if !presentation.note.is_empty() {
+                    p { "{presentation.note}" }
+                }
             }
         }
     }
@@ -575,6 +613,40 @@ mod tests {
         WalletRealmLifecycleIdentity, WalletRealmLifecycleInput, WalletRealmReconciliationState,
         WalletSyncStatusView, WalletTransactionView,
     };
+
+    #[test]
+    fn passive_receive_is_quiet_until_confirmation_or_loss_of_observation() {
+        let receive = WalletActionWatchKind::IncomingArrival;
+        for state in [
+            WalletActionWatchState::Waiting,
+            WalletActionWatchState::Expired,
+            WalletActionWatchState::Cancelled,
+            WalletActionWatchState::Superseded,
+        ] {
+            assert!(present_action_watch(receive, state).is_none());
+        }
+        let arrival = present_action_watch(receive, WalletActionWatchState::Confirmed)
+            .expect("confirmed arrival");
+        assert_eq!(arrival.title, "Funds received");
+        assert!(!arrival.busy && !arrival.alert);
+        let offline =
+            present_action_watch(receive, WalletActionWatchState::Offline).expect("offline status");
+        assert_eq!(offline.title, "Incoming transfer updates are unavailable");
+        assert!(!offline.busy);
+    }
+
+    #[test]
+    fn submitted_send_still_shows_confirmation_and_timeout() {
+        let send = WalletActionWatchKind::SubmittedTransaction;
+        let waiting =
+            present_action_watch(send, WalletActionWatchState::Waiting).expect("submitted send");
+        assert_eq!(waiting.title, "Waiting for confirmation");
+        assert!(waiting.busy);
+        let expired =
+            present_action_watch(send, WalletActionWatchState::Expired).expect("expired send");
+        assert_eq!(expired.title, "Confirmation timed out");
+        assert!(expired.alert);
+    }
 
     fn account(
         source: WalletAccountSource,
