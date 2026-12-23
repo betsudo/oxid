@@ -16,9 +16,10 @@ use std::{
 };
 
 const OPERATION_DEADLINE: Duration = Duration::from_secs(30);
-// Give the native five-minute completion worker time to return its own outcome.
-// This includes cold proving material and leaves room for preflight and admission.
-const LIVE_SUBMISSION_DEADLINE: Duration = Duration::from_secs(6 * 60);
+// Android's device-credential prompt can wait up to 65 seconds.
+const PROTECTED_AUTHORIZATION_DEADLINE: Duration = Duration::from_secs(90);
+// Submission also requests device authorization before the five-minute worker.
+const LIVE_SUBMISSION_DEADLINE: Duration = Duration::from_secs(7 * 60);
 const MAX_SETTLEMENT_RETRIES: u8 = 3;
 #[cfg(not(test))]
 const SETTLEMENT_CONTINUATION_INTERVAL: Duration = Duration::from_secs(5);
@@ -1516,6 +1517,8 @@ impl ComposedDustRegistrationExecutor {
         draft_id: WalletTransactionDraftId,
     ) -> Result<WalletDustRegistrationOperationCompletion, WalletDustRegistrationExecutorFailure>
     {
+        #[cfg(all(target_os = "android", debug_assertions))]
+        eprintln!("oxid_dust_registration authorization_started");
         self.validate_bound(&identity)?;
         let (preview, confirmation) = {
             let mut retained = self
@@ -1569,8 +1572,10 @@ impl ComposedDustRegistrationExecutor {
                     })
                     .await
             }
-        }
-        .map_err(map_registration_failure)?;
+        };
+        #[cfg(all(target_os = "android", debug_assertions))]
+        log_dust_registration_result("authorization", &authorized);
+        let authorized = authorized.map_err(map_registration_failure)?;
         if authorized.draft_id != draft_id.as_str() || !authorized.submission_ready {
             return Err(WalletDustRegistrationExecutorFailure::Degraded);
         }
@@ -1694,13 +1699,7 @@ impl ComposedDustRegistrationExecutor {
             }
         };
         #[cfg(all(target_os = "android", debug_assertions))]
-        match &submitted {
-            Ok(_) => eprintln!("oxid_dust_registration native_submission_returned"),
-            Err(oxid_wallet_application::WalletDustRegistrationError::Operation(error)) => {
-                eprintln!("oxid_dust_registration native_submission_failed {error:?}");
-            }
-            Err(_) => eprintln!("oxid_dust_registration native_submission_admission_failed"),
-        }
+        log_dust_registration_result("native_submission", &submitted);
         let submitted = match submitted {
             Ok(submitted) => submitted,
             Err(oxid_wallet_application::WalletDustRegistrationError::Operation(
@@ -1988,6 +1987,9 @@ impl ExecuteWalletDustRegistrationOperation for ComposedDustRegistrationExecutor
     ) -> WalletDustRegistrationOperationFuture<'_> {
         Box::pin(async move {
             let deadline = match &operation {
+                WalletDustRegistrationRuntimeOperation::RequestProtectedAuthorization(_) => self
+                    .operation_deadline
+                    .max(PROTECTED_AUTHORIZATION_DEADLINE),
                 WalletDustRegistrationRuntimeOperation::Submit(
                     WalletDustRegistrationEffect::Submit { identity, draft_id },
                 ) if self.has_live_submission_preview(identity, draft_id) => {
@@ -2080,6 +2082,21 @@ fn continuation_confirmation(
             preview.draft_id, preview.network_id
         ),
         confirmed: true,
+    }
+}
+
+#[cfg(all(target_os = "android", debug_assertions))]
+fn log_dust_registration_result<T>(
+    phase: &'static str,
+    result: &Result<T, oxid_wallet_application::WalletDustRegistrationError>,
+) {
+    use oxid_wallet_application::WalletDustRegistrationError::{Approval, Operation};
+
+    match result {
+        Ok(_) => eprintln!("oxid_dust_registration {phase}_returned"),
+        Err(Operation(error)) => eprintln!("oxid_dust_registration {phase}_failed {error:?}"),
+        Err(Approval(error)) => eprintln!("oxid_dust_registration {phase}_failed {error}"),
+        Err(_) => eprintln!("oxid_dust_registration {phase}_admission_failed"),
     }
 }
 
