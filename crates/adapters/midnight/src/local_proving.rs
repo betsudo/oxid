@@ -8,8 +8,11 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+#[cfg(feature = "proving-bench")]
+use std::time::Instant;
 
 use futures::{Stream, StreamExt as _};
 use midnight_base_crypto::data_provider::{FetchMode, MidnightDataProvider, OutputMode, hexhash};
@@ -19,17 +22,20 @@ use midnight_ledger::{
     structure::{ProofMarker, ProofPreimageMarker, Signature, Transaction},
 };
 use midnight_storage::DefaultDB;
+#[cfg(feature = "proving-bench")]
+use midnight_transient_crypto::proofs::Zkir as _;
 use midnight_transient_crypto::{
     commitment::{PedersenRandomness, PureGeneratorPedersen},
     curve::Fr,
     proofs::{
-        ParamsProver, ParamsProverProvider, Proof, ProofPreimage, ProvingProvider, Resolver as _,
-        Zkir as _,
+        KeyLocation, ParamsProver, ParamsProverProvider, Proof, ProofPreimage, ProvingKeyMaterial,
+        ProvingProvider, Resolver,
     },
 };
 use midnight_zkir_v2::{IrSource, LocalProvingProvider};
 use midnight_zswap::{ZSWAP_EXPECTED_FILES, prove::ZswapResolver};
 use oxid_adapter_platform_system::http_client_builder_for;
+use oxid_diagnostics_application::{DiagnosticCode, DiagnosticEventSinkPort, DiagnosticSeverity};
 use oxid_wallet_application::WalletTransactionPortError;
 use rand::{RngCore as _, rngs::OsRng};
 use reqwest::Url;
@@ -160,7 +166,10 @@ impl MidnightLocalProvingMetrics {
 
 pub(crate) struct LocalProvingOutcome {
     pub(crate) transaction: ProvenTransaction,
-    pub(crate) metrics: MidnightLocalProvingMetrics,
+    #[cfg(feature = "proving-bench")]
+    elapsed: Duration,
+    #[cfg(feature = "proving-bench")]
+    preparation_elapsed: Duration,
 }
 
 /// Proves one deterministic synthetic DUST spend and verifies that the sealed
@@ -226,8 +235,17 @@ pub async fn run_local_proving_fixture(
         None,
         &INITIAL_PARAMETERS.cost_model.runtime_cost_model,
         cancellation,
+        &oxid_diagnostics_application::NoopDiagnosticEventSink,
     )
     .await?;
+    let (circuit_k, circuit_rows) = inspect_dust_circuit(config.cache_directory())?;
+    let metrics = MidnightLocalProvingMetrics {
+        circuit_k,
+        circuit_rows,
+        cache_bytes: audit_cache(config.cache_directory())?,
+        preparation_elapsed: outcome.preparation_elapsed,
+        proving_elapsed: outcome.elapsed,
+    };
     let mut proof_bytes = 0_usize;
     for (_, intent) in outcome.transaction.intents() {
         if let Some(actions) = intent.dust_actions {
@@ -250,7 +268,7 @@ pub async fn run_local_proving_fixture(
         return Err(WalletTransactionPortError::InvalidData);
     }
     Ok(MidnightLocalProvingFixtureReport {
-        metrics: outcome.metrics,
+        metrics,
         proof_bytes,
         sealed_transaction_bytes: encoded.len(),
     })
@@ -263,36 +281,92 @@ struct ExpectedArtifact {
     maximum_bytes: u64,
 }
 
-struct LocalProofParameters<'a> {
+struct LocalArtifactResolver<'a> {
     directory: &'a Path,
     client: &'a reqwest::Client,
     source: &'a Url,
     cancellation: &'a AtomicBool,
-    resolver: &'a LedgerResolver,
+    diagnostics: &'a dyn DiagnosticEventSinkPort,
+    failure_recorded: AtomicBool,
+    ledger: LedgerResolver,
     fetch: tokio::sync::Mutex<()>,
 }
 
-impl ParamsProverProvider for LocalProofParameters<'_> {
+impl LocalArtifactResolver<'_> {
+    async fn ensure(&self, artifact: ExpectedArtifact) -> io::Result<()> {
+        let result = ensure_artifact(
+            self.directory,
+            self.client,
+            self.source,
+            artifact,
+            self.cancellation,
+        )
+        .await
+        .and_then(|()| {
+            audit_cache(self.directory)
+                .map(|_| ())
+                .map_err(|_| ArtifactError::Cache)
+        });
+        result.map_err(|error| {
+            if !self.cancellation.load(Ordering::Acquire) {
+                self.failure_recorded.store(true, Ordering::Relaxed);
+                self.diagnostics
+                    .record(error.diagnostic_code(), DiagnosticSeverity::Warning);
+            }
+            io::Error::other("authenticated public proving material is unavailable")
+        })
+    }
+}
+
+impl Resolver for LocalArtifactResolver<'_> {
+    async fn resolve_key(&self, key: KeyLocation) -> io::Result<Option<ProvingKeyMaterial>> {
+        {
+            let _fetch = self.fetch.lock().await;
+            for artifact in built_in_artifacts(&key.0) {
+                self.ensure(artifact).await?;
+            }
+        }
+        self.ledger.resolve_key(key).await
+    }
+}
+
+impl ParamsProverProvider for LocalArtifactResolver<'_> {
     async fn get_params(&self, k: u8) -> io::Result<ParamsProver> {
         let artifact = supported_parameters(k)
             .ok_or_else(|| io::Error::other("circuit parameters exceed the local wallet policy"))?;
         {
             let _fetch = self.fetch.lock().await;
-            ensure_artifact(
-                self.directory,
-                self.client,
-                self.source,
-                artifact,
-                self.cancellation,
-            )
-            .await
-            .and_then(|()| audit_cache(self.directory).map(|_| ()))
-            .map_err(|_| {
-                io::Error::other("authenticated public proving parameters are unavailable")
-            })?;
+            self.ensure(artifact).await?;
         }
-        self.resolver.get_params(k).await
+        self.ledger.get_params(k).await
     }
+}
+
+fn built_in_artifacts(key: &str) -> impl Iterator<Item = ExpectedArtifact> {
+    let (manifest, stem) = match key {
+        "midnight/dust/spend" => (DUST_EXPECTED_FILES, "spend"),
+        "midnight/zswap/spend" => (ZSWAP_EXPECTED_FILES, "spend"),
+        "midnight/zswap/output" => (ZSWAP_EXPECTED_FILES, "output"),
+        "midnight/zswap/sign" => (ZSWAP_EXPECTED_FILES, "sign"),
+        _ => (&[][..], ""),
+    };
+    manifest.iter().filter_map(move |&(name, hash, _)| {
+        let (file_stem, extension) = name.rsplit('/').next()?.rsplit_once('.')?;
+        if file_stem != stem {
+            return None;
+        }
+        let maximum_bytes = match extension {
+            "prover" => MAX_PROVER_KEY_BYTES,
+            "verifier" => MAX_VERIFIER_KEY_BYTES,
+            "bzkir" => MAX_IR_BYTES,
+            _ => return None,
+        };
+        Some(ExpectedArtifact {
+            name,
+            hash,
+            maximum_bytes,
+        })
+    })
 }
 
 /// The Ledger 9 wallet uses V2 for built-in circuits and the pinned DID
@@ -300,8 +374,7 @@ impl ParamsProverProvider for LocalProofParameters<'_> {
 /// proof server, with all key resolution and proving inside the worker.
 #[derive(Clone, Copy)]
 struct LocalLedgerProver<'a> {
-    resolver: &'a LedgerResolver,
-    params: &'a LocalProofParameters<'a>,
+    resolver: &'a LocalArtifactResolver<'a>,
 }
 
 impl<'a> LocalLedgerProver<'a> {
@@ -313,11 +386,13 @@ impl<'a> LocalLedgerProver<'a> {
             .ok_or_else(|| io::Error::other("local circuit artifacts are unavailable"))
     }
 
-    fn legacy(self) -> LocalProvingProvider<'a, OsRng, LedgerResolver, LocalProofParameters<'a>> {
+    fn legacy(
+        self,
+    ) -> LocalProvingProvider<'a, OsRng, LocalArtifactResolver<'a>, LocalArtifactResolver<'a>> {
         LocalProvingProvider {
             rng: OsRng,
             resolver: self.resolver,
-            params: self.params,
+            params: self.resolver,
         }
     }
 }
@@ -355,7 +430,7 @@ impl ProvingProvider for LocalLedgerProver<'_> {
                     bound.binding_input = binding;
                 }
                 let (proof, _) = bound
-                    .prove::<midnight_zkir::IrSource>(OsRng, self.params, self.resolver)
+                    .prove::<midnight_zkir::IrSource>(OsRng, self.resolver, self.resolver)
                     .await?;
                 Ok(proof)
             }
@@ -408,88 +483,98 @@ pub(crate) async fn prove_transaction(
     application_material: Option<Arc<dyn crate::MidnightRemoteProvingMaterialSource>>,
     cost_model: &midnight_onchain_runtime::cost_model::CostModel,
     cancellation: &AtomicBool,
+    diagnostics: &dyn DiagnosticEventSinkPort,
 ) -> Result<LocalProvingOutcome, WalletTransactionPortError> {
     ensure_not_cancelled(cancellation)?;
-    ensure_tls_provider()?;
+    #[cfg(feature = "proving-bench")]
     let preparation_started = Instant::now();
     let source =
         Url::parse(PARAMETER_SOURCE).map_err(|_| WalletTransactionPortError::ProvingFailed)?;
-    let client = http_client_builder_for(&source)
-        .map_err(|_| WalletTransactionPortError::ProvingFailed)?
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(FETCH_TIMEOUT)
-        .build()
-        .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
-    #[cfg(feature = "proving-bench")]
-    eprintln!("local proving: authenticating bounded cache");
-    prepare_cache(config.cache_directory(), &client, &source, cancellation).await?;
-    #[cfg(feature = "proving-bench")]
-    eprintln!("local proving: inspecting DUST circuit");
-    let (circuit_k, circuit_rows) = inspect_dust_circuit(config.cache_directory())?;
-    let cache_bytes = audit_cache(config.cache_directory())?;
-    let preparation_elapsed = preparation_started.elapsed();
-    ensure_not_cancelled(cancellation)?;
+    let client = (|| {
+        ensure_tls_provider()?;
+        http_client_builder_for(&source)
+            .map_err(|_| WalletTransactionPortError::ProvingFailed)?
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(FETCH_TIMEOUT)
+            .build()
+            .map_err(|_| WalletTransactionPortError::ProvingFailed)
+    })()
+    .inspect_err(|_| {
+        diagnostics.record(
+            DiagnosticCode::MidnightLocalProverDownloadFailed,
+            DiagnosticSeverity::Warning,
+        )
+    })?;
+    ensure_cache_directory(config.cache_directory())
+        .and_then(|()| audit_cache(config.cache_directory()).map(|_| ()))
+        .inspect_err(|_| {
+            diagnostics.record(
+                DiagnosticCode::MidnightLocalProverCacheFailed,
+                DiagnosticSeverity::Warning,
+            )
+        })?;
 
-    let expected_data = DUST_EXPECTED_FILES
-        .iter()
-        .chain(ZSWAP_EXPECTED_FILES.iter())
-        .copied()
-        .collect::<Vec<_>>();
     let parameters = MidnightDataProvider {
+        // Only the adapter fetches, using the platform TLS, pinned bytes and bounded cache.
         fetch_mode: FetchMode::Synchronous,
         base_url: source.clone(),
         output_mode: OutputMode::Log,
-        expected_data,
+        expected_data: DUST_EXPECTED_FILES
+            .iter()
+            .chain(ZSWAP_EXPECTED_FILES)
+            .copied()
+            .collect(),
         dir: config.cache_directory().to_path_buf(),
     };
-    let resolver = LedgerResolver::new(
-        ZswapResolver(parameters.clone()),
-        DustResolver(parameters.clone()),
-        Box::new(move |key| {
-            let material = application_material.clone();
-            Box::pin(async move {
-                match material {
-                    Some(source) => source.resolve_key(key.0.as_ref()),
-                    None => Ok(None),
-                }
-            })
-        }),
-    );
-    let parameters = LocalProofParameters {
+    let resolver = LocalArtifactResolver {
         directory: config.cache_directory(),
         client: &client,
         source: &source,
         cancellation,
-        resolver: &resolver,
+        diagnostics,
+        failure_recorded: AtomicBool::new(false),
+        ledger: LedgerResolver::new(
+            ZswapResolver(parameters.clone()),
+            DustResolver(parameters),
+            Box::new(move |key| {
+                let material = application_material.clone();
+                Box::pin(async move {
+                    match material {
+                        Some(source) => source.resolve_key(key.0.as_ref()),
+                        None => Ok(None),
+                    }
+                })
+            }),
+        ),
         fetch: tokio::sync::Mutex::new(()),
     };
     let provider = LocalLedgerProver {
         resolver: &resolver,
-        params: &parameters,
     };
     #[cfg(feature = "proving-bench")]
-    eprintln!("local proving: generating DUST proof");
-    let proving_started = Instant::now();
-    let proved = transaction
-        .prove(provider, cost_model)
-        .await
-        .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
-    let proving_elapsed = proving_started.elapsed();
+    let preparation_elapsed = preparation_started.elapsed();
     #[cfg(feature = "proving-bench")]
-    eprintln!("local proving: sealing proved transaction");
+    let proving_started = Instant::now();
+    let proof = transaction.prove(provider, cost_model).await;
     ensure_not_cancelled(cancellation)?;
+    let proved = proof.map_err(|_| {
+        if !resolver.failure_recorded.load(Ordering::Relaxed) {
+            diagnostics.record(
+                DiagnosticCode::MidnightLocalProverExecutionFailed,
+                DiagnosticSeverity::Warning,
+            );
+        }
+        WalletTransactionPortError::ProvingFailed
+    })?;
 
     Ok(LocalProvingOutcome {
         transaction: proved.seal(OsRng),
-        metrics: MidnightLocalProvingMetrics {
-            circuit_k,
-            circuit_rows,
-            cache_bytes,
-            preparation_elapsed,
-            proving_elapsed,
-        },
+        #[cfg(feature = "proving-bench")]
+        elapsed: proving_started.elapsed(),
+        #[cfg(feature = "proving-bench")]
+        preparation_elapsed,
     })
 }
 
@@ -502,54 +587,19 @@ fn ensure_tls_provider() -> Result<(), WalletTransactionPortError> {
         .ok_or(WalletTransactionPortError::ProvingFailed)
 }
 
-async fn prepare_cache(
-    directory: &Path,
-    client: &reqwest::Client,
-    source: &Url,
-    cancellation: &AtomicBool,
-) -> Result<(), WalletTransactionPortError> {
-    ensure_cache_directory(directory)?;
-    audit_cache(directory)?;
+#[derive(Debug)]
+enum ArtifactError {
+    Cache,
+    Download,
+}
 
-    for &(name, hash, _) in DUST_EXPECTED_FILES
-        .iter()
-        .chain(ZSWAP_EXPECTED_FILES.iter())
-    {
-        let maximum_bytes = if name.ends_with(".prover") {
-            MAX_PROVER_KEY_BYTES
-        } else if name.ends_with(".verifier") {
-            MAX_VERIFIER_KEY_BYTES
-        } else {
-            MAX_IR_BYTES
-        };
-        ensure_artifact(
-            directory,
-            client,
-            source,
-            ExpectedArtifact {
-                name,
-                hash,
-                maximum_bytes,
-            },
-            cancellation,
-        )
-        .await?;
-        audit_cache(directory)?;
+impl ArtifactError {
+    fn diagnostic_code(&self) -> DiagnosticCode {
+        match self {
+            Self::Cache => DiagnosticCode::MidnightLocalProverCacheFailed,
+            Self::Download => DiagnosticCode::MidnightLocalProverDownloadFailed,
+        }
     }
-    ensure_artifact(
-        directory,
-        client,
-        source,
-        ExpectedArtifact {
-            name: DUST_PARAMETER_NAME,
-            hash: DUST_PARAMETER_HASH,
-            maximum_bytes: MAX_PARAMETER_BYTES,
-        },
-        cancellation,
-    )
-    .await?;
-    audit_cache(directory)?;
-    Ok(())
 }
 
 async fn ensure_artifact(
@@ -558,15 +608,15 @@ async fn ensure_artifact(
     source: &Url,
     artifact: ExpectedArtifact,
     cancellation: &AtomicBool,
-) -> Result<(), WalletTransactionPortError> {
+) -> Result<(), ArtifactError> {
     let destination = directory.join(artifact.name);
-    if validate_cached_artifact(&destination, artifact)? {
+    if validate_cached_artifact(&destination, artifact).map_err(|_| ArtifactError::Cache)? {
         return Ok(());
     }
-    ensure_not_cancelled(cancellation)?;
+    ensure_not_cancelled(cancellation).map_err(|_| ArtifactError::Cache)?;
     let url = source
         .join(artifact.name)
-        .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+        .map_err(|_| ArtifactError::Download)?;
     let response = client
         .get(url)
         .header(
@@ -575,9 +625,9 @@ async fn ensure_artifact(
         )
         .send()
         .await
-        .map_err(|_| WalletTransactionPortError::ProvingFailed)?;
+        .map_err(|_| ArtifactError::Download)?;
     if !response.status().is_success() {
-        return Err(WalletTransactionPortError::ProvingFailed);
+        return Err(ArtifactError::Download);
     }
     install_artifact_stream(
         directory,
@@ -587,6 +637,7 @@ async fn ensure_artifact(
         cancellation,
     )
     .await
+    .map_err(|_| ArtifactError::Cache)
 }
 
 async fn install_artifact_stream<S, B, E>(
@@ -709,6 +760,7 @@ fn validate_cached_artifact(
     Ok(true)
 }
 
+#[cfg(feature = "proving-bench")]
 fn inspect_dust_circuit(directory: &Path) -> Result<(u8, u64), WalletTransactionPortError> {
     let ir_path = DUST_EXPECTED_FILES
         .iter()
@@ -878,6 +930,100 @@ mod tests {
     }
 
     #[test]
+    fn native_resolution_only_selects_the_requested_builtin_family() {
+        for (key, family, stem) in [
+            ("midnight/dust/spend", "dust/", "spend"),
+            ("midnight/zswap/spend", "zswap/", "spend"),
+            ("midnight/zswap/output", "zswap/", "output"),
+            ("midnight/zswap/sign", "zswap/", "sign"),
+        ] {
+            let artifacts = built_in_artifacts(key).collect::<Vec<_>>();
+            assert_eq!(artifacts.len(), 3, "{key}");
+            for artifact in artifacts {
+                assert!(artifact.name.starts_with(family));
+                assert!(artifact.name.rsplit('/').next().unwrap().starts_with(stem));
+                assert_ne!(artifact.hash, [0; 32]);
+            }
+        }
+        assert_eq!(built_in_artifacts("application/example").count(), 0);
+        assert_eq!(built_in_artifacts("midnight/dust/unsupported").count(), 0);
+        assert!(supported_parameters(10).is_none());
+        for k in 11..=15 {
+            let parameter = supported_parameters(k).unwrap();
+            assert_eq!(parameter.name, format!("bls_midnight_2p{k}"));
+            assert_ne!(parameter.hash, [0; 32]);
+        }
+        assert!(supported_parameters(16).is_none());
+    }
+
+    #[derive(Default)]
+    struct ProvingDiagnostics(std::sync::Mutex<Vec<DiagnosticCode>>);
+
+    impl DiagnosticEventSinkPort for ProvingDiagnostics {
+        fn record(&self, code: DiagnosticCode, _: DiagnosticSeverity) {
+            self.0.lock().unwrap().push(code);
+        }
+    }
+
+    #[test]
+    fn transaction_without_proof_inputs_reuses_a_cold_or_reopened_cache() {
+        use midnight_ledger::structure::{INITIAL_PARAMETERS, Intent};
+        use midnight_storage::storage::HashMap as LedgerHashMap;
+
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path().join("proof-cache");
+        let make_transaction = || {
+            let intent = Intent::empty(
+                &mut OsRng,
+                midnight_base_crypto::time::Timestamp::from_secs(3600),
+            );
+            Transaction::from_intents("undeployed", LedgerHashMap::new().insert(1, intent))
+        };
+        let diagnostics = ProvingDiagnostics::default();
+        let cancellation = AtomicBool::new(false);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for _ in 0..2 {
+            let config = MidnightLocalProvingConfig::new(cache.clone()).unwrap();
+            let outcome = runtime
+                .block_on(prove_transaction(
+                    make_transaction(),
+                    &config,
+                    None,
+                    &INITIAL_PARAMETERS.cost_model.runtime_cost_model,
+                    &cancellation,
+                    &diagnostics,
+                ))
+                .unwrap();
+            assert_eq!(outcome.transaction.intents().count(), 1);
+            assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+        }
+        assert!(diagnostics.0.lock().unwrap().is_empty());
+
+        let invalid_cache = directory.path().join("cache-is-a-file");
+        fs::write(&invalid_cache, []).unwrap();
+        let config = MidnightLocalProvingConfig::new(invalid_cache).unwrap();
+        let result = runtime.block_on(prove_transaction(
+            make_transaction(),
+            &config,
+            None,
+            &INITIAL_PARAMETERS.cost_model.runtime_cost_model,
+            &cancellation,
+            &diagnostics,
+        ));
+        assert!(matches!(
+            result,
+            Err(WalletTransactionPortError::ProvingFailed)
+        ));
+        assert_eq!(
+            *diagnostics.0.lock().unwrap(),
+            [DiagnosticCode::MidnightLocalProverCacheFailed],
+        );
+    }
+
+    #[test]
     fn configuration_requires_an_absolute_normalized_cache_path() {
         assert_eq!(
             MidnightLocalProvingConfig::new("relative/cache").err(),
@@ -972,6 +1118,10 @@ mod tests {
             .await
             .expect("loopback request completes");
             installed.expect("the authenticated artifact is installed");
+            drop(listener);
+            ensure_artifact(directory.path(), &client, &source, artifact, &cancellation)
+                .await
+                .expect("a reopened authenticated cache requires no download");
             assert_eq!(
                 validate_cached_artifact(&directory.path().join("fixture"), artifact),
                 Ok(true)
