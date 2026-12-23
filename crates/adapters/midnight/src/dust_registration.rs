@@ -299,6 +299,12 @@ where
                 .dust_registration_drafts
                 .lock()
                 .map_err(|_| WalletDustRegistrationPortError::Unavailable)?;
+            // An explicitly cancelled pre-broadcast worker cannot consume its old
+            // authorization. A fresh prepare must return a fresh review.
+            drafts.retain(|(stored_profile, _), draft| {
+                stored_profile != profile_id
+                    || draft.submission_state != WalletTransactionSubmissionState::Cancelled
+            });
             if let Some(existing) = drafts.iter().find_map(|((stored_profile, _), retained)| {
                 (stored_profile == profile_id
                     && retained.planning_fingerprint == planning_fingerprint)

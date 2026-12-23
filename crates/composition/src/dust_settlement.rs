@@ -16,6 +16,9 @@ use std::{
 };
 
 const OPERATION_DEADLINE: Duration = Duration::from_secs(30);
+// Give the native five-minute completion worker time to return its own outcome.
+// This includes cold proving material and leaves room for preflight and admission.
+const LIVE_SUBMISSION_DEADLINE: Duration = Duration::from_secs(6 * 60);
 const MAX_SETTLEMENT_RETRIES: u8 = 3;
 #[cfg(not(test))]
 const SETTLEMENT_CONTINUATION_INTERVAL: Duration = Duration::from_secs(5);
@@ -658,7 +661,10 @@ impl WalletDustSettlementCapability {
                     .observation_revision
                     .max(registration.dust_revision)
                     .max(registration.finality_revision)
-            });
+            })
+            .max(restored.as_ref().map_or(0, |runtime| {
+                runtime.coordinator().projection().preparation_revision
+            }));
         let recovered_observation_revision = restored
             .as_ref()
             .and_then(|runtime| runtime.coordinator().projection().registration.as_ref())
@@ -1274,6 +1280,14 @@ impl ComposedDustRegistrationExecutor {
         ) else {
             return false;
         };
+        self.has_live_submission_preview(identity, &registration.draft_id)
+    }
+
+    fn has_live_submission_preview(
+        &self,
+        identity: &WalletDustRegistrationSettlementIdentity,
+        draft_id: &WalletTransactionDraftId,
+    ) -> bool {
         // A restored draft can reconcile the journal without a signing preview.
         // Only a matching live authorization can reserve the broadcast barrier.
         self.retained.lock().is_ok_and(|retained| {
@@ -1282,7 +1296,7 @@ impl ComposedDustRegistrationExecutor {
                 .as_ref()
                 .is_some_and(|bound| settlement_identity(bound) == *identity)
                 && retained.preview.as_ref().is_some_and(|preview| {
-                    preview.submission_ready && preview.draft_id == registration.draft_id.as_str()
+                    preview.submission_ready && preview.draft_id == draft_id.as_str()
                 })
         })
     }
@@ -1444,7 +1458,7 @@ impl ComposedDustRegistrationExecutor {
         identity: WalletDustRegistrationSettlementIdentity,
     ) -> Result<WalletDustRegistrationOperationCompletion, WalletDustRegistrationExecutorFailure>
     {
-        let bound = self.validate_bound(&identity)?;
+        self.validate_bound(&identity)?;
         let preview = match self
             .prepare
             .execute(PrepareWalletDustRegistrationCommand {
@@ -1458,7 +1472,7 @@ impl ComposedDustRegistrationExecutor {
             )) => {
                 return Ok(WalletDustRegistrationOperationCompletion::already_current(
                     identity,
-                    bound.revision,
+                    self.next_revision()?,
                 ));
             }
             Err(oxid_wallet_application::WalletDustRegistrationError::Operation(
@@ -1492,7 +1506,7 @@ impl ComposedDustRegistrationExecutor {
         Ok(WalletDustRegistrationOperationCompletion::prepared(
             identity,
             draft_id,
-            bound.revision,
+            self.next_revision()?,
         ))
     }
 
@@ -1585,17 +1599,21 @@ impl ComposedDustRegistrationExecutor {
             .preview
             .is_none()
         {
-            let RecoveredSubmission::Observed(transaction_id) =
-                self.recover_submission(&identity, &draft_id).await?
-            else {
-                return Err(WalletDustRegistrationExecutorFailure::Degraded);
+            return match self.recover_submission(&identity, &draft_id).await? {
+                RecoveredSubmission::Observed(transaction_id) => {
+                    Ok(WalletDustRegistrationOperationCompletion::submitted(
+                        identity,
+                        draft_id,
+                        transaction_id,
+                    ))
+                }
+                RecoveredSubmission::PreBroadcastCancelled => {
+                    self.complete_prebroadcast_cancellation(identity, draft_id)
+                }
             };
-            return Ok(WalletDustRegistrationOperationCompletion::submitted(
-                identity,
-                draft_id,
-                transaction_id,
-            ));
         }
+        #[cfg(all(target_os = "android", debug_assertions))]
+        eprintln!("oxid_dust_registration waiting_for_durable_approval");
         let Some(submission_generation) = self.persistence.await_submission().await else {
             return Err(WalletDustRegistrationExecutorFailure::Unavailable);
         };
@@ -1628,10 +1646,7 @@ impl ComposedDustRegistrationExecutor {
                     ));
                 }
                 RecoveredSubmission::PreBroadcastCancelled => {
-                    self.retained
-                        .lock()
-                        .map_err(|_| WalletDustRegistrationExecutorFailure::Unavailable)?
-                        .submission_uncertain = false;
+                    return self.complete_prebroadcast_cancellation(identity, draft_id);
                 }
             }
         }
@@ -1654,6 +1669,8 @@ impl ComposedDustRegistrationExecutor {
             .lock()
             .map_err(|_| WalletDustRegistrationExecutorFailure::Unavailable)?
             .submission_uncertain = true;
+        #[cfg(all(target_os = "android", debug_assertions))]
+        eprintln!("oxid_dust_registration native_submission_started");
         let submitted = match &self.submit {
             DustRegistrationSubmission::Explicit(submit) => {
                 submit
@@ -1676,16 +1693,26 @@ impl ComposedDustRegistrationExecutor {
                     .await
             }
         };
+        #[cfg(all(target_os = "android", debug_assertions))]
+        match &submitted {
+            Ok(_) => eprintln!("oxid_dust_registration native_submission_returned"),
+            Err(oxid_wallet_application::WalletDustRegistrationError::Operation(error)) => {
+                eprintln!("oxid_dust_registration native_submission_failed {error:?}");
+            }
+            Err(_) => eprintln!("oxid_dust_registration native_submission_admission_failed"),
+        }
         let submitted = match submitted {
             Ok(submitted) => submitted,
             Err(oxid_wallet_application::WalletDustRegistrationError::Operation(
                 oxid_wallet_application::WalletDustRegistrationPortError::SubmissionOutcomeUnknown
-                | oxid_wallet_application::WalletDustRegistrationPortError::SubmissionInProgress,
+                | oxid_wallet_application::WalletDustRegistrationPortError::SubmissionInProgress
+                | oxid_wallet_application::WalletDustRegistrationPortError::SubmissionNotInProgress,
             )) => {
-                let RecoveredSubmission::Observed(transaction_id) =
-                    self.recover_submission(&identity, &draft_id).await?
-                else {
-                    return Err(WalletDustRegistrationExecutorFailure::Degraded);
+                let transaction_id = match self.recover_submission(&identity, &draft_id).await? {
+                    RecoveredSubmission::Observed(transaction_id) => transaction_id,
+                    RecoveredSubmission::PreBroadcastCancelled => {
+                        return self.complete_prebroadcast_cancellation(identity, draft_id);
+                    }
                 };
                 self.retained
                     .lock()
@@ -1735,6 +1762,37 @@ impl ComposedDustRegistrationExecutor {
         ))
     }
 
+    fn complete_prebroadcast_cancellation(
+        &self,
+        identity: WalletDustRegistrationSettlementIdentity,
+        draft_id: WalletTransactionDraftId,
+    ) -> Result<WalletDustRegistrationOperationCompletion, WalletDustRegistrationExecutorFailure>
+    {
+        let mut retained = self
+            .retained
+            .lock()
+            .map_err(|_| WalletDustRegistrationExecutorFailure::Unavailable)?;
+        if retained
+            .bound
+            .as_ref()
+            .is_none_or(|bound| settlement_identity(bound) != identity)
+            || retained
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.draft_id != draft_id.as_str())
+        {
+            return Err(WalletDustRegistrationExecutorFailure::Degraded);
+        }
+        retained.preview = None;
+        retained.confirmation = None;
+        retained.submission_uncertain = false;
+        Ok(
+            WalletDustRegistrationOperationCompletion::submission_cancelled_before_broadcast(
+                identity, draft_id,
+            ),
+        )
+    }
+
     async fn recover_submission(
         &self,
         identity: &WalletDustRegistrationSettlementIdentity,
@@ -1755,6 +1813,9 @@ impl ComposedDustRegistrationExecutor {
                 .await
                 .map_err(map_registration_failure)?,
         };
+        if status.draft_id != draft_id.as_str() {
+            return Err(WalletDustRegistrationExecutorFailure::Degraded);
+        }
         if status.state == "cancelled" && status.transaction_id.is_none() {
             return Ok(RecoveredSubmission::PreBroadcastCancelled);
         }
@@ -1926,6 +1987,14 @@ impl ExecuteWalletDustRegistrationOperation for ComposedDustRegistrationExecutor
         operation: WalletDustRegistrationRuntimeOperation,
     ) -> WalletDustRegistrationOperationFuture<'_> {
         Box::pin(async move {
+            let deadline = match &operation {
+                WalletDustRegistrationRuntimeOperation::Submit(
+                    WalletDustRegistrationEffect::Submit { identity, draft_id },
+                ) if self.has_live_submission_preview(identity, draft_id) => {
+                    self.operation_deadline.max(LIVE_SUBMISSION_DEADLINE)
+                }
+                _ => self.operation_deadline,
+            };
             let future = async {
                 match operation {
                     WalletDustRegistrationRuntimeOperation::Prepare(
@@ -1958,7 +2027,7 @@ impl ExecuteWalletDustRegistrationOperation for ComposedDustRegistrationExecutor
             // On a Tokio host every admitted operation has a wall-clock deadline.
             // Pure executor tests without a reactor use scripted timeout failures.
             if tokio::runtime::Handle::try_current().is_ok() {
-                tokio::time::timeout(self.operation_deadline, future)
+                tokio::time::timeout(deadline, future)
                     .await
                     .unwrap_or(Err(WalletDustRegistrationExecutorFailure::TimedOut))
             } else {

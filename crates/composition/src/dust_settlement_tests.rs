@@ -32,6 +32,7 @@ struct FakeServices {
     sync_ready: Mutex<Result<bool, ()>>,
     submit_unknown: Mutex<bool>,
     submit_timeout: Mutex<bool>,
+    submit_delay: Mutex<Option<Duration>>,
     submit_rejected: Mutex<bool>,
     registration_already_current: Mutex<bool>,
     registration_prepare_failure: Mutex<Option<WalletDustRegistrationPortError>>,
@@ -49,6 +50,7 @@ impl FakeServices {
             sync_ready: Mutex::new(Ok(true)),
             submit_unknown: Mutex::new(false),
             submit_timeout: Mutex::new(false),
+            submit_delay: Mutex::new(None),
             submit_rejected: Mutex::new(false),
             registration_already_current: Mutex::new(false),
             registration_prepare_failure: Mutex::new(None),
@@ -240,6 +242,10 @@ impl SubmitWalletDustRegistrationUseCase for FakeServices {
     ) -> WalletDustRegistrationSubmissionViewFuture<'a> {
         Box::pin(async move {
             self.record("submit");
+            let delay = *self.submit_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
             if *self.submit_timeout.lock().unwrap() {
                 return Err(WalletDustRegistrationError::Operation(
                     WalletDustRegistrationPortError::Timeout,
@@ -1000,7 +1006,7 @@ fn timed_out_submit_retry_reconciles_public_status_without_a_second_submit() {
 }
 
 #[test]
-fn pre_broadcast_timeout_retries_only_after_cancellation_is_observed() {
+fn pre_broadcast_timeout_requests_new_consent_after_cancellation_is_observed() {
     let fake = Arc::new(FakeServices::new());
     *fake.submit_timeout.lock().unwrap() = true;
     *fake.status_state.lock().unwrap() = "cancelled".to_owned();
@@ -1015,6 +1021,21 @@ fn pre_broadcast_timeout_retries_only_after_cancellation_is_observed() {
     *fake.submit_timeout.lock().unwrap() = false;
     assert_eq!(
         block_on(capability.retry()).unwrap().state,
+        oxid_wallet_application::WalletDustRegistrationSettlementState::AwaitingAuthorization
+    );
+    assert_eq!(
+        fake.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| **call == "submit")
+            .count(),
+        1
+    );
+    assert_eq!(
+        block_on(capability.authorize(confirmation(true)))
+            .unwrap()
+            .state,
         oxid_wallet_application::WalletDustRegistrationSettlementState::Ready
     );
     assert_eq!(
@@ -1140,6 +1161,73 @@ fn restart_recovers_included_submission_with_no_settlement_transaction_id() {
     assert!(calls.contains(&"status"));
     assert!(!calls.contains(&"authorize"));
     assert!(!calls.contains(&"submit"));
+}
+
+#[test]
+fn restored_submission_rearms_only_after_exact_prebroadcast_cancellation() {
+    use oxid_wallet_application::{
+        WalletDustRegistrationSettlementAuthorizationPhase as Phase,
+        WalletDustRegistrationSettlementState as State,
+    };
+
+    for (status, expected) in [
+        ("cancelled", State::AwaitingAuthorization),
+        ("running", State::Degraded),
+    ] {
+        let fake = Arc::new(FakeServices::new());
+        let prepared = block_on(capability(&fake).refresh("profile_test".to_owned())).unwrap();
+        let mut record = WalletDustRegistrationRecoveryRecord::from_projection(&prepared).unwrap();
+        record.state = State::Submitting;
+        record.registration.as_mut().unwrap().authorization_phase = Phase::Submitting;
+        let store = Arc::new(InMemoryWalletDustRegistrationRecoveryStore::default());
+        store.save(record).unwrap();
+        *fake.status_state.lock().unwrap() = status.to_owned();
+        fake.calls.lock().unwrap().clear();
+
+        let restarted = capability_with_store(&fake, store.clone());
+        let result = block_on(restarted.refresh("profile_test".to_owned()));
+        assert_eq!(result.is_ok(), status == "cancelled");
+        assert_eq!(restarted.projection().unwrap().state, expected);
+        assert_eq!(
+            restarted.authorization_review().is_ok(),
+            status == "cancelled"
+        );
+        let calls = fake.calls.lock().unwrap();
+        assert!(calls.contains(&"status"));
+        assert!(!calls.contains(&"authorize"));
+        assert!(!calls.contains(&"submit"));
+        if status == "running" {
+            assert_eq!(store.load().unwrap().unwrap().state, State::Submitting);
+        }
+    }
+}
+
+#[test]
+fn native_submission_can_finish_after_the_control_operation_deadline() {
+    use oxid_wallet_application::WalletDustRegistrationSettlementState as State;
+
+    let fake = Arc::new(FakeServices::new());
+    let capability = capability_with_deadline(&fake, Duration::from_millis(50));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let review = capability.refresh("profile_test".to_owned()).await.unwrap();
+        assert_eq!(review.state, State::AwaitingAuthorization);
+        *fake.submit_delay.lock().unwrap() = Some(Duration::from_millis(125));
+        let submitted = capability.authorize(confirmation(true)).await.unwrap();
+        assert_eq!(submitted.state, State::Ready);
+        assert_eq!(
+            fake.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| **call == "submit")
+                .count(),
+            1
+        );
+    });
 }
 
 #[test]

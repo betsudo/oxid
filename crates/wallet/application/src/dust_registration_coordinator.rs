@@ -78,18 +78,19 @@ impl WalletDustRegistrationCoordinator {
         let previous = self.projection;
         self.projection = reduce_wallet_dust_registration_settlement(&previous, event.clone());
         let accepted = self.projection != previous;
-        let eligibility_permits_prepare =
-            accepted && matches!(&event, Event::Eligibility { eligible: true, .. });
+        let prepare_permitted = accepted
+            && matches!(
+                &event,
+                Event::Eligibility { eligible: true, .. }
+                    | Event::SubmissionCancelledBeforeBroadcast { .. }
+            );
         let authorization_stopped = accepted
             && matches!(
                 &event,
                 Event::AuthorizationRejected { .. } | Event::Cancelled { .. }
             );
-        self.active_effect = next_effect(
-            &self.projection,
-            eligibility_permits_prepare,
-            authorization_stopped,
-        );
+        self.active_effect =
+            next_effect(&self.projection, prepare_permitted, authorization_stopped);
         if accepted
             && (self.projection.identity != previous.identity
                 || !matches!(
@@ -105,7 +106,7 @@ impl WalletDustRegistrationCoordinator {
 
 fn next_effect(
     projection: &Projection,
-    eligibility_permits_prepare: bool,
+    prepare_permitted: bool,
     authorization_stopped: bool,
 ) -> Option<WalletDustRegistrationEffect> {
     let identity = projection.identity.clone()?;
@@ -127,7 +128,7 @@ fn next_effect(
                     Some(WalletDustRegistrationEffect::Prepare { identity })
                 }
                 Some(registration) => registration_effect(identity, registration),
-                None if projection.preparation_revision == 0 || eligibility_permits_prepare => {
+                None if projection.preparation_revision == 0 || prepare_permitted => {
                     Some(WalletDustRegistrationEffect::Prepare { identity })
                 }
                 None => None,
