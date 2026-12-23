@@ -103,7 +103,7 @@ pub(super) fn ProtectedDustReviewCard(review: WalletDustProtectedReview) -> Elem
     let mut error = use_signal(|| None::<String>);
     let submit = Arc::clone(&review.submit);
     rsx! {
-        details { class: "account-sync-card__details", "data-testid": "wallet-dust-protected-review",
+        details { class: "surface-card dust-registration-review", "data-testid": "wallet-dust-protected-review",
             summary { "Review DUST registration" }
             h3 { "{review.title}" }
             p { "{review.summary}" }

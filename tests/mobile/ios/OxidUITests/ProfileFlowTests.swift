@@ -669,14 +669,19 @@ final class ProfileFlowTests: XCTestCase {
             string: "openid-credential-offer://?credential_offer=%7B%7D"
         ))
         application.open(offer)
-        XCTAssertTrue(
-            application.staticTexts[
-                "App link recognized as a credential offer. Review the request before consent."
-            ].waitForExistence(timeout: 10)
-        )
+        let importedOffer = application.descendants(matching: .any)[
+            "Imported credential offer retained privately"
+        ].firstMatch
+        XCTAssertTrue(importedOffer.waitForExistence(timeout: 10))
+        let staleNotice = application.staticTexts[
+            "App link recognized as a credential offer. Review the request before consent."
+        ]
+        XCTAssertFalse(staleNotice.exists)
         XCTAssertTrue(application.buttons["Dismiss identity request"].exists)
         XCTAssertTrue(application.staticTexts["Credentials"].exists)
         application.buttons["Dismiss identity request"].tap()
+        XCTAssertTrue(importedOffer.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(staleNotice.exists)
 
         let login = try XCTUnwrap(URL(string:
             "openid4vp://authorize?client_id=http%3A%2F%2F127.0.0.1%3A32192%2Fverifier&request_uri=http%3A%2F%2F127.0.0.1%3A32192%2Fverifier%2Frequest"
@@ -692,11 +697,8 @@ final class ProfileFlowTests: XCTestCase {
 
         application.terminate()
         application.open(offer)
-        XCTAssertTrue(
-            application.staticTexts[
-                "App link recognized as a credential offer. Review the request before consent."
-            ].waitForExistence(timeout: 15)
-        )
+        XCTAssertTrue(importedOffer.waitForExistence(timeout: 15))
+        XCTAssertFalse(staleNotice.exists)
         XCTAssertTrue(application.buttons["Dismiss identity request"].exists)
     }
 

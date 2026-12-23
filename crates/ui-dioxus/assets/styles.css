@@ -587,6 +587,12 @@ textarea:focus-visible {
   line-height: 1.45;
 }
 
+.identity-ingress-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-3);
+}
+
 .identity-ingress-dismiss {
   margin-left: var(--space-3);
   padding: var(--space-1) var(--space-2);
@@ -1206,6 +1212,8 @@ textarea:focus-visible {
 .wallet-balance-note {
   grid-column: 2;
   min-width: 0;
+  min-block-size: 1.4em;
+  line-height: 1.4;
   text-align: end;
   overflow-wrap: anywhere;
 }
@@ -1462,6 +1470,10 @@ textarea:focus-visible {
   margin-top: var(--space-4);
 }
 
+.account-sync-card[hidden] {
+  display: none;
+}
+
 .account-sync-card__provenance {
   margin: 0;
   color: var(--text-muted);
@@ -1478,12 +1490,18 @@ textarea:focus-visible {
   padding-top: var(--space-3);
 }
 
+.dust-registration-review {
+  margin-top: var(--space-4);
+}
+
+.dust-registration-review > summary,
 .account-sync-card__details > summary {
   color: var(--text-muted);
   cursor: pointer;
   font-weight: 700;
 }
 
+.dust-registration-review[open] > summary,
 .account-sync-card__details[open] > summary {
   margin-bottom: var(--space-3);
 }
@@ -4581,6 +4599,12 @@ select:focus-visible {
 
   .app-header {
     gap: var(--space-2);
+  }
+
+  .app-header__title strong {
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+    white-space: normal;
   }
 
   .app-header__title small {
