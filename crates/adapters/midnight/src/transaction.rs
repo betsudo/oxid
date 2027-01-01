@@ -32,7 +32,9 @@ use midnight_ledger::{
 use midnight_serialize::Deserializable;
 use midnight_storage::{DefaultDB, arena::Sp, storage::HashMap as LedgerHashMap};
 use midnight_transient_crypto::commitment::PedersenRandomness;
-use oxid_diagnostics_application::{DiagnosticCode, DiagnosticSeverity};
+use oxid_diagnostics_application::{
+    DiagnosticCode, DiagnosticEventSinkPort, DiagnosticSeverity, NoopDiagnosticEventSink,
+};
 use oxid_wallet_application::{
     AuthorizeWalletTransferRequest, PrepareShieldedWalletTransferRequest,
     PrepareWalletTransferRequest, SubmitWalletTransferRequest, SubmittedWalletTransfer,
@@ -320,6 +322,7 @@ pub(crate) struct MidnightCompletionRequest {
     pub(crate) expires_at_seconds: u64,
     control: Arc<MidnightSubmissionControl>,
     origin: MidnightCompletionOrigin,
+    diagnostics: Arc<dyn DiagnosticEventSinkPort>,
 }
 
 impl MidnightCompletionRequest {
@@ -334,7 +337,20 @@ impl MidnightCompletionRequest {
             expires_at_seconds,
             control,
             origin,
+            diagnostics: Arc::new(NoopDiagnosticEventSink),
         }
+    }
+
+    pub(crate) fn with_diagnostics(
+        mut self,
+        diagnostics: Arc<dyn DiagnosticEventSinkPort>,
+    ) -> Self {
+        self.diagnostics = diagnostics;
+        self
+    }
+
+    pub(crate) fn diagnostics(&self) -> &dyn DiagnosticEventSinkPort {
+        self.diagnostics.as_ref()
     }
 
     pub(crate) fn pre_broadcast_scope(&self) -> (MidnightPreBroadcastKind, &str, &str) {
@@ -1193,6 +1209,7 @@ where
                         profile_id: profile_id.clone(),
                         draft_id: request.draft_id.clone(),
                     },
+                    diagnostics: self.diagnostic_sink(),
                 },
                 dust_seed,
             )
@@ -2193,6 +2210,7 @@ where
             let worker_control = Arc::clone(&control);
             let (sender, receiver) = futures::channel::oneshot::channel();
             let diagnostics = self.diagnostic_sink();
+            let worker_diagnostics = Arc::clone(&diagnostics);
             let spawn = thread::Builder::new()
                 .name("oxid-midnight-submit".to_owned())
                 .spawn(move || {
@@ -2203,6 +2221,7 @@ where
                                 expires_at_seconds,
                                 control: Arc::clone(&worker_control),
                                 origin: MidnightCompletionOrigin::Transfer,
+                                diagnostics: Arc::clone(&worker_diagnostics),
                             },
                             dust_seed,
                         )
