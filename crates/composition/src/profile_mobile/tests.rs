@@ -78,3 +78,55 @@ fn app_environment_proof_settings_require_consent_for_a_legacy_endpoint() {
         "initial composition never writes a preference"
     );
 }
+
+#[cfg(feature = "standalone-development")]
+#[test]
+fn app_local_prover_preserves_its_cache_and_has_no_remote_override() {
+    use oxid_adapter_midnight::{MidnightLocalProvingConfig, MidnightProvingMode};
+    use oxid_platform_ports::{
+        ProofServiceMode, ProofServiceSettingsError, ProofServiceSettingsPort as _,
+    };
+
+    let root = std::env::temp_dir().join("oxid-test-private-prover");
+    let cache = MidnightLocalProvingConfig::new(root.join("existing-cache")).unwrap();
+    let config = mobile_standalone_config_from_routes(
+        "ws://127.0.0.1:8088/api/v4/graphql/ws",
+        "http://127.0.0.1:8088/api/v4/graphql",
+        "ws://127.0.0.1:9944",
+        "http://127.0.0.1:6300",
+    )
+    .unwrap()
+    .with_proof_service(Arc::new(oxid_adapter_midnight::MidnightProofService::new(
+        cache.clone(),
+        root.join("unrelated.preference"),
+        None,
+    )));
+    let (app, settings) = super::app_standalone_proving_at(config, &root.join("settings")).unwrap();
+    assert_eq!(app.proving(), MidnightProvingMode::Local(cache));
+    assert_eq!(settings.preference().mode, ProofServiceMode::OnDevice);
+    assert!(settings.preference().reviewed_origin.is_none());
+    assert!(matches!(
+        settings.select(ProofServiceMode::External),
+        Err(ProofServiceSettingsError::ExternalNotAllowed)
+    ));
+}
+
+#[cfg(feature = "standalone-development")]
+#[test]
+fn legacy_prover_configuration_requires_an_absolute_app_cache() {
+    let config = mobile_standalone_config_from_routes(
+        "ws://127.0.0.1:8088/api/v4/graphql/ws",
+        "http://127.0.0.1:8088/api/v4/graphql",
+        "ws://127.0.0.1:9944",
+        "http://127.0.0.1:6300",
+    )
+    .unwrap();
+    assert!(matches!(
+        super::app_standalone_proving_at(config, std::path::Path::new("relative")),
+        Err(
+            HeadlessCompositionError::InvalidMidnightLocalProvingConfiguration(
+                oxid_adapter_midnight::MidnightLocalProvingConfigError::InvalidCacheDirectory
+            )
+        )
+    ));
+}

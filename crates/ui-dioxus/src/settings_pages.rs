@@ -97,7 +97,12 @@ pub(super) fn SettingsTasks(
 
 #[component]
 pub(super) fn ProofServicePage() -> Element {
-    let settings = consume_context::<WalletUiServices>().proof_service_settings;
+    render_proof_service_settings(consume_context::<WalletUiServices>().proof_service_settings)
+}
+
+fn render_proof_service_settings(
+    settings: Option<std::sync::Arc<dyn oxid_platform_ports::ProofServiceSettingsPort>>,
+) -> Element {
     let mut network = try_consume_context::<NetworkCompatibilityUi>();
     let mut preference = use_signal(|| settings.as_ref().map(|settings| settings.preference()));
     let mut saving = use_signal(|| false);
@@ -195,6 +200,141 @@ pub(super) fn SettingsAbout() -> Element {
                 div { dt { "Version" } dd { {env!("CARGO_PKG_VERSION")} } }
                 div { dt { "License" } dd { {env!("CARGO_PKG_LICENSE")} } }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod proof_service_tests {
+    use std::sync::Arc;
+
+    use dioxus::dioxus_core::{DynamicNode, TemplateNode};
+    use oxid_platform_ports::{ProofServicePreference, ProofServiceSettingsPort};
+
+    use super::*;
+
+    struct PreferenceFixture(ProofServiceMode, bool);
+
+    impl ProofServiceSettingsPort for PreferenceFixture {
+        fn preference(&self) -> ProofServicePreference {
+            ProofServicePreference {
+                mode: self.0,
+                reviewed_origin: self.1.then(|| "https://prover.example.test".to_owned()),
+            }
+        }
+
+        fn select(
+            &self,
+            _: ProofServiceMode,
+        ) -> Result<ProofServicePreference, ProofServiceSettingsError> {
+            panic!("rendering must not change the proof service")
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct HarnessProps {
+        mode: Option<ProofServiceMode>,
+        external_available: bool,
+    }
+
+    fn harness(props: HarnessProps) -> Element {
+        let settings = props.mode.map(|mode| {
+            Arc::new(PreferenceFixture(mode, props.external_available))
+                as Arc<dyn ProofServiceSettingsPort>
+        });
+        render_proof_service_settings(settings)
+    }
+
+    fn collect_text<'a>(
+        dom: &'a VirtualDom,
+        owner: &'a VNode,
+        node: &'a TemplateNode,
+        output: &mut Vec<&'a str>,
+    ) {
+        match node {
+            TemplateNode::Text { text } => output.push(text),
+            TemplateNode::Element { children, .. } => {
+                for child in *children {
+                    collect_text(dom, owner, child, output);
+                }
+            }
+            TemplateNode::Dynamic { id } => match &owner.dynamic_nodes[*id] {
+                DynamicNode::Text(text) => output.push(&text.value),
+                DynamicNode::Fragment(children) => {
+                    for child in children {
+                        for node in child.template.roots {
+                            collect_text(dom, child, node, output);
+                        }
+                    }
+                }
+                DynamicNode::Component(component) => {
+                    let child = component
+                        .mounted_scope(*id, owner, dom)
+                        .unwrap()
+                        .root_node();
+                    for node in child.template.roots {
+                        collect_text(dom, child, node, output);
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+
+    #[test]
+    fn proof_settings_only_offer_reviewed_service_and_show_selected_mode() {
+        for (mode, reviewed, expected_mode, offered_action, hidden_action) in [
+            (
+                None,
+                false,
+                "Proof service settings are unavailable.",
+                "",
+                "Use external endpoint",
+            ),
+            (
+                Some(ProofServiceMode::OnDevice),
+                false,
+                "Active proof service: On-device",
+                "",
+                "Use external endpoint",
+            ),
+            (
+                Some(ProofServiceMode::OnDevice),
+                true,
+                "Active proof service: On-device",
+                "Use external endpoint",
+                "Use on-device proving",
+            ),
+            (
+                Some(ProofServiceMode::External),
+                true,
+                "Active proof service: External endpoint",
+                "Use on-device proving",
+                "Use external endpoint",
+            ),
+        ] {
+            let mut dom = VirtualDom::new_with_props(
+                harness,
+                HarnessProps {
+                    mode,
+                    external_available: reviewed,
+                },
+            );
+            dom.rebuild_in_place();
+            let root = dom.get_scope(ScopeId::ROOT).unwrap().root_node();
+            let mut parts = Vec::new();
+            for node in root.template.roots {
+                collect_text(&dom, root, node, &mut parts);
+            }
+            let rendered = parts.join(" ");
+            assert!(rendered.contains(expected_mode), "{rendered}");
+            assert!(rendered.contains(offered_action), "{rendered}");
+            assert!(!rendered.contains(hidden_action), "{rendered}");
+            assert_eq!(
+                rendered.contains("https://prover.example.test"),
+                reviewed,
+                "{rendered}"
+            );
         }
     }
 }

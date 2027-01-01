@@ -324,3 +324,10 @@ fn assemble_headless_environment(
         }
     }
 }
+
+#[cfg(all(
+    test,
+    feature = "standalone-development",
+    not(any(target_arch = "wasm32", target_os = "ios", target_os = "android"))
+))]
+mod tests;
