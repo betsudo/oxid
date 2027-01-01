@@ -549,6 +549,7 @@ where
             let draft_id = request.draft_id;
             let mut cancel_on_drop = CancelSubmissionOnDrop::new(Arc::clone(&control));
             let worker_control = Arc::clone(&control);
+            let diagnostics = self.diagnostic_sink();
             let (sender, receiver) = futures::channel::oneshot::channel();
             thread::Builder::new()
                 .name("oxid-midnight-dust-register".to_owned())
@@ -560,7 +561,8 @@ where
                                 expires_at_seconds,
                                 Arc::clone(&worker_control),
                                 MidnightCompletionOrigin::DustRegistration,
-                            ),
+                            )
+                            .with_diagnostics(Arc::clone(&diagnostics)),
                             dust_seed,
                         )
                     };
