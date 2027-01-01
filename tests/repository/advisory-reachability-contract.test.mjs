@@ -61,19 +61,16 @@ test("crypto-bigint findings fail closed regardless of the clock", (t) => {
   assert.notEqual(audit(t, [otherVersion]).status, 0);
 });
 
-test("the Dalek exception is limited to 4.1.3 and a bounded UTC window", (t) => {
-  const dalek = {
-    advisory: { id: "RUSTSEC-2026-0620" },
-    package: { name: "curve25519-dalek", version: "4.1.3" },
-  };
-  const accepted = audit(t, [dalek], "", 0, "2026-12-30");
-  assert.equal(accepted.status, 0);
-  assert.match(accepted.stderr, /Warning: active finding RUSTSEC-2026-0620 curve25519-dalek 4\.1\.3/u);
-  for (const day of ["2026-12-31", ""]) {
-    const denied = audit(t, [dalek], "", 0, day);
-    assert.notEqual(denied.status, 0);
-    assert.match(denied.stderr, /Denied: RUSTSEC-2026-0620 curve25519-dalek 4\.1\.3/u);
+test("Dalek findings fail closed even within the former exception window", (t) => {
+  for (const version of ["4.1.3", "5.0.0"]) {
+    const dalek = {
+      advisory: { id: "RUSTSEC-2026-0620" },
+      package: { name: "curve25519-dalek", version },
+    };
+    for (const day of ["2026-12-30", "2026-12-31", ""]) {
+      const denied = audit(t, [dalek], "", 0, day);
+      assert.notEqual(denied.status, 0);
+      assert.ok(denied.stderr.includes(`Denied: RUSTSEC-2026-0620 curve25519-dalek ${version}`));
+    }
   }
-  const unpatched5 = { ...dalek, package: { ...dalek.package, version: "5.0.0" } };
-  assert.notEqual(audit(t, [dalek, unpatched5], "", 0, "2026-12-30").status, 0);
 });

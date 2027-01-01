@@ -473,6 +473,69 @@ mod tests {
     }
 
     #[test]
+    fn readiness_probes_external_proving_only_after_selection() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let prover = format!("http://{}", listener.local_addr().unwrap());
+        let selected = Arc::new(AtomicBool::new(false));
+        let observe_selection = selected.clone();
+        let readiness = StandaloneDeploymentReadiness::new(
+            StandaloneDeploymentProfile::Local,
+            "ws://127.0.0.1:0/graphql/ws",
+            "http://127.0.0.1:0/graphql",
+            "ws://127.0.0.1:0",
+            &prover,
+            None,
+        )
+        .unwrap()
+        .with_external_prover_selection(move || observe_selection.load(Ordering::Relaxed));
+
+        assert_eq!(
+            readiness.inspect().prover(),
+            DeploymentServiceReadiness::OnDevice
+        );
+        let result = listener.accept();
+        assert!(result.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock));
+
+        selected.store(true, Ordering::Relaxed);
+        let (snapshot, contacted) = thread::scope(|scope| {
+            let inspect = scope.spawn(|| readiness.inspect());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let contacted = loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(std::time::Duration::from_secs(1)))
+                            .unwrap();
+                        let mut request = [0_u8; 1024];
+                        assert!(stream.read(&mut request).unwrap() > 0);
+                        stream
+                            .set_write_timeout(Some(std::time::Duration::from_secs(1)))
+                            .unwrap();
+                        stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        break true;
+                    }
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break false,
+                }
+            };
+            (inspect.join().unwrap(), contacted)
+        });
+        assert!(contacted);
+        assert_eq!(snapshot.prover(), DeploymentServiceReadiness::Ready);
+    }
+
+    #[test]
     fn tailnet_requires_one_tls_magic_dns_identity() {
         let valid = StandaloneDeploymentReadiness::new(
             StandaloneDeploymentProfile::Tailnet,
