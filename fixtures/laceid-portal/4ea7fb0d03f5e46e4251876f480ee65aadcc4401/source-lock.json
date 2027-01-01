@@ -1,0 +1,8 @@
+{
+  "integrationCommit": "4ea7fb0d03f5e46e4251876f480ee65aadcc4401",
+  "integrationTree": "ebc4c13036a06a7200183b2bee64234f7f847f31",
+  "profileSourceCommit": "76e8edf394a4cb37ca822037272d543c68f25f71",
+  "provenancePath": "openid4vci-final/provenance.json",
+  "provenanceSha256": "414d113c24f5442954286d2156b91a0dfd52a86e7607f7b3052d62c4878e96b5",
+  "schema": "oxid-portal-source-lock-v3"
+}

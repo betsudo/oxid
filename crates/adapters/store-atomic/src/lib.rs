@@ -110,6 +110,29 @@ pub fn read_owner_private_bounded(
 ///
 /// See the crate documentation for the exact guarantees.
 pub fn write_owner_private(path: &Path, bytes: &[u8]) -> Result<(), AtomicStoreError> {
+    write_owner_private_with(path, bytes, |temporary, destination| {
+        fs::rename(temporary, destination).map(|()| true)
+    })
+    .map(|_| ())
+}
+
+/// Publishes a complete first record without replacing an existing record.
+/// Returns false if another writer already owns the destination.
+pub fn create_owner_private(path: &Path, bytes: &[u8]) -> Result<bool, AtomicStoreError> {
+    write_owner_private_with(path, bytes, |temporary, destination| {
+        match fs::hard_link(temporary, destination) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(error),
+        }
+    })
+}
+
+fn write_owner_private_with(
+    path: &Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&Path, &Path) -> std::io::Result<bool>,
+) -> Result<bool, AtomicStoreError> {
     reject_non_private_file(path)?;
     let parent = path.parent().ok_or(AtomicStoreError::Unavailable)?;
     ensure_private_directory(parent)?;
@@ -122,23 +145,18 @@ pub fn write_owner_private(path: &Path, bytes: &[u8]) -> Result<(), AtomicStoreE
         .open(&temporary)
         .map_err(|_| AtomicStoreError::Unavailable)?;
 
-    // From here on any failure must not leave the temporary file behind.
-    let outcome = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|_| AtomicStoreError::Unavailable)
-        .and_then(|()| {
-            drop(file);
-            fs::rename(&temporary, path).map_err(|_| AtomicStoreError::Unavailable)
-        });
-    if outcome.is_err() {
-        let _ = fs::remove_file(&temporary);
-        return outcome;
+    let prepared = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = prepared
+        .and_then(|()| publish(&temporary, path))
+        .map_err(|_| AtomicStoreError::Unavailable);
+    // A rename already removed this name. A first write linked it to the
+    // destination; the temporary name is still ours on success or failure.
+    let _ = fs::remove_file(&temporary);
+    if matches!(result, Ok(true)) {
+        sync_directory(parent);
     }
-
-    // The rename is only durable once the directory entry is flushed.
-    sync_directory(parent);
-    Ok(())
+    result
 }
 
 /// Rejects a destination that exists but is not an owner-private regular
@@ -315,6 +333,33 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
             .count();
         assert_eq!(leftovers, 0, "no temporary file may survive a write");
+    }
+
+    #[test]
+    fn competing_first_writes_publish_one_complete_record() {
+        let directory = scratch("first-write-race");
+        let path = directory.join("profile.json");
+        let barrier = std::sync::Barrier::new(2);
+        let writes = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                barrier.wait();
+                create_owner_private(&path, b"first record").unwrap()
+            });
+            let second = scope.spawn(|| {
+                barrier.wait();
+                create_owner_private(&path, b"another record").unwrap()
+            });
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(writes.0, writes.1);
+        let expected: &[u8] = if writes.0 {
+            b"first record"
+        } else {
+            b"another record"
+        };
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

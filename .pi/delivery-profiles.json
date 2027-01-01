@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 1,
+  "defaultProfile": "production-ready",
+  "profiles": {
+    "prototype": {
+      "remoteMutation": false,
+      "mergeEligible": false,
+      "evidenceClass": "provisional",
+      "maximumReviewers": 1,
+      "targets": {
+        "required": ["basic"],
+        "optionalHostedOnDemand": ["unit-linux", "headless-linux"],
+        "maximumFocusedQualifications": 1,
+        "neverImplied": [
+          "full-nix",
+          "ui-linux",
+          "ui-release-linux",
+          "coverage-linux",
+          "quality",
+          "nix-package",
+          "compact-artifacts",
+          "real-portal",
+          "real-midnight",
+          "desktop",
+          "ios",
+          "android",
+          "physical-device",
+          "tailnet",
+          "hosted-ci",
+          "multi-review"
+        ]
+      },
+      "sloSeconds": {
+        "firstFeedback": 180,
+        "focusedIteration": 600,
+        "workItem": 3600
+      },
+      "closeoutFields": [
+        "hypothesis",
+        "result",
+        "changedPaths",
+        "checksRun",
+        "knownGaps",
+        "resourceUse",
+        "promotionPlan"
+      ]
+    },
+    "production-ready": {
+      "remoteMutation": "authority-gated",
+      "mergeEligible": "after-required-gates",
+      "evidenceClass": "production",
+      "maximumReviewers": 1,
+      "qualityBudget": {
+        "targetPercent": 70,
+        "mandatoryInvariantsPercent": 100,
+        "maximumAutomaticReviewRounds": 1,
+        "advisoryDisposition": "follow-up"
+      },
+      "reviewControl": {
+        "routineRounds": 1,
+        "maximumRounds": 3,
+        "blockerOverrides": [
+          "security",
+          "irreversible-effect",
+          "required-ci",
+          "acceptance"
+        ],
+        "freezeRequired": true,
+        "frozenAllowedActions": [
+          "ci",
+          "metrics",
+          "merge",
+          "closeout",
+          "status"
+        ],
+        "followUpLabel": "factory:follow-up",
+        "technicalDebtLabel": "technical-debt",
+        "staleAfterDays": 30,
+        "trustedActors": [
+          "yshyn-iohk"
+        ]
+      },
+      "targets": {
+        "strategy": "path-and-risk",
+        "featureCiProfile": "feature"
+      },
+      "supervision": {
+        "implementationChildrenPerInvocation": 1,
+        "childMayDelegate": false,
+        "supervisorOwnedPhases": [
+          "review",
+          "hosted-ci",
+          "retry",
+          "metrics",
+          "merge"
+        ],
+        "localGate": {
+          "gateId": "production-ready",
+          "receiptCommand": "node scripts/loop/local-gate.mjs",
+          "reusePolicy": "exact-head"
+        },
+        "resumePolicy": "reuse-only",
+        "terminalCheckpoint": [
+          "headSha",
+          "validationReceipt",
+          "workerMetrics",
+          "remainingRisks"
+        ]
+      },
+      "preMutationFastPath": {
+        "executionProfile": "small-slice",
+        "maximumToolCallsBeforeOutcome": 20,
+        "readPolicy": "envelope-required-reads-only",
+        "requiredAssessment": {
+          "refined": true,
+          "risk": "low",
+          "scope": "small"
+        },
+        "fallbackReasons": {
+          "missingAssessment": "missing-pre-mutation-assessment",
+          "t1": "t1-risk",
+          "ambiguous": "ambiguous-scope",
+          "dependency": "dependency-work",
+          "workflow": "workflow-change",
+          "release": "release-work",
+          "crossRepository": "cross-repository-work",
+          "notRefined": "issue-not-refined",
+          "riskTooHigh": "risk-not-low",
+          "scopeTooLarge": "scope-not-small"
+        },
+        "preservedGates": [
+          "branch-claim-checks",
+          "scoped-required-reads",
+          "focused-tests",
+          "signed-dco-commit-policy",
+          "exact-head-review-evidence",
+          "selected-hosted-ci",
+          "merge-authority"
+        ],
+        "terminalMetrics": [
+          "executionProfile",
+          "timeToFirstMutation",
+          "turns",
+          "toolCalls",
+          "providerTokenBuckets",
+          "validations",
+          "fallbackReason"
+        ]
+      }
+    }
+  },
+  "promotion": {
+    "explicit": true,
+    "refreshBase": "recorded-delivery-base",
+    "auditPrototypeGaps": true,
+    "invalidateProvisionalEvidence": true,
+    "recomputeTargets": true
+  },
+  "deliveryTarget": {
+    "required": true,
+    "productPattern": "origin/milestone-<x.y.z>",
+    "factoryTarget": "origin/develop",
+    "inferNewest": false,
+    "sessionLocal": true
+  },
+  "alwaysEnforced": [
+    "issue-backed-worktree",
+    "branch-grammar",
+    "conventional-commits",
+    "dco-signoff",
+    "gpg-signing",
+    "secret-and-custody-boundaries",
+    "process-ownership",
+    "disk-bounds"
+  ]
+}

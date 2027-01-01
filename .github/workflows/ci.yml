@@ -2,10 +2,25 @@ name: CI
 
 on:
   push:
-    branches: [develop, main]
+    branches: [develop, main, "milestone-*"]
   pull_request:
-    branches: [develop, main]
-  workflow_dispatch: {}
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Assurance profile to run
+        required: true
+        default: feature
+        type: choice
+        options: [feature, integration, release]
+      targets:
+        description: Extra hosted targets (comma-separated)
+        required: false
+        type: string
+      comparison_base:
+        description: Ancestor commit for an on-demand branch comparison
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -15,12 +30,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gate:
-    name: Repository gate (fmt, architecture, lint, tests, coverage)
+  plan:
+    name: Plan change-relevant CI targets
     runs-on: ubuntu-24.04
-    # The gate compiles and tests the workspace inside the devshell. Warm
-    # caches finish well under 20 minutes; the bound covers cold-cache runs.
-    timeout-minutes: 45
+    timeout-minutes: 2
+    outputs:
+      profile: ${{ steps.plan.outputs.profile }}
+      areas: ${{ steps.plan.outputs.areas }}
+      targets: ${{ steps.plan.outputs.targets }}
+      rust_changed: ${{ steps.plan.outputs.rust_changed }}
+      basic: ${{ steps.plan.outputs.basic }}
+      unit_linux: ${{ steps.plan.outputs.unit_linux }}
+      headless_linux: ${{ steps.plan.outputs.headless_linux }}
+      ui_linux: ${{ steps.plan.outputs.ui_linux }}
+      ui_release_linux: ${{ steps.plan.outputs.ui_release_linux }}
+      coverage_linux: ${{ steps.plan.outputs.coverage_linux }}
+      nix_package: ${{ steps.plan.outputs.nix_package }}
+      compact_artifacts: ${{ steps.plan.outputs.compact_artifacts }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -28,70 +54,401 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Select profile and target lanes
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.comparison_base || github.event.before || 'origin/develop' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
+          BASE_BRANCH: ${{ github.base_ref || '' }}
+          HEAD_BRANCH: ${{ github.head_ref || '' }}
+          REF_NAME: ${{ github.ref_name }}
+          REQUESTED_PROFILE: ${{ inputs.profile || 'auto' }}
+          EXTRA_TARGETS: ${{ inputs.targets || '' }}
+          COMPARISON_BASE_INPUT: ${{ inputs.comparison_base || '' }}
+        run: |
+          if [[ -n "$COMPARISON_BASE_INPUT" && ! "$COMPARISON_BASE_INPUT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'comparison_base must be a 40-character commit SHA' >&2
+            exit 1
+          fi
+          node scripts/ci/target-plan.mjs \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --event "$EVENT_NAME" \
+            --pr-draft "$PR_DRAFT" \
+            --base-branch "$BASE_BRANCH" \
+            --head-branch "$HEAD_BRANCH" \
+            --ref-name "$REF_NAME" \
+            --profile "$REQUESTED_PROFILE" \
+            --targets "$EXTRA_TARGETS" \
+            --format github >> "$GITHUB_OUTPUT"
+          node scripts/ci/target-plan.mjs \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --event "$EVENT_NAME" \
+            --pr-draft "$PR_DRAFT" \
+            --base-branch "$BASE_BRANCH" \
+            --head-branch "$HEAD_BRANCH" \
+            --ref-name "$REF_NAME" \
+            --profile "$REQUESTED_PROFILE" \
+            --targets "$EXTRA_TARGETS"
 
-      - name: Cache the devshell Nix store
-        uses: nix-community/cache-nix-action@135667ec418502fa5a3598af6fb9eb733888ce6a # v6.1.3
+  basic:
+    name: Basic gate (policy, lint, compile)
+    needs: plan
+    if: needs.plan.outputs.basic == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          primary-key: nix-devshell-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*.nix') }}
-          restore-prefixes-first-match: nix-devshell-${{ runner.os }}-
-          gc-max-store-size-linux: 6G
-          purge: true
-          purge-prefixes: nix-devshell-${{ runner.os }}-
-          purge-created: 0
-          purge-primary-key: never
-
-      - name: Cache cargo registry and build artifacts
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install repository gate tools
+        if: needs.plan.outputs.rust_changed != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends --yes ripgrep
+      - name: Run policy and harness contracts
+        if: needs.plan.outputs.rust_changed != 'true'
+        run: ./run.sh repository --strict
+      - name: Install Nix for a Rust-affecting change
+        if: needs.plan.outputs.rust_changed == 'true'
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Cache cargo registry
+        if: needs.plan.outputs.rust_changed == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: cargo-gate-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.sha }}
-          restore-keys: |
-            cargo-gate-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
-            cargo-gate-${{ runner.os }}-
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Configure object-level compiler cache
+        if: needs.plan.outputs.rust_changed == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            core.exportVariable('SCCACHE_GHA_VERSION', 'oxid-v1');
+            core.exportVariable('SCCACHE_GHA_RW_MODE', 'READ_ONLY');
+      - name: Run formatting, architecture, lint, and production compilation
+        if: needs.plan.outputs.rust_changed == 'true'
+        run: nix develop .#ci-rust --command ./scripts/ci/run-with-sccache-stats.sh ./run.sh basic --strict
 
-      - name: Run repository gate
-        run: nix develop --command ./run.sh --light --strict
-
-  nix-build:
-    name: Locked Nix package and Compact artifacts
+  unit_linux:
+    name: Unit tests (Linux host)
+    needs: plan
+    if: needs.plan.outputs.unit_linux == 'true'
     runs-on: ubuntu-24.04
-    # The per-push package build proves the locked package and Compact
-    # artifacts still build; its sandboxed test re-run (doCheck) moved to the
-    # checked variants exercised by the nightly `nix flake check` workflow,
-    # because the repository gate already executes every test on each push.
-    # This job runs in parallel with the gate, so the workflow's wall time is
-    # the slower of the two rather than their sum. Cold caches have reached
-    # ~40 minutes; keep bounded headroom for download throttling.
-    timeout-minutes: 60
+    # Keep the unit command bounded while reserving enough time for cold Nix
+    # setup, sccache metrics, and GitHub post-job cleanup. A green command on a
+    # cold runner can otherwise be cancelled after the test suite passes but
+    # before bounded cache/stat cleanup completes.
+    timeout-minutes: 18
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Configure object-level compiler cache
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            core.exportVariable('SCCACHE_GHA_VERSION', 'oxid-v1');
+            const trustedTrainPush = process.env.GITHUB_EVENT_NAME === 'push'
+              && (process.env.GITHUB_REF === 'refs/heads/develop'
+                || process.env.GITHUB_REF.startsWith('refs/heads/milestone-'));
+            core.exportVariable('SCCACHE_GHA_RW_MODE', trustedTrainPush ? 'READ_WRITE' : 'READ_ONLY');
+            core.exportVariable('SCCACHE_BACKEND_DIAGNOSTICS', trustedTrainPush ? 'on' : 'off');
+      - name: Compile and run workspace unit tests
+        run: nix develop .#ci-rust --command ./scripts/ci/run-with-sccache-stats.sh ./run.sh unit --strict
+
+  headless_linux:
+    name: Headless integration tests (Linux host)
+    needs: plan
+    if: needs.plan.outputs.headless_linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Configure object-level compiler cache
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            core.exportVariable('SCCACHE_GHA_VERSION', 'oxid-v1');
+            core.exportVariable('SCCACHE_GHA_RW_MODE', 'READ_ONLY');
+      - name: Run hermetic headless black-box tests
+        run: nix develop .#ci-rust --command ./scripts/ci/run-with-sccache-stats.sh ./run.sh headless-integration --strict
+
+  ui_linux:
+    name: UI and application profiles (Linux host)
+    needs: plan
+    if: needs.plan.outputs.ui_linux == 'true'
+    runs-on: ubuntu-24.04
+    # A read-only PR with no trusted sccache seed can finish the command at the
+    # 20-minute boundary. Keep the cold fallback bounded while leaving time for
+    # sccache metrics and GitHub post-job cleanup.
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Configure object-level compiler cache
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            core.exportVariable('SCCACHE_GHA_VERSION', 'oxid-v1');
+            core.exportVariable('SCCACHE_GHA_RW_MODE', 'READ_ONLY');
+      - name: Compile and test UI/application feature profiles
+        run: nix develop .#ci-ui --command ./scripts/ci/run-with-sccache-stats.sh ./run.sh ui --strict
+
+  ui_release_linux:
+    name: Optimized UI release artifact (Linux host)
+    needs: plan
+    if: needs.plan.outputs.ui_release_linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Configure object-level compiler cache
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            core.exportVariable('SCCACHE_GHA_VERSION', 'oxid-v1');
+            core.exportVariable('SCCACHE_GHA_RW_MODE', 'READ_ONLY');
+      - name: Build and inspect the production UI artifact
+        run: nix develop .#ci-ui --command ./scripts/ci/run-with-sccache-stats.sh ./run.sh ui-release --strict
+
+  coverage_linux:
+    name: Coverage (Linux host)
+    needs: plan
+    if: needs.plan.outputs.coverage_linux == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
-
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
-
-      - name: Cache the package-build Nix store
-        uses: nix-community/cache-nix-action@135667ec418502fa5a3598af6fb9eb733888ce6a # v6.1.3
+      - name: Cache cargo registry
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          primary-key: nix-build-${{ runner.os }}-${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*.nix', 'Cargo.lock') }}
-          restore-prefixes-first-match: nix-build-${{ runner.os }}-
-          gc-max-store-size-linux: 6G
-          purge: true
-          purge-prefixes: nix-build-${{ runner.os }}-
-          purge-created: 0
-          purge-primary-key: never
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Configure object-level compiler cache
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+            core.exportVariable('SCCACHE_GHA_ENABLED', 'on');
+            core.exportVariable('SCCACHE_GHA_VERSION', 'oxid-v1');
+            core.exportVariable('SCCACHE_GHA_RW_MODE', 'READ_ONLY');
+      - name: Measure the non-UI workspace once
+        timeout-minutes: 40
+        env:
+          OXID_COVERAGE_BASE: ${{ github.event.pull_request.base.sha || inputs.comparison_base || github.event.before || 'origin/develop' }}
+        run: nix develop .#ci-coverage --command ./scripts/ci/run-with-sccache-stats.sh ./run.sh coverage --strict
+      - name: Verify exact-checkout enforced coverage verdict
+        run: node scripts/coverage/verify-manifest.mjs
+      - name: Upload immutable coverage-policy evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-policy-evidence-${{ github.sha }}
+          path: |
+            target/coverage/${{ github.sha }}/reports/evaluation.json
+            target/coverage/${{ github.sha }}/reports/changed-lines.json
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 30
 
+  repository_gate:
+    name: Repository gate (fmt, architecture, lint, tests, coverage)
+    if: always()
+    needs: [plan, basic, unit_linux, headless_linux, ui_linux, ui_release_linux, coverage_linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every selected repository lane
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BASIC_SELECTED: ${{ needs.plan.outputs.basic }}
+          BASIC_RESULT: ${{ needs.basic.result }}
+          UNIT_SELECTED: ${{ needs.plan.outputs.unit_linux }}
+          UNIT_RESULT: ${{ needs.unit_linux.result }}
+          HEADLESS_SELECTED: ${{ needs.plan.outputs.headless_linux }}
+          HEADLESS_RESULT: ${{ needs.headless_linux.result }}
+          UI_SELECTED: ${{ needs.plan.outputs.ui_linux }}
+          UI_RESULT: ${{ needs.ui_linux.result }}
+          UI_RELEASE_SELECTED: ${{ needs.plan.outputs.ui_release_linux }}
+          UI_RELEASE_RESULT: ${{ needs.ui_release_linux.result }}
+          COVERAGE_SELECTED: ${{ needs.plan.outputs.coverage_linux }}
+          COVERAGE_RESULT: ${{ needs.coverage_linux.result }}
+        run: |
+          failed=0
+          if [[ "$PLAN_RESULT" != success ]]; then
+            printf 'Target planning did not succeed: %s\n' "$PLAN_RESULT"
+            failed=1
+          fi
+          check_lane() {
+            local name="$1" selected="$2" result="$3"
+            printf '%-20s selected=%-5s result=%s\n' "$name" "$selected" "$result"
+            if [[ "$selected" == true && "$result" != success ]]; then failed=1; fi
+          }
+          check_lane basic "$BASIC_SELECTED" "$BASIC_RESULT"
+          check_lane unit-linux "$UNIT_SELECTED" "$UNIT_RESULT"
+          check_lane headless-linux "$HEADLESS_SELECTED" "$HEADLESS_RESULT"
+          check_lane ui-linux "$UI_SELECTED" "$UI_RESULT"
+          check_lane ui-release-linux "$UI_RELEASE_SELECTED" "$UI_RELEASE_RESULT"
+          check_lane coverage-linux "$COVERAGE_SELECTED" "$COVERAGE_RESULT"
+          exit "$failed"
+
+  nix_package:
+    name: Locked Nix application package
+    needs: plan
+    if: needs.plan.outputs.nix_package == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Identify the installed Nix store schema
+        id: nix_store_cache
+        run: bash scripts/ci/nix-store-cache-prefix.sh
+      - name: Restore and update the package-build Nix store
+        if: steps.nix_store_cache.outputs.compatible == 'true'
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: ${{ steps.nix_store_cache.outputs.prefix }}${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*.nix', 'Cargo.lock') }}
+          restore-prefixes-first-match: ${{ steps.nix_store_cache.outputs.prefix }}
+          gc-max-store-size-linux: 4G
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
       - name: Build the locked Nix package
         run: nix build --print-build-logs
 
-      - name: Build Digital Passport presentation artifacts
-        run: nix build .#presentation-compact-artifacts --print-build-logs
+  compact_artifacts:
+    name: Locked Compact artifacts
+    needs: plan
+    if: needs.plan.outputs.compact_artifacts == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - name: Identify the installed Nix store schema
+        id: nix_store_cache
+        run: bash scripts/ci/nix-store-cache-prefix.sh
+      - name: Restore the package-build Nix store without another upload
+        if: steps.nix_store_cache.outputs.compatible == 'true'
+        uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: ${{ steps.nix_store_cache.outputs.prefix }}${{ hashFiles('flake.lock', 'flake.nix', 'nix/**/*.nix', 'Cargo.lock') }}
+          restore-prefixes-first-match: ${{ steps.nix_store_cache.outputs.prefix }}
+          save: false
+      - name: Build active locked Compact deliverables
+        run: >-
+          nix build
+          .#presentation-compact-artifacts
+          --print-build-logs
+
+  locked_nix_gate:
+    name: Locked Nix package and Compact artifacts
+    if: always()
+    needs: [plan, nix_package, compact_artifacts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every selected Nix lane
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PACKAGE_SELECTED: ${{ needs.plan.outputs.nix_package }}
+          PACKAGE_RESULT: ${{ needs.nix_package.result }}
+          COMPACT_SELECTED: ${{ needs.plan.outputs.compact_artifacts }}
+          COMPACT_RESULT: ${{ needs.compact_artifacts.result }}
+        run: |
+          failed=0
+          if [[ "$PLAN_RESULT" != success ]]; then failed=1; fi
+          if [[ "$PACKAGE_SELECTED" == true && "$PACKAGE_RESULT" != success ]]; then failed=1; fi
+          if [[ "$COMPACT_SELECTED" == true && "$COMPACT_RESULT" != success ]]; then failed=1; fi
+          printf 'nix-package selected=%s result=%s\n' "$PACKAGE_SELECTED" "$PACKAGE_RESULT"
+          printf 'compact-artifacts selected=%s result=%s\n' "$COMPACT_SELECTED" "$COMPACT_RESULT"
+          exit "$failed"

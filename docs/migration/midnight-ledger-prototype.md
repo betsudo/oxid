@@ -17,7 +17,7 @@ before migrating later work.
 
 ## Source inventory and destinations
 
-| Prototype area | Capabilities observed | Oxid destination | Migration state |
+| Prototype area | Capabilities observed | Oxid destination | Historical migration notes |
 | --- | --- | --- | --- |
 | `wallet-core` profile/wallet service concepts | Wallet construction, service façade, UI port | `wallet/domain`, `wallet/application`, focused ports | Create/list/select/restore profile lifecycle implemented |
 | `wallet-core` address, HD, balances, transaction, sync | Midnight addresses, derivation, NIGHT/DUST, build/sign/submit, indexer/node access | chain-neutral chain domain/use cases plus `adapters/midnight` | Network/account reads, simulated/live sync, durable public unshielded plus private DUST/Zswap checkpoint/resume, protected NIGHT/DUST/Zswap receive derivation, native shielded replay, fresh-sync-gated shielded spend, and staged public/private transfer through DUST/Zswap proof, safe pre-broadcast cancellation, and finalized node inclusion implemented for standalone/headless/mobile; ADR-0098/#91 prove funded unshielded and genesis-authority shielded headless finality/adapter-reconstruction flows and add signed-profile plus node-genesis production gates; ADR-0100 implements the distinct protected DUST-registration repository/headless/Dioxus boundary, guarded public PreProd funding manifest/read-only observer, test-only signed Midnight profile, and amount-observed one-output/one-note acceptance harness, while the funded PreProd write/recovery, durable production custody, provisioned deployment, funded mobile flows, and physical-device proof budgets remain gated |
@@ -29,10 +29,10 @@ before migrating later work.
 | `wallet-core/vault` | Passport-vault contract interaction and selective-disclosure claim | `passport-vault/domain`, `passport-vault/application`, product adapter, not generic wallet core | ADR-0051 delivers exact standalone multi-lock behavior; ADR-0052 adds the immutable five-circuit artifact closure and native tagged-state decoding; ADR-0054/0055 authenticate canonical history/state; ADR-0056/0057 add the retained call harness and explicit simulator; ADR-0058 authenticates the generated client/four wallet proof circuits; ADR-0059 through ADR-0063 add closed-schema public-call composition, exact finalized context, protected NIGHT/DUST proving, finalized submission, cancellation, and restart recovery; ADR-0064 through ADR-0066 add authorization-bound managed-custody claim composition and native discovery; ADR-0068 adds durable owner-private standalone accounting/replay state while real-node/mobile live fixtures remain issue #31 |
 | `dioxus-wallet` | Mobile/desktop UI, QR bridges, JS eval bridge, DID/credential/vault screens | `ui-dioxus`, platform adapters, protocol/chain adapters | Profile lifecycle, first-run complete recovery, complete Settings export plus legacy custody import, account-aware Wallet page, receive QR, typed native public-address copy/share, protected development activation, public/shielded Send wizard, DID lifecycle, protected credential inventory/verification, standalone issuance, consented self-issued DID authentication, Digital Passport local reveal/age plan, OpenID4VP request/consent proof gate, standalone Passport Vault journey, typed native vault-call lifecycle, and scan/app-link identity routing are reimplemented without WebView/iframe bridges; ADR-0085 through ADR-0097 add safe labels, the bounded route shell, read-only Home, protected transfer, four-question identity consent, the create/restore onboarding fork, evidence-based backup celebration, unified account sync, the protected-address Receive sheet, build-time brands, render-only secret mode with native snapshot protection, a closed developer capability viewer, the consent-stopping standalone demo drawer, and a compile-time physical-phone tailnet route profile without committed endpoints; physical Android QR success/cancel/timeout, warm/cold custom schemes, protected tailnet account sync, and non-overlapping wallet activation pass, while physical iOS camera, verified HTTPS links, funded device live-transaction fixtures, payment requests, and resource baselines remain pending |
 | `headless-wallet` | Line-delimited JSON driver for use cases | `apps/oxid-headless` incoming CLI/test adapter | Safe versioned transport, wallet/identity flows, claim-free Digital Passport planning, Final-shaped OpenID4VP proof/verification, strict redacted identity-request routing, complete standalone Passport Vault accounting, and an ignored double-opt-in funded real-node unshielded finality/restart harness are implemented while raw request URIs, funding roots, and credential/proof private material stay hidden; recovery stays absent from the JSON protocol, with an in-process standalone composition test covering the all-store round trip |
-| `dioxus-wallet/src/logs.rs`, `telemetry_panel.rs`, `proc_stats.rs`, and worker boundaries | Persistent tracing, free-form fields, HTTP/operation/process measurements, and background worker visibility | `diagnostics/application`, `adapters/diagnostics-memory`, composed closed-code sinks, headless snapshot/reset, and the Dioxus Diagnostics page | ADR-0080 reimplements only bounded payload-free runtime health and worker recovery; storage, upload, tracing strings, endpoints, process statistics, and benchmark telemetry remain excluded |
+| `dioxus-wallet/src/logs.rs`, `telemetry_panel.rs`, `proc_stats.rs`, and worker boundaries | Persistent tracing, free-form fields, HTTP/operation/process measurements, and background worker visibility | `diagnostics/application`, `adapters/diagnostics-memory`, composed closed-code sinks, headless snapshot/reset, and the Dioxus Diagnostics page | ADR-0080 reimplements only bounded payload-free runtime health and worker recovery; issue #276 adds a newest-first Dioxus event view with Warning/Error filters, closed-label search, and confirmed process-local clearing. Storage, upload, tracing strings, endpoints, arbitrary fields, timestamps, process statistics, and benchmark telemetry remain excluded |
 | capability/worker visibility adjacent to the prototype diagnostics tabs | Useful development discovery was mixed with unsafe log and benchmark surfaces | `capabilities/application`, headless `system.capabilities`, and the opt-in standalone Dioxus developer profile | ADR-0095 keeps only closed public composition facts, corrects confirmation declarations, reports timing as `not_collected`, and proves the normal release excludes the developer marker; ADR-0096 adds a separate compile-time demo drawer that serializes safe setup and stops every protocol fixture at unchanged review |
 | `prover-core` | Local/HTTP proof execution and benchmark paths | Midnight proving adapter | Private local DUST proving implemented with an authenticated bounded cache; remote proving retained for explicit development |
-| benchmark crates and fixtures | Mobile proving measurements and test circuits | dedicated opt-in adapter harness | One real DUST proof/seal/codec harness is measured on iOS/Android; ADR-0072 adds an authenticated executable-embedded presentation artifact package and ADR-0083 runs it through an explicit foreground worker, while physical-device budgets remain gated; generated artifacts remain uncommitted |
+| benchmark crates and fixtures | Mobile proving measurements and test circuits | Retain Oxid’s opt-in development benchmark. General-purpose proving libraries and fixtures stay with `midnight-ledger` or `midnight-zk`. | Issue #275 records the Oxid port. Product-bound conformance and smoke evidence remain separate. |
 | Android/iOS projects | WebView hosts, permissions, QR bridges | `apps/oxid` platform hosts plus the shared `adapters/mobile-native-plugin` | Dioxus-generated hosts build and launch explicit development or native-custody standalone composition; the single static Swift/Kotlin plugin packages QR, links, typed clipboard/share, device custody, bounded backup documents, and one boolean screen-privacy operation (`FLAG_SECURE`/iOS background overlay); Android JNI failures clear pending Java exceptions without exposing details, and an emulator throw-then-full-wallet regression covers continued bridge use; disposable iOS Simulator and Android emulator flows verify complete native export/reset/import/recovery round trips through their system document pickers; Samsung SM-S928B / Android 16 physical evidence proves QR success/cancel/timeout, post-return liveness, consent isolation, warm/cold custom schemes, numeric `FLAG_SECURE`, protected tailnet account sync, durable public binding, honest process-local restart state, and real-touch Scan/activation separation; ADR-0097 adds a development-only MagicDNS/TLS physical-phone launcher without copying the prototype's personal endpoint, while physical iOS, multi-vendor screenshot behavior, universal links, funded live transactions, and resource baselines remain deferred |
 
 ## M0 migration decisions
@@ -51,6 +51,22 @@ before migrating later work.
   and mutable fork branches with the official GitHub sources and full commit
   pins defined in [the Midnight Git source policy](../dependencies/midnight-git-sources.md).
 
+## Development proof benchmark
+
+Oxid retains the synthetic proof benchmark delivered in
+[#275](https://github.com/betsudo/oxid/issues/275) for development and demos of
+the embedded prover. Enable it explicitly with the application’s
+`developer-proof-benchmark` feature. Ordinary production and release profiles
+compile out the benchmark worker and UI, including its route and controls.
+The feature isolation audit and retention review remain on hold in
+[#527](https://github.com/betsudo/oxid/issues/527).
+
+DUST transfers, OpenID4VP presentations, Passport Vault operations,
+artifact authentication, and verifier integration retain separate bounded
+conformance and smoke tests. Synthetic benchmark measurements describe the
+selected benchmark fixture. General-purpose circuit scaling, SRS research,
+and reusable benchmark fixtures belong upstream.
+
 ## First post-M0 slice: wallet presentation shell
 
 ADR-0023 prioritizes the complete parity backlog in
@@ -60,10 +76,24 @@ recognizable navigation, design tokens, safe-area layout, and capability-status
 surfaces. The precise source mapping and exclusions are recorded in
 [ui-shell-provenance.md](ui-shell-provenance.md).
 
-This is presentation parity, not functional parity. Assets, DIDs, credentials,
-diagnostics, and settings expose only composed behavior and label missing
-adapters as queued. Create Wallet Profile remains the only complete use case
-until subsequent vertical slices land.
+This was a bounded bootstrap slice, not an enduring visual-parity target. The
+prototype remains useful evidence for Android/iOS TLS initialization, Dioxus
+UI-thread and worker boundaries, native lifecycle handling, safe areas,
+accessibility, and other already-solved engineering patterns. Oxid retains
+those patterns only behind focused Oxid-owned ports, adapters, presenters, and
+components with regression evidence.
+
+The prototype's screen composition, information architecture, copy density,
+developer controls, and monolithic UI state are not product requirements.
+The [Oxid design specification](../design/README.md) is the current presentation
+authority. The
+[prototype presentation classification](prototype-presentation-classification.md)
+records the evidence-preserving inventory and incremental removal or redesign
+of prototype-shaped presentation debt tracked by
+[issue #528](https://github.com/MediaNoxLabs/oxid/issues/528). Product
+capabilities remain governed by the
+[capability matrix](midnight-prototype-capability-matrix.md); provenance alone
+is never a reason either to preserve or delete a capability.
 
 ## Second post-M0 slice: standalone headless harness
 
@@ -343,9 +373,10 @@ explicit same-method rotation semantics. ADR-0050 wires credential-family proof
 execution and an independent proof verifier for native headless mode; ADR-0083
 reuses them only in the explicit mobile conformance build.
 ADR-0073 separately hardens acceptance of each newly issued standalone Compact
-credential: the exact issuer DID assertion method must resolve to the detached
-proof's Jubjub key, issuance/proof/expiry times must be current, and the pinned
-standalone trust anchor must match. Revocation remains visibly not checked.
+credential: the exact issuer DID assertion method must resolve to the Jubjub
+verification material used by the detached proof; issuance, proof, and expiry
+times must be current, and the pinned standalone trust anchor must match.
+Revocation remains visibly not checked.
 
 ADR-0074 begins the prototype backup migration without copying its unsafe
 storage boundary. The reviewed `WalletBackupCard` and
@@ -566,6 +597,13 @@ profile account, synchronizes it through the laptop-hosted
 `indexer-standalone:4.0.0`, and persists only its public network/derivation
 coordinates through the same profile repository. A process restart truthfully
 withholds the address because development custody is process-local. The
+Android host also carries forward the prototype's dual-version TLS invariant:
+the repository-owned plugin packages the pinned platform-verifier AAR and the
+app startup gate initializes the independent reqwest and Subxt verifier slots
+before any wallet or identity effect mounts. Network-capable UI futures run on
+the worker's bounded Tokio runtime so Android transports always have an active
+reactor. OID4VCI acceptance additionally restores an interrupted worker attempt
+to a discardable failed state instead of retaining an unfinishable review. The
 prototype's exact unshielded subscription requests neither fee field and
 therefore avoids the schema discrepancy. Oxid's richer history needs the value;
 the live image rejected the singular `fee` selection despite the reviewed
@@ -654,3 +692,13 @@ Every migrated capability needs:
 5. security/privacy review for sensitive data or authorization;
 6. an ADR when the architecture or dependency direction changes;
 7. a Tier-1 mobile smoke test when user-facing.
+
+## Current status authority
+
+The capability state claims in this historical provenance inventory are
+superseded by the evidence-linked
+[prototype capability matrix](midnight-prototype-capability-matrix.md). In
+particular, issue checkbox state is not evidence of completion, and simulator,
+mock, or headless evidence does not substitute for a matrix row that names live
+or physical-device evidence as open. This document retains source mappings,
+architecture decisions, and provenance only.

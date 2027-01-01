@@ -4,124 +4,190 @@ version: 1
 # Stated explicitly rather than inherited. Oxid's spec-of-record is the pull
 # request plus its ADRs, and every gate here posts findings onto the PR, so the
 # local-first routing is the one that matches where review evidence lives.
-strategy:
-  default: local-first
+strategy: local-first
 
 refinement:
-  fanOut: 3
+  # One refinement pass is the routine default. A second opinion is an explicit
+  # high-risk/dispute route, not automatic ceremony for every issue.
+  fanOut: 1
   mode: parallel
   maxCopilotRounds: 0
-  stopOnLowSignal: false
-  lowSignalRoundThreshold: 3
-  lowSignalMaxComments: 2
+  lowSignal:
+    enabled: true
+    roundThreshold: 1
+    maxComments: 1
   roles:
-    - scope
     - correctness
-    - coverage
-    - architecture
-    - security
 
 gates:
   draft:
+    # Angle lists merge by name with upstream defaults. Explicitly suppress
+    # every shipped draft angle except correctness.
     angles:
-      - scope
-      - correctness
-      - coverage
-      - architecture
-      - ci-guard
-      - docs
-      - config-drift
-      - security
-      - external-review
-    mandatoryAngles:
-      - pr-description
+      - name: scope
+        enabled: false
+      - name: coverage
+        enabled: false
+      - name: correctness
+        mandatory: true
+      - name: ci-guard
+        enabled: false
+      - name: contract-surface
+        enabled: false
+      - name: link-check
+        enabled: false
+      - name: config-drift
+        enabled: false
+      - name: gate-evidence
+        enabled: false
+      - name: no-op
+        enabled: false
+      - name: input-validation
+        enabled: false
+      - name: threat-model
+        enabled: false
+      - name: packaging-runtime
+        enabled: false
+      - name: state-concurrency
+        enabled: false
+      - name: renderer-security
+        enabled: false
+      - name: determinism
+        enabled: false
+      - name: pr-comments
+        enabled: false
+      - name: contradiction-lens
+        enabled: false
+      - name: code-conformance
+        enabled: false
+      - name: semantic-drift
+        enabled: false
+      - name: pr-description
+        enabled: false
+      - name: deslop
+        enabled: false
+    blockCleanOnFindingSeverities:
+      - high
     required: true
-    requireCi: true
+    # The draft gate checks direction before hosted CI has finished. Waiting
+    # here made every correction invalidate and repeat both review and CI.
+    requireCi: false
   preApproval:
+    # Angle lists merge by name with upstream defaults. Explicitly suppress
+    # every shipped pre-approval angle and retain only the security review.
     angles:
-      - correctness
-      - coverage
-      - architecture
-      - ci-guard
-      - docs
-      - config-drift
-      - security
-      - external-review
-    mandatoryAngles:
-      - pr-checklist-matrix
+      - name: dry
+        enabled: false
+      - name: kiss
+        enabled: false
+      - name: yagni
+        enabled: false
+      - name: srp
+        enabled: false
+      - name: soc
+        enabled: false
+      - name: deep
+        enabled: false
+      - name: ocp
+        enabled: false
+      - name: lsp
+        enabled: false
+      - name: isp
+        enabled: false
+      - name: dip
+        enabled: false
+      - name: docs
+        enabled: false
+      - name: pr-checklist
+        enabled: false
+      - name: contradiction-lens
+        enabled: false
+      - name: correctness-final
+        enabled: false
+      - name: ui-validation
+        enabled: false
+      - name: security
+        mandatory: true
+        persona: review
+        prompt: >-
+          Review secret and identifier exposure, unsafe key boundaries, input
+          validation, storage claims, dependency risk, and GitHub workflow safety.
+          Report concrete findings with file and line references.
+    # The draft description gate owns the increment contract. A global
+    # all-checkbox matrix turned optional evidence into a blocker and forced
+    # polish into the current PR; exact-head CI plus the triage receipt now own
+    # final readiness.
+    blockCleanOnFindingSeverities:
+      - high
     required: true
     requireCi: true
-  requireFanoutEvidence: true
-  # Evidence without provenance cannot be audited: a gate that records "five
-  # angles reported" but not which reviewer produced which finding cannot be
-  # checked for a collapsed panel, where one reviewer's output is replayed under
-  # several angle names. Provenance is what makes requireFanoutEvidence
-  # falsifiable.
-  requireFanoutProvenance: true
-  maxFanoutReviewers: 8
+  # Streaming milestone delivery uses issue scope, exact-head CI, signed commits,
+  # resolved conversations, and visible gate verdicts. Fan-out remains
+  # available on demand, but it is not a merge prerequisite: mandatory fan-out
+  # deadlocked local-only gates when Copilot was deliberately disabled.
+  requireFanoutEvidence: false
+  requireFanoutProvenance: false
+  maxFanoutReviewers: 1
+  # This is the active fan-out concurrency cap; maxFanoutReviewers above is
+  # retained for the pinned compatibility surface.
+  fanout:
+    maxConcurrent: 1
   postFindingsComments: true
   rejectForeignAngles: true
 
-personas:
-  architecture:
-    persona: review
-    prompt: >-
-      Review dependency direction, Oxid-owned core types, port ownership,
-      adapter isolation, composition, and ADR alignment. Report concrete
-      findings with file and line references.
-    defaultModel: null
-
-  security:
-    persona: review
-    prompt: >-
-      Review secret and identifier exposure, unsafe key boundaries, input
-      validation, storage claims, dependency risk, and GitHub workflow safety.
-      Report concrete findings with file and line references.
-    defaultModel: null
-
-  external-review:
-    persona: review
-    prompt: >-
-      Independently review correctness, security, architecture, tests,
-      documentation, public-repository safety, and regression risk. Do not
-      modify files. Return actionable findings with file/line references, or
-      No findings.
-    defaultModel: null
-
-# The schema documents humanHandoff as pairing with autonomy.humanMergeOnly,
-# which is already true below. Without it the loop stops at pre-approval with
-# nothing routed to a person, so the handoff is the missing half of a decision
-# this repository has already taken. OFFER-only: the resolver proposes an
-# assignee from CODEOWNERS for the touched paths and the operator confirms.
-approval:
-  humanHandoff:
-    enabled: true
-    candidatesFrom:
-      - codeowners
-
+# Automated merge is available only through scripts/github/merge-milestone-pr.mjs.
+# Never request GitHub auto-merge directly (including `gh pr merge --auto`):
+# branch-protection availability is not repository exact-head authorization.
+# Develop, main, milestone lifecycle, releases, settings, tags, and ADR
+# acceptance remain human actions; the generic harness never owns them.
 autonomy:
-  stopAt:
-    - pre-approval
-    - merge
-  humanMergeOnly: true
+  stopAt: []
+  humanMergeOnly: false
 
 workflow:
-  requireDraftFirst: true
-  requireRetrospective: true
+  # Permit a small task to stay synchronous. Requiring async start for every
+  # change created extra sessions even when no useful parallel work existed.
+  asyncStartMode: allowed
+  # The exact-head local gate precedes PR creation, so production delivery can
+  # open review-ready and admit one hosted CI run for that head.
+  requireDraftFirst: false
+  # The repository requires a deterministic, no-model closeout comment and
+  # private metric record on the final head. Model-driven retrospectives stay
+  # conditional on incidents, SLO misses, high-risk work, or owner request.
+  requireRetrospective: false
   devModeDefault: false
+
+localImplementation:
+  lightMode:
+    enabled: true
+    maxFiles: 5
+    maxLines: 400
+    maxCopilotRounds: 0
+
+queue:
+  # One delivery candidate per conductor keeps exact-head evidence and hosted
+  # CI useful. Other parent sessions may auto-drive different issue worktrees;
+  # GitHub claim leases (after #197) and the guarded merge wrapper coordinate
+  # repository state across hosts; until then, humans assign distinct issues.
+  maxParallel: 1
+  maxAutoFiledIssues: 0
+  reDispatchMaxRetries: 0
 
 # Deliberately absent, recorded so the gaps are not mistaken for oversights.
 #
-# models: — per-role model assignment (`models.conductor`, `models.roles`) is
-#   the mechanism behind the factory's provider-agnostic goal, but the package
-#   ships no defaults and documents no model-identifier format, so any value
-#   written here would be a guess that fails at dispatch. Needs one owner
-#   decision naming real identifiers; see docs/factory/runbook.md.
+# models: — `.pi/settings.json` now supplies the balanced routine parent and
+#   subagent default. Per-role `models.conductor` / `models.roles` remains
+#   absent because dev-loops@1.0.2 documents no accepted identifier schema;
+#   do not invent a value that can fail only after dispatch. Canary a future
+#   documented package surface before adding role-specific overrides.
 #
 # worktree: — copyOnInit/linkOnInit provision *gitignored* files into a fresh
 #   worktree. Oxid needs none: the Compact and ZK artifact closures arrive as
 #   devshell environment exports rather than files, `.envrc` is tracked, and
-#   `target/` and `.direnv/` must not be shared between worktrees. The only
-#   remaining candidate is `.pi/npm/node_modules`, which the schema explicitly
-#   warns against targeting. An empty section would be a no-op, so there is
-#   none.
+#   raw `target/` and `.direnv/` must not be shared between worktrees. The
+#   repository worktree wrapper injects an explicit zero-action consumer
+#   provisioning policy before the generic provisioning phase can read
+#   primary-checkout config or create its dev-loops-monorepo `packages/core`
+#   self-link. The runtime resolver reuses the common checkout's `.pi/npm`
+#   directly. An empty section would not disable that generic self-link, so
+#   there is none.

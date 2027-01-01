@@ -6,8 +6,8 @@ version, license, maintenance, security evidence, target support, cryptography,
 API stability, rationale, alternatives, adapter boundary, and exit strategy.
 
 The Cargo lock file pins the resolved graph. Automated updates target
-`develop`, and changes must pass advisory, license, source, build, and test
-gates.
+`develop` through the repository's GitHub default-branch authority, and
+changes must pass advisory, license, source, build, and test gates.
 
 Current reviews and source policies:
 
@@ -24,7 +24,8 @@ Current reviews and source policies:
 - [url 2.5](url-2.5.md)
 - [Tokio and tokio-tungstenite](tokio-tungstenite-0.30.md)
 - [Midnight Git sources](midnight-git-sources.md)
-- [Midnight ledger transaction packages](midnight-ledger-8.2.md)
+- [Midnight Ledger 9 transaction and SSI cohort](midnight-ledger-9.1.md)
+- [Midnight Ledger 8 transaction packages](midnight-ledger-8.2.md) — historical milestone 0.2.0 record
 - [Midnight standalone submission stack](midnight-standalone-submission.md)
 - [Midnight local proving](midnight-local-proving.md)
 - [Midnight Compact Digital Passport presentation](midnight-compact-presentation.md)
@@ -34,7 +35,12 @@ Current reviews and source policies:
 
 ## Automated dependency pull requests
 
-Two bots operate on this repository with deliberately separate jobs:
+Two bots operate on this repository with deliberately separate jobs. Both
+inherit `develop` from GitHub's default branch; neither configuration
+repeats an explicit base. Renovate's absent `baseBranchPatterns` preserves its
+default-branch behavior. Dependabot's absent `target-branch` is
+security-relevant: adding that key disables security updates for the configured
+ecosystem even when it names the default branch.
 
 - **Renovate** (`renovate.json`) owns routine version bumps. It understands
   the exact `=x.y.z` pinning convention, batches related crates into grouped
@@ -48,10 +54,16 @@ Overlapping proposals for the same crate are therefore expected, not
 duplication: prefer the Renovate pull request unless the Dependabot one is
 addressing an advisory, in which case take the security bump first.
 
-Neither bot can satisfy this repository's contribution gates — they cannot add
-a DCO `Signed-off-by` trailer to generated commits, nor author a title and body
-matching the conventional-commit scopes and pull-request template. The DCO and
-pull-request validation workflows therefore skip pull requests authored by
-`dependabot[bot]` and `renovate[bot]`. Every other gate (CI, Quality, Scan) runs
-unchanged: the checks that verify the *change* still apply in full, and only the
-checks that verify *authorship formalities* are skipped.
+Automation configuration changes affect newly created pull requests, not open
+ones. After a default-branch migration, retarget or close stale bot PRs and let
+the bot recreate any update that remains applicable; do not treat a PR against
+a retired branch as current delivery evidence.
+
+Both bots are configured to produce a conventional type and the `deps` scope.
+Their GitHub-controlled branch names are exempt from the issue-branch grammar,
+and their generated commits are exempt from DCO certification only when both
+the PR actor and commit author match the closed bot policy. PR title/body,
+scope, contribution labels, and GitHub-verified OpenPGP rules still apply. A
+generated update that cannot meet them must be recreated as a signed,
+issue-backed human or agent contribution; the gate is not waived. Every product
+gate (CI, Quality, Scan) continues to run unchanged.

@@ -7,7 +7,7 @@
 - Prototype source: `midnight-ledger` commit
   `074b1a4bccbfee1740ee188374b606a022ecef42`
 - Ledger source: `midnight-ledger` commit
-  `d9414884db9da9e9b1f6f3a7f742d79a5732f817`
+  `b85f5d8e503fd1d7a1b128bbc1d7156baf823a65`
 - Implementation state: Repository, headless, Dioxus, guarded public PreProd
   funding manifest and read-only observer, build-reviewed test-only signed
   profile, and ignored live acceptance harness are complete; funded write
@@ -47,6 +47,25 @@ authorization and could let stale public state select an ineligible input.
 
 ## Decision
 
+### Milestone 0.2.0 development-realm amendment
+
+For the exact `undeployed` development realm, DUST registration is an
+automatic wallet prerequisite once the selected-realm projection provides
+fresh, funded NIGHT eligibility. The wallet application owns distinct,
+composition-only development authorization and submission use cases. Each
+re-reads the retained preview and accepts only the `undeployed` realm; neither
+can mint or consume the general wallet approval capability used by transfers,
+signing, key deletion, recovery, or DID/credential actions.
+
+This amendment supersedes the separate human-consent screen for standalone
+development profiles. It does not remove the exact preview, protected custody,
+single-use approval capability, durable pre-broadcast record, duplicate
+suppression, or reconciliation boundaries below. Selected-realm sync and
+lifecycle reconciliation trigger the same composition-owned convergence; the
+UI may observe its aggregate state but cannot prepare, authorize, submit,
+retry, or otherwise advance registration. PreProd and production policy remain
+explicit and are not broadened by this amendment.
+
 Add a focused Oxid-owned `WalletDustRegistrationPort` and matching application
 use cases. Registration is a distinct vertical capability, not another mode on
 `WalletTransactionPort` and not part of `WalletDustSyncPort`. Public domain and
@@ -83,8 +102,13 @@ The operation has three explicit stages:
    machinery. The registration allowance must cover the canonical fee without
    borrowing another wallet's fee authority. The adapter writes a
    registration-domain-separated public attempt to the bounded submission
-   journal before broadcast. Registration and transfer attempts must not
-   collide in lookup, history, replay barriers, or compaction.
+   journal before broadcast. If the eligible NIGHT inputs change during
+   submission approval, the adapter retires the exact draft before broadcast
+   and persists cancellation for that profile and network. Recovery can then
+   prepare a new draft and require fresh consent after restart. A missing
+   cancellation record leaves an uncertain attempt in reconciliation.
+   Registration and transfer attempts remain distinct in lookup, history,
+   replay barriers, and compaction.
 
 Extend the indexer projection with `ctime` and
 `registeredForDustGeneration`. Public account checkpoints move to schema

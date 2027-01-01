@@ -12,28 +12,119 @@ build = "build.rs"
 [features]
 default = ["desktop"]
 desktop = ["dioxus/desktop"]
-mobile = ["dioxus/mobile", "oxid-ui-dioxus/mobile"]
+mobile = [
+  "dioxus/mobile",
+  "oxid-composition/android-platform-tls",
+  "oxid-ui-dioxus/mobile",
+]
 web = ["dioxus/web"]
 # Opt-in developer presentation profile. Composition authority remains with a
 # standalone feature and is compile-time guarded in main.rs.
 ui-profile-dev = ["oxid-ui-dioxus/ui-profile-dev", "oxid-ui-dioxus/app-profile-authority"]
 # Opt-in fixture bootstrap presentation. It is accepted only with the
 # deterministic standalone-development composition.
-ui-profile-demo = ["oxid-ui-dioxus/ui-profile-demo", "oxid-ui-dioxus/app-profile-authority"]
+ui-profile-demo = [
+  "oxid-composition/development-did-approval",
+  "oxid-ui-dioxus/ui-profile-demo",
+  "oxid-ui-dioxus/app-profile-authority",
+]
+# Opt-in synthetic proof benchmark for development artifacts. This selects the
+# standalone developer profile but remains independent of its network routes.
+developer-proof-benchmark = [
+  "ui-profile-dev",
+  "standalone-development",
+  "oxid-composition/proof-benchmark",
+  "oxid-ui-dioxus/proof-benchmark",
+]
 # Explicit simulator/emulator composition. This never changes the default
 # production-facing composition selected by a normal application build.
-standalone-development = []
+standalone-development = [
+  "oxid-composition/standalone-development",
+  "oxid-ui-dioxus/public-standalone-genesis",
+]
+# Owner-invoked ARM64-Darwin Dioxus test profile. It reuses the exact native
+# Portal/local-standalone policy and is absent from normal release/primary
+# targets and hosted target planning.
+desktop-portal-test = [
+  "desktop",
+  "standalone-development",
+  "oxid-composition/desktop-portal-test",
+  "oxid-ui-dioxus/desktop-test-click-driver",
+]
+# Owner-invoked rendered developer-pager smoke. It carries the synthetic
+# benchmark presentation only; the driver never invokes a proof.
+desktop-developer-pager-test = [
+  "desktop",
+  "developer-proof-benchmark",
+  "oxid-ui-dioxus/desktop-developer-pager-driver",
+]
 # Opt-in native development route profile for the laptop-hosted standalone
 # stack. Routes are immutable loopback constants; Android emulators reach them
 # only through repository-owned adb reverse mappings.
-standalone-local = []
+standalone-local = [
+  "oxid-composition/standalone-readiness",
+  "oxid-ui-dioxus/standalone-deployment-profile",
+]
+# Simulator/emulator-only Portal profile. These feature dependencies make the
+# required mobile development/local composition explicit. `build.rs` also
+# requires the authenticated transient profile-authority manifest emitted only
+# after the repository launchers validate iOS Simulator or Android QEMU.
+standalone-portal = [
+  "mobile",
+  "standalone-development",
+  "standalone-local",
+  "oxid-composition/development-did-approval",
+  "oxid-composition/mobile-did-compact-artifacts",
+  "oxid-composition/mobile-portal",
+]
+# Physical Android Portal profile using compile-time authenticated Tailscale
+# HTTPS and the existing standalone Midnight routes.
+standalone-portal-tailnet = [
+  "mobile",
+  "standalone-development",
+  "standalone-tailnet",
+  "oxid-composition/mobile-did-compact-artifacts",
+  "oxid-composition/mobile-portal-tailnet",
+]
 # Opt-in physical-device route profile for a TLS-terminated standalone stack.
 # Every route is supplied at compile time by the repository launcher; normal
 # and native-custody builds cannot select it.
-standalone-tailnet = []
+standalone-tailnet = [
+  "oxid-composition/standalone-readiness",
+  "oxid-ui-dioxus/standalone-deployment-profile",
+]
 # Explicit simulator/emulator composition using production native custody and
 # deterministic standalone wallet/SSI adapters.
 standalone-native-custody = []
+# Explicit mobile owner journey for importing an existing root into native
+# custody and observing authenticated PreProd balances. It is mutually
+# exclusive with every standalone profile.
+preprod-observation = [
+  "mobile",
+  "oxid-composition/preprod-observation",
+  "oxid-ui-dioxus/preprod-observation",
+]
+# Explicit signed Preview issuer profile with protected platform custody.
+preview-portal = [
+  "dep:tokio",
+  "mobile",
+  "dep:futures",
+  "dep:oxid-adapter-deployment-profile",
+  "oxid-composition/public-portal",
+]
+# Signed PreProd issuer profile with device-local credential provisioning.
+preprod-portal = [
+  "dep:tokio",
+  "mobile",
+  "dep:futures",
+  "dep:oxid-adapter-deployment-profile",
+  "oxid-composition/preprod-portal",
+]
+# Opt-in for local issuance testing before HTTPS-to-DID binding is available.
+development-dynamic-preprod-issuers = [
+  "preprod-portal",
+  "oxid-composition/development-dynamic-preprod-issuers",
+]
 # Opt-in iOS/Android standalone proof conformance harness. This embeds the
 # reviewed Compact artifact closure and selects the foreground-only worker;
 # normal mobile and production builds remain proof-disabled.
@@ -49,6 +140,8 @@ android-jni-exception-recovery-test = [
 
 [dependencies]
 dioxus = { workspace = true, features = ["launch"] }
+futures = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 oxid-composition.workspace = true
 oxid-ui-dioxus.workspace = true
 
@@ -68,8 +161,16 @@ getrandom_04 = { package = "getrandom", version = "=0.4.3", features = [
   "wasm_js",
 ] }
 
+[dev-dependencies]
+oxid-adapter-identity-ingress.workspace = true
+
 [build-dependencies]
+oxid-adapter-deployment-profile = { workspace = true, optional = true }
+oxid-adapter-identity-ingress.workspace = true
 oxid-brand-build.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+toml = "=0.8.2"
 
 [lints]
 workspace = true

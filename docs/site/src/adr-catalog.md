@@ -5,11 +5,13 @@
 ## Architecture decision records
 
 ADRs record consequential technical decisions for Oxid. Use four-digit,
-monotonically increasing filenames. Each record describes its status, context,
-decision, consequences, and any superseded decisions.
+monotonically increasing filenames; the sequence need not be contiguous. Each
+record describes its status, context, decision, consequences, and any superseded
+decisions.
 
-Accepted ADRs are changed only by a later ADR that explicitly supersedes them.
-The root blueprint remains the broader product and engineering constitution.
+Accepted ADRs are changed only by a later ADR that explicitly amends or
+supersedes them. The root blueprint remains the broader product and engineering
+constitution.
 
 ## How to read status
 
@@ -50,7 +52,7 @@ ADR status and delivery state answer different questions:
 | [0022](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0022-nix-reproducible-development-and-ci.md) Reproducible Nix environment | Accepted | Repository harness | Implemented locally and in CI |
 | [0023](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0023-prioritize-midnight-prototype-parity.md) Prioritize staged Midnight prototype parity | Accepted | Product direction and parity epic | Wallet shell, headless harness, and profile lifecycle implemented; capability backlog open |
 | [0024](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0024-versioned-headless-wallet-protocol.md) Versioned headless wallet protocol | Accepted | Prototype parity epic and issues #4/#5/#8 | v1 profiles, protected keys, account derivation/sync, and shutdown implemented |
-| [0025](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0025-persist-public-wallet-profile-metadata.md) Persist public profile metadata separately from secrets | Accepted | §§3, 7, 12–13, 17 and issue #1 | JSON profile metadata, selection, restore, UI, and headless flows implemented |
+| [0025](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0025-persist-public-wallet-profile-metadata.md) Persist public profile metadata separately from secrets | Accepted | §§3, 7, 12–13, 17 and issue #1 | Bounded owner-private atomic JSON profile metadata, selection, restore, UI, and headless flows implemented |
 | [0026](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0026-stage-midnight-transfer-authorization.md) Stage Midnight transfer authorization before proving/submission | Accepted | §§3, 7–8, 12–13 and issue #9 | Canonical unshielded NIGHT prepare/authorize/draft flow implemented; proving/submission queued |
 | [0027](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0027-complete-standalone-midnight-transaction-submission.md) Complete Midnight submission through bounded standalone adapters | Accepted | §§3, 7–8, 12–13 and issue #11 | Native development/headless DUST, proof-server, and node submission implemented; local path added by ADR-0028 |
 | [0028](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0028-keep-midnight-proof-witnesses-local.md) Keep Midnight proof witnesses local by default | Accepted | §§3–5, 7–8, 12–13 and issue #12 | Native local DUST proving and iOS/Android resource harness implemented; production custody remains fail-closed |
@@ -60,7 +62,7 @@ ADR status and delivery state answer different questions:
 | [0032](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0032-expose-resumable-dust-sync-sessions.md) Expose resumable DUST synchronization as an adapter-owned session | Accepted | §§3, 5–8, 12–13, 16–18 and issue #17 | Native worker, complete/drop-before-fold GraphQL-WebSocket replay/resume/cancel fixtures, partial checkpoints, headless lifecycle, and Assets progress implemented; production custody pending |
 | [0033](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0033-keep-shielded-zswap-state-adapter-private.md) Keep shielded Zswap keys and replay state inside the Midnight adapter | Accepted | §§3, 5–8, 12–13, 16–18 and issue #18 | Protected receive address, controlled segmented native replay/worker, private checkpoints, shielded spending, and headless/mobile lifecycle implemented; production custody pending |
 | [0034](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0034-expose-safe-transaction-submission-cancellation.md) Expose transaction submission status and safe cancellation | Accepted | §§7–8, 12–13, 16–18 and issue #19 | Adapter-owned pre-broadcast cancel boundary plus headless/mobile status, cancel, and retry implemented; durable follow-up delivered by ADR-0035 |
-| [0035](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0035-persist-and-reconcile-midnight-submissions.md) Persist and reconcile Midnight transaction submissions | Accepted | §§3, 5–8, 12–13, 16–18 and issue #20 | Public persist-before-broadcast journal, restart duplicate prevention, finalized reconciliation, and headless/mobile recovery implemented |
+| [0035](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0035-persist-and-reconcile-midnight-submissions.md) Persist and reconcile Midnight transaction submissions | Accepted | §§3, 5–8, 12–13, 16–18 and issue #20 | Shared owner-private atomic persist-before-broadcast journal, restart duplicate prevention, finalized reconciliation, and headless/mobile recovery implemented |
 | [0036](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0036-resolve-and-retain-public-midnight-dids.md) Resolve and retain public Midnight DIDs | Accepted | §§3–7, 9–13, 16–18 and issue #21 | Identity hexagon, bounded standalone/live resolution, separate public store, headless inventory, and mobile DIDs page implemented |
 | [0037](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0037-manage-standalone-midnight-dids-with-opaque-custody.md) Manage standalone Midnight DIDs | Accepted | §§3–7, 9, 12–13, 16–18 and issue #22 | Protected standalone lifecycle/signing, complete update vocabulary, headless flow, and mobile operation builder implemented; live Compact writes pending |
 | [0038](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0038-protect-and-verify-profile-scoped-credentials.md) Protect and verify profile-scoped credentials | Accepted | §§3–7, 9, 12–13, 16–18 and issue #23 | Protected standalone inventory, strict phase-1 CBOR verification, headless/mobile flow, and restart restoration implemented; native wrapping and protocol ingress pending |
@@ -118,14 +120,45 @@ ADR status and delivery state answer different questions:
 | [0090](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0090-compose-onboarding-backup-receipts-and-account-sync.md) Compose onboarding, backup receipts, and account sync | Accepted | §§3–8, 12–13, 16, 18; design Phase 2c; issues #2/#33/#65/#82 | First launch forks create/restore, complete native export records the sole truthful backup receipt, and Wallet composes account/DUST/shielded refresh into one action without merging authority |
 | [0091](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0091-present-receive-as-a-typed-address-sheet.md) Present receive as a typed address sheet | Accepted | §§3, 6–8, 12–13, 16, 18; Receive journey; issues #2/#65/#83 | Home opens a bounded modal over existing safe account and typed public-export ports; only protected returned address rails become selectable QR/Copy/Share destinations |
 | [0092](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0092-generate-validated-build-time-brand-packs.md) Generate validated build-time brand packs | Accepted | §§1–6, 12–18, 21; white-label design/Phase 3; issues #2/#65/#84 | Default thin app generates immutable identity/CSS/logo from a strict pack; contrast, safety copy, manifest, and every enumerated Nix pack fail closed |
-| [0093](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0093-mask-private-wallet-values-as-a-render-only-ui-profile.md) Mask private wallet values as a render-only UI profile | Accepted | §§1–7, 9–13, 16–18, 21; UI profiles P1–P5/Phase 4a; issues #2/#65/#85 | Every Dioxus build defaults to a process-local mask, permits one timed reveal, re-arms on lifecycle/unlock, and leaves exact consent objects visible |
-| [0094](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0094-protect-mobile-snapshots-through-a-boolean-platform-port.md) Protect mobile snapshots through a boolean platform port | Accepted | §§3–7, 12–13, 16–18, 21; UI profile P6/Phase 4a; issues #2/#32/#65/#85 | One payload-free port sets Android `FLAG_SECURE` or an honest iOS background overlay; backup/reveal routes force protection and unsupported targets fail closed |
+| [0093](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0093-mask-private-wallet-values-as-a-render-only-ui-profile.md) Mask private wallet values as a render-only UI profile | Accepted | §§1–7, 9–13, 16–18, 21; UI profiles P1–P5/Phase 4a; issues #2/#65/#85 | A default-off session switch controls the display mask and leaves exact consent objects visible |
+| [0094](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0094-protect-mobile-snapshots-through-a-boolean-platform-port.md) Protect mobile snapshots through a boolean platform port | Accepted | §§3–7, 12–13, 16–18, 21; UI profile P6/Phase 4a; issues #2/#32/#65/#85 | The same switch drives Android `FLAG_SECURE` or the iOS app-switcher overlay through a payload-free port |
 | [0095](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0095-share-a-closed-capability-manifest-with-developer-ui.md) Share a closed capability manifest with the developer UI | Accepted | §§3–7, 12–13, 16–18, 21; UI profiles P1/P2/P7/P9/P10; issues #2/#65/#69/#87 | One dependency-free manifest feeds headless JSON and an opt-in standalone developer viewer; confirmation metadata, feature guards, and normal-release marker exclusion are checked |
 | [0096](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0096-sequence-standalone-fixtures-through-a-demo-drawer.md) Sequence standalone fixtures through a demo drawer | Accepted | §§3–7, 12–13, 16, 18, 21; UI profiles P1/P2/P5/P8–P10; issues #2/#65/#88 | An opt-in standalone-development drawer isolates setup in the named demo profile, sequences only existing safe fixtures, gates simulated funding, and stops offer/login/presentation fixtures at their unchanged review screens |
 | [0097](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0097-build-standalone-phone-routes-at-compile-time.md) Build standalone mobile routes at compile time | Accepted | §§3–8, 12–13, 16–18, 21; reviewed prototype route profiles; issues #2/#32/#89 | Separate opt-in development builds use immutable localhost routes for simulators/desktop or local MagicDNS/TLS routes for a phone; production and native-custody composition remain unchanged |
 | [0098](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0098-authenticate-deployment-profiles-and-isolate-standalone-funding.md) Authenticate deployment profiles and isolate standalone funding | Accepted | §§3–8, 12–13, 16–18, 21; reviewed prototype live path; issues #2/#90/#91 | Signed atomic Midnight/SSI routes plus node genesis gate are implemented without selecting a deployment; guarded harnesses prove funded unshielded finality/restart and genesis-authority shielded finality/adapter-reconstruction safety |
 | [0099](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0099-expose-an-agent-tool-surface-over-mcp.md) Agent tool surface over MCP | Proposed | §§1, 3–7, 11–13, 16, 18, 21 and issues #69/#70 | Dependency-free stdio bridge in apps/oxid-mcp derives its tools from the capability manifest; a test-only workspace dependency proves the composed surface excludes consent, authorization, signing, cancellation, and reconciliation ceremonies; production SDK adoption and the policy engine remain issue #70 |
 | [0100](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0100-register-protected-dust-keys-before-fresh-wallet-submission.md) Register protected DUST keys before fresh-wallet submission | Accepted | §§3–8, 12–13, 16–18, 21; prototype onboarding plan; ledger registration semantics; issues #2/#92 | Implemented in repository/headless/Dioxus with guarded public PreProd funding-manifest/read-only-observation foundations and an amount-observed one-output/one-note acceptance harness: a distinct prepare/consent/authorize/submit port registers only current owned NIGHT inputs through protected role-0/role-2 custody; a fresh wallet intentionally starts with zero DUST, and authoritative generated-DUST observation remains a separate spend-readiness gate |
+| [0101](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0101-gate-laceid-portal-interoperability-on-final-openid4vci.md) Gate LaceID Portal interoperability on Final OpenID4VCI | Accepted | ADR-0039/0097; issue #124; LaceID Portal `804de0a9e58cf48ece3cc6c24b2245bb70bc80f1` | Source-derived negative contract evidence only: strict Final offer/metadata/request/response boundaries reject the pinned Portal shapes; no live HTTP, trust-manifest consumption, or headless/simulator/device/tailnet interoperability evidence |
+| [0102](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0102-admit-pinned-portal-final-in-headless-development.md) Admit pinned Portal Final issuance in headless development | Accepted | ADR-0039/0101; issue #124; Portal `integration@22ae536` | Strict authenticated native-headless Portal HTTP issuance, exact three-part verification/import, encrypted persistence, and new-process restore |
+| [0103](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0103-compose-portal-final-for-physical-android.md) Compose Portal Final for physical Android | Accepted | ADR-0039/0097/0102; issue #124; Portal `integration@22ae536` | Compile-gated physical Android issuance, encrypted restart/reverification, runtime-discovered device and tailnet identity, and receipt-exact temporary HTTPS cleanup |
+| [0104](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0104-regrow-incoming-adapters-behind-capability-facades.md) Regrow oversized adapters behind capability façades | Accepted | §§3, 6, 13–14, 18–19; issue #145 | Headless, desktop Dioxus, and composition are decomposed behind checked façades; Midnight remains the final ordered root, and no crate extraction is authorized |
+| [0105](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0105-recover-owner-midnight-roots-for-preprod-observation.md) Recover owner Midnight roots for PreProd observation | Accepted | §§3–8, 12–13, 16–18, 21; ADR-0071/0074/0090/0098; issue #244 | Opt-in mobile recovery installs one owner-entered root into empty native custody, binds it to signed/genesis-authenticated PreProd, derives account 0/address 0, and exposes balance sync without write controls |
+| [0106](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0106-bind-wallet-profiles-to-one-network.md) Bind each wallet profile to one concrete network | Proposed | §§1, 3–8, 12–13, 16–18, 21; issues #335/#337/#340 | Defines the proposed `network profile -> wallet -> typed assets` aggregate, no global asset store, route/genesis checks, atomic quick switching, and an explicit migration from multi-network associations |
+| [0107](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0107-bind-prepared-transfer-review-to-authorization.md) Bind prepared transfer review to authorization | Accepted | issue #108 | Transfer authorization consumes a single-use challenge bound by unambiguous encoding to every rendered prepared-preview semantic field; caller prose cannot reach the application boundary |
+| [0108](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0108-adopt-seedless-ux-with-multi-factor-recovery.md) Adopt a seedless UX with passkey recovery | Proposed | ADR-0017/0074–0078/0090/0105; issues #359/#364 | Research selects an Oxid-owned random-secret envelope with Apple/Google-synchronized passkeys and capability-detected PRF wrapping; advanced recovery and providers remain unapproved |
+| [0109](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0109-place-scan-contextually-in-the-top-app-bar.md) Place Scan contextually in the top app bar | Proposed | ADR-0086/0087; issue #349; Apple HIG, Material 3, WCAG 2.2 | Research proposes one contextual Scan action with a closed current visibility matrix and future typed extension point; implementation and unsupported QR classes remain unapproved |
+| [0110](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0110-compact-submission-barriers-after-checkpoint-acknowledgement.md) Compact submission barriers after checkpoint acknowledgement | Accepted | ADR-0035/0079; issue #93 | Defines fail-closed checkpoint acknowledgement before bounded public-journal compaction; implementation pending |
+| [0111](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0111-isolate-fixed-standalone-night-funding.md) Isolate fixed standalone NIGHT funding | Accepted | ADR-0098/0100; issue #538 | Separate compile- and runtime-gated headless faucet grants fixed NIGHT through existing finalized transaction ports; two-wallet DUST readiness is an on-demand localhost acceptance |
+| [0112](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0112-bound-standalone-funding-to-loopback-http.md) Bound standalone funding to loopback HTTP | Accepted | ADR-0111; issue #539 | A second feature-gated binary exposes only bounded health and fixed funding on loopback while reusing the same dispatcher and receipt policy |
+| [0113](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0113-expose-fixed-standalone-funding-through-tailnet-discovery.md) Expose fixed standalone funding through Tailnet discovery | Accepted | ADR-0112; issue #540 | Receipt-scoped private HTTPS Serve discovery preserves unrelated routes, serves a fixed-policy page/QR, and gates live acceptance to the owner |
+| [0114](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0114-model-wallet-runtime-as-typed-resources-and-reconcilers.md) Model wallet runtime as typed resources and reconcilers | Accepted | ADR-0106/0113; issues #558/#559 | Distinct mnemonic/seed/custody resources, typed facet state, pure reducers, application reconcilers, and shared headless/Dioxus projections replace UI-owned orchestration incrementally |
+| [0115](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0115-keep-testkit-in-tree-and-out-of-product-closures.md) Keep testkit in-tree and out of product closures | Proposed | ADR-0003–0005/0020/0096; issue #518 | Reserves a non-published in-tree `oxid-testkit`, keeps small synthetic fixtures in Oxid, forbids production dependencies and chain-state distribution, and leaves reusable DUST synchronization optimization to the Midnight Rust stack |
+| [0116](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0116-define-suspension-and-process-death-recovery-contract.md) Define suspension and process-death recovery contract | Accepted | ADR-0114; issues #558/#644–#646 | Defines disposable process/transport truth, atomic selected-realm recovery, generation fencing, `outcome_unknown` reconciliation, authorization expiry, and optional platform background opportunities |
+| [0117](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0117-compose-factory-flows-with-pi-taskflow.md) Compose Factory flows with pi-taskflow | Accepted | Issue #689; ADR-0094 | Selects Taskflow as the reusable DAG/compiler/runtime, retains Nix and repository scripts as deterministic execution boundaries, and admits only static planning plus one supervised Tailnet preparation canary before mutating automation |
+| [0118](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0118-centralize-native-transport-trust.md) Centralize native transport trust | Accepted | ADR-0097/0098/0103/0116; issue #699 | One closed native policy now constructs HTTP and WebSocket trust for platform-public, Tailnet-public, and loopback routes; the repository gate rejects ad-hoc or unsafe clients |
+| [0119](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0119-bound-a-secret-safe-support-journal.md) Bound a secret-safe support journal | Accepted | ADR-0080/0095; issues #119/#1026 | Keeps live diagnostics process-local and defines a separate opt-in 24-hour, closed-code, encrypted, bounded journal plus review-first encrypted OS-share export; implementation remains split into issue-backed slices |
+| [0120](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0120-encode-network-free-midnight-dids-as-self-contained-state.md) Encode network-free Midnight DIDs as self-contained public state | Accepted | ADR-0003/0007/0008/0011/0036/0037/0047; issue #1134 | Canonical bounded long-form codec, protected-key creation, local resolution, headless contract, and network-free Dioxus journey implemented; legacy undeployed fixtures and reusable Ledger8 Rust replacement remain follow-up work |
+| [0121](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0121-adopt-private-docker-sandboxes-as-an-opt-in-pi-deploy-target.md) Adopt private Docker Sandboxes as an opt-in Pi deploy target | Accepted | ADR-0022/0096/0107; issues #198/#227/#655/#763 | Pins an opt-in, fail-closed private Docker Sandbox deploy target for isolated headless work while host-only signing, mobile, Tailnet, and repository mutation remain outside the sandbox |
+| [0122](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0122-compose-ledger-backed-midnight-dids-natively.md) Compose ledger-backed Midnight DIDs natively | Accepted | ADR-0015/0017/0037/0046/0118; issue #1137 | Replaces the external JavaScript composer with immutable Ledger8-compatible Rust deployment, maintenance, and generated Compact call composition across headless and mobile targets |
+| [0123](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0123-adopt-one-ledger9-ssi-cohort.md) Adopt one Ledger 9 SSI cohort | Accepted | ADR-0015/0118/0122; issues #1191–#1195 | Selects one immutable Ledger 9/Compact/ZK/identity graph, a read-only shared-stack attach contract, and a provider-first headless-to-iOS migration without compatibility shortcuts |
+| [0124](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0124-separate-public-midnight-routes-from-transport-authentication.md) Separate public Midnight routes from transport authentication | Proposed | ADR-0098/0118/0123; issue #1200 | Keeps PreProd profiles query-free and applies a runtime credential at exact native transport routes |
+| [0125](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/0125-admit-and-remember-verified-midnight-issuers.md) Admit and remember verified Midnight credential issuers | Proposed | ADR-0089/0118/0124; issue #1266 | Adds verified issuer admission and optional remembered approval per wallet and realm while preserving consent for each offer |
+
+## Draft proposals
+
+- [Coordinate ordered Midnight ledger operations](https://github.com/MediaNoxLabs/oxid/blob/develop/docs/adr/draft-coordinate-ordered-ledger-operations.md)
+  specifies finalized execution, indexed visibility, and restart recovery for
+  dependent writes, starting with native DID publication. [Issue #1232](https://github.com/betsudo/oxid/issues/1232)
 
 ## Current boundaries
 
@@ -209,6 +242,7 @@ not authorization for production Web UI blocking. The completed issue #42
 audit leaves direct only strict identity parsing, published sync snapshots,
 retained draft/status reads, and non-waiting cancellation signals whose port
 contracts explicitly forbid filesystem, transport, custody, or ledger work.
+<a id="adr-0078"></a>
 ADR-0078 treats the portable everything-file as a higher-value offline target
 than the first custody-only package. New complete-wallet exports use
 `OXIDBAK1` version 3 with Argon2id at 65,536 KiB/t=3/p=1. The decoder maps
@@ -239,14 +273,11 @@ disposal and are acknowledged only after the non-interruptible prover stops.
 Retry starts from a fresh single-use OpenID4VP preview and consent. Normal
 production and ordinary standalone builds remain proof-disabled, while
 physical-device custody and resource budgets remain issues #29 and #30.
-ADR-0093 keeps secret mode entirely inside the Dioxus incoming adapter. It
-changes only rendering of reviewed public view strings, defaults to masked,
-uses generation-bound timed reveal, re-arms after lifecycle and wallet-unlock
-boundaries, and never masks exact consent or authorization objects. ADR-0094
-adds the distinct host snapshot boundary: one boolean platform port sets
-Android `FLAG_SECURE` or an iOS scene-background overlay and carries no wallet
-value. iOS does not claim screenshot prevention, and physical-device evidence
-remains issue #32.
+ADR-0093 keeps a default-off Privacy mode setting in Dioxus. It masks
+reviewed values in the current session and preserves exact consent objects.
+ADR-0094 maps the same setting to Android `FLAG_SECURE` and the iOS
+app-switcher overlay with a boolean port. Navigation and lifecycle preserve
+that setting. The iOS overlay covers app-switcher previews.
 ADR-0095 removes capability discovery from the headless adapter's private JSON
 implementation. One dependency-free application manifest now feeds headless
 serialization and the opt-in standalone Dioxus developer view. Its closed facts
@@ -255,7 +286,7 @@ unknown composition labels fail to `unavailable`. The developer profile has a
 persistent build banner, cannot compile with normal composition, and a normal
 release binary must not contain its marker.
 ADR-0096 adds the separate presentation-only demo profile. Its drawer first
-selects or creates the named `Oxid Demo Wallet`, leaving unrelated active
+selects or creates the named `Demo Wallet`, leaving unrelated active
 profiles untouched, then uses the existing custody, derivation, DID,
 credential-inbox, account-sync, and
 strict identity-routing boundaries; the funding step admits only the exact
@@ -514,3 +545,37 @@ repository/headless/Dioxus path, public PreProd manifest/read-only observer,
 test-only signed Midnight profile, and amount-observed ignored live harness are
 implemented; the funded write, mobile, restart, and physical-device acceptance
 evidence remain in progress.
+
+ADR-0104 governs behavior-preserving source decomposition of the four oversized
+crate roots without changing their dependency or public capability boundaries.
+Headless, desktop Dioxus, and composition now retain stable crate-root
+re-exports over capability-owned source modules; Midnight remains the final
+ordered root. Source modules must establish cohesion before a separately
+approved, measured crate boundary can be proposed.
+
+ADR-0105 admits one owner-entered 32-byte Midnight root only through an
+explicit empty-profile, native-authorized, zeroizing recovery port. The opt-in
+mobile build verifies one signed PreProd deployment and its live node genesis,
+fixes account derivation to account 0/address 0, and reuses the existing
+NIGHT/shielded/DUST sync projection while omitting every write control. Normal
+artifacts, runtime environments, logs, diagnostics, URLs, and public profile
+metadata remain unable to carry the root or select this deployment.
+
+ADR-0106 proposes replacing mutable multi-network profile associations with a
+single concrete network and wallet per profile. Midnight is the only current
+network type; native network ID plus authenticated genesis distinguishes realms,
+while loopback and Tailnet remain replaceable routes. All current tokens, NFTs,
+contracts/apps, DIDs, credentials, and derived activity stay typed and scoped
+to that profile; no global asset store is introduced. The top-left profile
+circle becomes an atomic quick switcher, and ambiguous legacy records require a
+lossless migration review instead of guessed assignment.
+
+ADR-0108 proposes a seedless user experience without making wallet roots
+predictable. Near-term HD-root assets keep a random root inside the existing
+authenticated envelope with independent device, passkey-PRF, and survivable
+recovery factors. Its deliberately small first slice uses WebAuthn Level
+2-compatible passkey authentication, Apple or Google passkey synchronization,
+and capability-detected Level 3 PRF to wrap—not derive—the random secret.
+Advanced share recovery, threshold signing, guardian recovery, and provider
+adoption remain separate decisions; no implementation is approved while the
+ADR is Proposed.

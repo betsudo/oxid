@@ -18,11 +18,10 @@ data, exactly as AGENT.md demands.
   composition feature** — `compile_error!` otherwise — so neither can exist
   in a production build. Release CI additionally asserts the distributed
   artifacts contain neither feature.
-- **P3 — Secret mode.** A runtime quick toggle in every build (the eye in
-  the top bar, ≤ 2 taps from anywhere). Masks by the matrix below and
-  **auto-re-arms**: re-mask on app background, on unlock, and after a
-  configurable timeout. Momentary reveal per-value (press-and-hold), never a
-  global un-mask without the toggle.
+- **P3 — Privacy mode.** Balances are visible on launch. Use the switch in
+  Settings → Preferences to mask values for the session. The application
+  menu opens the same switch. Navigation, profile changes, authorization, and
+  background or foreground transitions preserve the switch value.
 - **P4 — Display-only masking.** Masking applies at render time to already-
   public view strings. DTOs, use-case outputs, logs, and the headless
   protocol are byte-identical with masking on or off. (Masking is a privacy
@@ -33,12 +32,11 @@ data, exactly as AGENT.md demands.
   unmasked, in every profile. The user authorizes precisely what executes;
   secret mode yields to that rule, visibly ("Details shown for
   authorization").
-- **P6 — OS snapshot protection.** Two typed operations on the existing
-  mobile-native bridge: Android sets/clears `FLAG_SECURE` (blocks
-  screenshots/recording and blanks the app-switcher preview); iOS installs a
-  privacy overlay on scene-background (there is no screenshot blocking on
-  iOS — the spec claims only what the OS provides). Wired to secret mode and
-  always-on for the backup-secret and reveal surfaces.
+- **P6 — OS snapshot protection.** The same switch controls the existing
+  boolean platform port. Android sets or clears `FLAG_SECURE` for screen
+  captures, recording, and app-switcher previews. iOS covers the app-switcher
+  preview while enabled and allows foreground capture. Each route uses the
+  current session choice.
 - **P7 — Dev adds diagnostics, never wider data.** The dev profile adds: a
   capability viewer rendered directly from `system.capabilities` (so it can
   never drift), composition/source/cursor/freshness detail on cards, raw
@@ -48,7 +46,7 @@ data, exactly as AGENT.md demands.
 - **P8 — Demo is a drawer over existing fixtures.** The demo profile adds a
   bootstrap drawer that only sequences use cases that already exist in
   standalone composition: create profile → initialize/unlock → derive →
-  standalone demo offer (the exact Compact Digital Passport bundle) →
+  OID4VCI demo offer (the exact Compact Digital Passport bundle) →
   fixture inbox receive → standalone login/verifier requests → simulated
   sync/funding. One tap each, plus "Run full demo setup" chaining them with
   progress. No new capabilities; a thin ribbon over the fixtures the UI

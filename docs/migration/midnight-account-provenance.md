@@ -9,17 +9,17 @@ evidence was re-reviewed on 2026-08-20:
 | Evidence | Revision and path | Retained behavior |
 | --- | --- | --- |
 | Mobile prototype | `midnight-ledger` `074b1a4bccbfee1740ee188374b606a022ecef42`, `mobile-bench/wallet-core` and `mobile-bench/dioxus-wallet` | explicit connect/resync, network selection, receive addresses, NIGHT/DUST balances, activity presentation, and separate chain identity/transport concerns |
-| Ledger semantics | `midnight-ledger` `d9414884db9da9e9b1f6f3a7f742d79a5732f817`, `ledger/src/structure.rs` | `STARS_PER_NIGHT = 1_000_000` and `SPECKS_PER_DUST = 1_000_000_000_000_000` |
+| Ledger semantics | `midnight-ledger` `b85f5d8e503fd1d7a1b128bbc1d7156baf823a65`, `ledger/src/structure.rs` | `STARS_PER_NIGHT = 1_000_000` and `SPECKS_PER_DUST = 1_000_000_000_000_000` |
 | Wallet HD protocol | `midnight-wallet` `25d0c3857fc0e20435e06a9225bd8709ecce1115`, `packages/hd/src/HDWallet.ts`, `packages/hd/test/tests.test.ts`, and locked `@scure/bip32` 2.2.0 | `m/44'/2400'/account'/role/index`, hardened purpose/coin/account, roles, bounds, root clearing, and third-party BIP32 parity |
 | Wallet key/address vectors | same wallet revision, `packages/spec-reference/src/{test-vectors,key-derivation-reference}.ts` and `packages/spec-reference/test-vectors/addresses.json` | the vector `seed` is used as already-derived role material; SHA-256 unshielded payload plus 64-byte shielded coin/encryption public-key payload and Bech32m codec expectations |
-| Ledger key/address semantics | `midnight-ledger` `d9414884db9da9e9b1f6f3a7f742d79a5732f817`, `base-crypto/src/{schnorr,hash}.rs` and `coin-structure/src/coin.rs` | BIP340 x-only verifying-key bytes and SHA-256 `UserAddress` construction |
+| Ledger key/address semantics | `midnight-ledger` `b85f5d8e503fd1d7a1b128bbc1d7156baf823a65`, `base-crypto/src/{schnorr,hash}.rs` and `coin-structure/src/coin.rs` | BIP340 x-only verifying-key bytes and SHA-256 `UserAddress` construction |
 | Indexer protocol | `midnight-indexer` `82759bf186184684f13a9ffa97b58b7b7684f47c`, `indexer-api/graphql/schema-v4.graphql` | `graphql-transport-ws`, progress-first `unshieldedTransactions`, decimal `u128` values, UTXO create/spend replay, block metadata, transaction status, and DUST fee shapes |
 | Prototype live transport | `midnight-ledger` `074b1a4bccbfee1740ee188374b606a022ecef42`, `mobile-bench/wallet-core/src/unshielded/{snapshot,transport}.rs` | bounded connection/ack/idle behavior, progress-first snapshot termination, ping/pong, and address-scoped replay semantics |
 | Prototype DUST sync | same prototype revision, `mobile-bench/wallet-core/src/dust/syncer.rs` and `mobile-bench/dioxus-wallet/src/app.rs` (`WalletSyncPane`) | explicit DUST status/progress, next-cursor resume, exact official-state balance, resync control, and a separate NIGHT/DUST presentation lifecycle |
 | Prototype transfer | same prototype revision, `mobile-bench/wallet-core/src/{wallet.rs,unshielded/mod.rs}` | native NIGHT, same-network recipient decoding, descending greedy selection, sorted spends/outputs, change, `0xCAFE` intent segment, one-hour TTL, and BIP340 authorization before DUST/proving/submission |
 | Prototype completion | same prototype revision, `mobile-bench/wallet-core/src/{wallet.rs,dust/snapshot.rs,tx/balance.rs,tx/prove_http.rs,node/client.rs}` | DUST role `2/0`, event replay, live time/parameters, iterative `0xFEED` fee balancing, proof-server wire format, sealing, tagged serialization, and unsigned runtime submission |
 | Prototype DUST onboarding plan | same prototype revision, `mobile-bench/MOBILE_WALLET.md`, `WALLET_PLAN.md`, and `wallet-core/queries/midnight-indexer/e2e.graphql` | documents sync → funding → registration → DUST readiness and the required indexer flag, but leaves registration/deregistration unimplemented |
-| Ledger DUST registration | `midnight-ledger` `d9414884db9da9e9b1f6f3a7f742d79a5732f817`, `ledger/src/dust.rs` | segment-bound NIGHT signature, DUST public-key delegation, generationless fee allowance from guaranteed unregistered owned NIGHT inputs, exact same-owner outputs, and distinct initial DUST state |
+| Ledger DUST registration | `midnight-ledger` `b85f5d8e503fd1d7a1b128bbc1d7156baf823a65`, `ledger/src/dust.rs` | segment-bound NIGHT signature, DUST public-key delegation, generationless fee allowance from guaranteed unregistered owned NIGHT inputs, exact same-owner outputs, and distinct initial DUST state |
 
 No Rust or TypeScript implementation was copied. Oxid owns the domain model,
 ports, simulation, and presentation. Public address payloads remain codec
@@ -168,6 +168,32 @@ and devnet address
 `mn_addr_devnet13gn5semyxq8w3cd9fv0av5v4crkzcfmt7mlmvh83wwu6gtc8w3sqr2gnec`.
 Oxid does not commit or expose the derived scalar; ordinary DTOs and headless
 responses contain only the public address and opaque key reference.
+
+Issue #356 makes root format part of the protected-custody contract. A raw
+32-byte development root and the complete 64-byte seed produced by BIP-39 are
+separate typed variants; neither is inferred from byte length. BIP-32 receives
+the entire selected variant. Mobile sealed vault schema 2 and portable custody
+envelope 4 write an authenticated `raw_development` or `bip39` discriminator;
+legacy sealed-vault schema 1 and portable envelope 1 remain readable only as
+the development variant. New complete-wallet envelopes use version 5 while
+versions 2 and 3 remain readable.
+
+The pinned Wallet SDK revision above delegates `HDWallet.fromSeed` to
+`@scure/bip32` 2.2.0 and derives
+`m/44'/2400'/0'/<role>/0`. For the public 64-byte input `00 01 ... 3f`, its
+non-secret account-0/index-0 child vectors are:
+
+| Role | Child private bytes used only as a public compatibility vector |
+| --- | --- |
+| NIGHT external (0) | `d6caad4d4cea1fbfa517e21987afd41f5a3e94d10ab2ede8f8ec4c406c7a7000` |
+| NIGHT internal (1) | `abebe407d95d10aadaf3f47a141983ac6260fe561bd645cb8ee95c224aebcf85` |
+| DUST (2) | `dc3c0d97c2226001ff9617200a479bed68c089ddf600a589cd807fbe4ab74f0e` |
+| Zswap (3) | `d6d8202aa9bc52d6f7080c9ae3d2ec0ac3e673e54e97545a98d2c3cdd34dd2df` |
+| Metadata (4) | `88ce6aaf3a695993487458ab0c4410a7d0a72b48703521289d65dd64d72d87c9` |
+
+These values are fixtures, not owner material, and must never be reused for a
+funded wallet. Tests also change only byte 63 and compare against the 32-byte
+prefix to prove that neither truncation nor suffix omission can pass.
 
 Issue #18 and ADR-0033 extend the same protected account with its public
 shielded receive rail. The Zswap child is borrowed at

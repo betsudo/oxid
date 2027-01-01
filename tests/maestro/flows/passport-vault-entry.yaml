@@ -1,0 +1,13 @@
+appId: io.medianox.oxid
+name: Passport Vault entry
+---
+- runFlow: ../subflows/launch-clean.yaml
+- runFlow: ../subflows/demo-profile.yaml
+- tapOn: "Home"
+- extendedWaitUntil:
+    visible: "Open Passport Vault"
+    timeout: 20000
+- tapOn: "Open Passport Vault"
+- assertVisible: "Passport Vault"
+- assertVisible: "Create, fund, claim, and withdraw credential-gated NIGHT locks."
+# Contract-call outcomes remain owned by Rust and native integration layers.

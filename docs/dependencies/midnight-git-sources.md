@@ -1,94 +1,69 @@
 # Midnight Git source policy
 
-- Status: source policy enforced; canonical transaction, standalone submission, Digital Passport commitment, and exact Compact issuance-proof packages selected by issues #9/#11/#26/#29
-- Reviewed: 2026-08-12
-- Repositories: `midnightntwrk/midnight-ledger`, `midnightntwrk/midnight-zk`
-- ADR: [ADR-0015](../adr/0015-midnight-library-selection.md)
+- Status: Ledger 9 source policy selected for milestone 0.3.0
+- Reviewed: 2026-11-18
+- Tracking: issues #1191–#1195
+- ADR: [ADR-0123](../adr/0123-adopt-one-ledger9-ssi-cohort.md)
 
-## Current state
+## Selected cohort
 
-Oxid M0 had no direct dependency on a Midnight ledger or proof crate. ADR-0015
-now selects the official source and protocol baseline for M2. A workspace crate
-may still omit a selected package when its capability does not use it;
-selection is not permission to add proving or aggregate wallet dependencies to
-an account-read adapter.
+Oxid admits one immutable Ledger 9 cohort. The compatibility manifest in
+`config/midnight-integration-compatibility.json` is the machine-readable
+authority for repositories, revisions, package versions, protocol, ZKIR
+schema, Rust MSRV, and shared-stack releases.
 
-The account-read portion of `adapters/midnight` intentionally uses owned types
-and protocols. Issue #9 adds a focused native transaction capability that does
-consume canonical ledger, coin, storage, serialization, and cryptographic
-types. Those packages are now direct Git dependencies at the selected revision
-and are present in `Cargo.lock`; the target-specific dependency section keeps
-them out of `wasm32`. Issue #11 enables the ledger's `proving` feature for DUST
-spends and adds `midnight-onchain-runtime` from the same immutable Git revision.
-Issue #12 adds `midnight-zkir 2.1.0` directly from that same official Git source
-and revision with default features disabled.
-Issue #18 adds `midnight-zswap 8.2.0-rc.1` as a direct native-only dependency
-from the same immutable revision for canonical public-key derivation and the
-adapter-private shielded state machine.
-Issue #26 reuses `midnight-base-crypto` and `midnight-transient-crypto` from the
-same immutable revision inside `adapters/vc-midnight` to reproduce the
-reference Digital Passport `persistentCommit` and `persistentHash` contract.
-Issue #29 reuses those same exact packages to reconstruct the upstream Compact
-credential/issuance payload roots, decode Jubjub points/scalars, and verify the
-detached Schnorr issuance proof. It adds no path dependency, repository,
-revision, or proof-system package.
-ADR-0046 reuses `midnight-transient-crypto` and `midnight-serialize` at that
-same full revision inside the development custody adapter for canonical Jubjub
-point arithmetic/compression and a 0.5.0-compatible Schnorr transcript. It adds
-no new source or floating dependency.
-ADR-0047 also uses those already pinned packages in `adapters/did-midnight` to
-decode the canonical compressed public key into the official little-endian
-EC/Jubjub JWK coordinates. Holder-bound standalone issuance therefore adds no
-repository, revision, path dependency, or floating source.
-The feature resolves published `midnight-proofs`, `midnight-circuits`, and
-`midnight-zk-stdlib` releases transitively. There is no direct `midnight-zk`
-dependency because the compatible proof crates are already selected by the
-immutable ledger/ZKIR graph.
+| Repository | Revision | Purpose |
+| --- | --- | --- |
+| `betsudo/midnight-ledger` | `054aaad9a514bc2716fbf19649d4831395608738` | Ledger 9.1 transaction, state, Zswap, serialization, and cryptography packages |
+| `betsudo/compact` | `3ddd2a907c53740ec1ec2dcbd535e55be34af280` | Compact Rust AST/runtime ABI 54 |
+| `betsudo/midnight-zk` | `33b39fa72b806bb398f499fcd9f761b526c9aae6` | proving implementation selected by Ledger 9 |
+| `betsudo/midnight-zkir` | `13b5770a5182eb06520ded803065190e5ede3d47` | ZKIR 3.2.1, schema 20 |
+| `betsudo/midnight-identity` | `70272468ad28c4d0040e03f918c9a4661f650af2` | pinned Ledger 9 DID/VC source |
 
-The reviewed prototype at commit
-`074b1a4bccbfee1740ee188374b606a022ecef42` used paths relative to the
-`midnight-ledger` monorepo for `midnight-ledger`, `midnight-zswap`,
-`midnight-zkir`, runtime, serialization, storage, and cryptography crates. Its
-root manifest also patched `midnight-proofs` from a mutable fork branch. Neither
-form is valid in this standalone public repository.
+The identity revision includes the Rust/TypeScript DID parity changes from
+`betsudo/midnight-identity#122` and the indexed-address fallback from
+`betsudo/midnight-identity#120`. The cohort also includes
+`betsudo/midnight-identity#124`, which refreshed the Compact compiler to `0.31.223`
+and the Rust backend artifact to `0.3.0`. Runtime ABI 54 and IR schema 20
+are unchanged.
+
+The immutable Identity revision is the build input. Release qualification
+also requires that the exact Identity revision be merged into Identity’s
+`develop`, as recorded by `wallet.nativeIdentity.mergeRequiredBeforeRelease`.
 
 ## Required source form
 
-For an M2 adapter, use the official public HTTPS repository and a full
-immutable Git commit:
+Direct Midnight Git dependencies use HTTPS and a full immutable `rev`:
 
 ```toml
-midnight-ledger = { git = "https://github.com/midnightntwrk/midnight-ledger.git", rev = "d9414884db9da9e9b1f6f3a7f742d79a5732f817", default-features = false }
-midnight-zkir = { git = "https://github.com/midnightntwrk/midnight-ledger.git", rev = "d9414884db9da9e9b1f6f3a7f742d79a5732f817", default-features = false }
-midnight-zswap = { git = "https://github.com/midnightntwrk/midnight-ledger.git", rev = "d9414884db9da9e9b1f6f3a7f742d79a5732f817", default-features = false }
-midnight-proofs = { git = "https://github.com/midnightntwrk/midnight-zk.git", rev = "cd2c27b2659de157409a9b96dba0dbaf1218f00b" }
+midnight-ledger = { package = "midnight-ledger-v9", version = "=1.0.2", git = "https://github.com/betsudo/midnight-ledger", rev = "054aaad9a514bc2716fbf19649d4831395608738", default-features = false }
+midnight-compact-runtime = { version = "=0.2.0", git = "https://github.com/betsudo/compact", rev = "3ddd2a907c53740ec1ec2dcbd535e55be34af280", features = ["experimental-functional"] }
+midnight-zkir = { version = "=3.2.1", git = "https://github.com/betsudo/midnight-zkir", rev = "13b5770a5182eb06520ded803065190e5ede3d47", default-features = false }
 ```
 
-The ledger monorepo is also the source of its `midnight-zkir` crate; the
-similarly named `midnight-zk` repository is the source of proof-system crates.
-Do not replace `rev` with a branch or a floating tag. `Cargo.lock` then records
-the resolved source commit, but the manifest pin remains the reviewable intent.
+Branches, tags, abbreviated revisions, local paths, source rewrites, and a
+mixed Ledger 8/Ledger 9 graph are forbidden. Registry packages may remain in
+the transitive graph when selected by the reviewed cohort and locked by
+`Cargo.lock`; they are not authority to introduce another Git source family.
 
-As of the review date, both official GitHub repositories were reachable. Their
-reviewed branches resolved to:
+## Adapter boundary
 
-- `midnight-ledger`, `ledger-8`:
-  `d9414884db9da9e9b1f6f3a7f742d79a5732f817`;
-- `midnight-zk`, `main`:
-  `cd2c27b2659de157409a9b96dba0dbaf1218f00b`.
-
-ADR-0015 selects these as the initial compatibility baseline. The ledger
-revision is selected for canonical transaction authorization and both remote
-and local DUST proof orchestration. `midnight-zkir` supplies the local provider
-from that repository. The separate `midnight-zk` revision remains absent
-because the compatible published proof crates are already selected by the
-immutable ledger graph. Registry proof crates reached through the selected
-ledger/ZKIR graph are lockfile-pinned transitive inputs. Each direct use must still validate
-its exact feature set, license graph, security posture, and Tier-1 native target
-builds.
+Ledger, generated Compact, ZKIR, and proving types remain inside outgoing
+adapters. Oxid domain and application crates keep owned types and ports. The
+source migration does not authorize a fake provider, out-of-band DID
+publication, WebView composer, or JavaScript compatibility bridge.
 
 ## Enforcement
 
-`scripts/check-midnight-sources.sh` rejects known ledger/proof packages when
-they use local paths, unofficial repositories, branches, tags, or abbreviated
-revisions. The check is part of `run.sh` and therefore the local and CI gate.
+`scripts/check-midnight-sources.sh` evaluates locked Cargo metadata and rejects:
+
+- unreviewed Git repositories or revisions;
+- any previously selected Ledger 8 revision;
+- mutable or local-path direct Midnight dependencies;
+- the wrong Ledger, Zswap, Compact runtime, DID runtime, or ZKIR package
+  version.
+
+`scripts/check-midnight-integration-compatibility.mjs` verifies the declared
+cohort, Rust toolchain, shared-stack contract, and product readiness truth.
+Both checks are repository gates. The old Ledger 8 record remains only as
+historical milestone 0.2.0 evidence.

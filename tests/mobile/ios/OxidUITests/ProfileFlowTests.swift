@@ -33,16 +33,24 @@ final class ProfileFlowTests: XCTestCase {
     }
 
     @MainActor
+    private func waitForSwitch(_ element: XCUIElement, value: String, timeout: TimeInterval = 5) {
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == %@", value),
+            object: element
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed)
+    }
+
+    @MainActor
     private func ensureProfile(in application: XCUIApplication) {
         application.launch()
-        let createWallet = application.buttons["Create new wallet"]
+        let createWallet = application.buttons["Create private wallet"]
         if createWallet.waitForExistence(timeout: 5) {
             createWallet.tap()
             application.buttons["Create and continue"].tap()
-            XCTAssertTrue(application.buttons["Skip for now"].waitForExistence(timeout: 10))
-            application.buttons["Skip for now"].tap()
+            WalletOnboardingFixture.completeDevelopmentRecoveryCeremony(in: application)
         }
-        XCTAssertTrue(application.buttons["Scan identity QR code"].waitForExistence(timeout: 15))
+        XCTAssertTrue(application.buttons["Scan QR code"].waitForExistence(timeout: 15))
     }
 
     @MainActor
@@ -51,54 +59,68 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(home.waitForExistence(timeout: 15))
         home.tap()
         XCTAssertTrue(
-            application.staticTexts["Everything in one place"].waitForExistence(timeout: 15)
+            application.buttons["Open Wallet for Local (undeployed)"].waitForExistence(timeout: 15)
         )
         for action in ["Receive", "Send", "Present"] {
             XCTAssertTrue(application.buttons[action].exists)
         }
-        XCTAssertTrue(application.buttons["Open Wallet NIGHT account"].exists)
-        XCTAssertTrue(application.buttons["Open Wallet shielded account"].exists)
-        XCTAssertTrue(application.buttons["Open newest document"].exists)
-        XCTAssertTrue(application.buttons["Open Passport Vault"].exists)
+        XCTAssertTrue(application.buttons["Open Documents"].exists)
+        XCTAssertFalse(application.buttons["Open Passport Vault"].exists)
         XCTAssertTrue(application.buttons["Open wallet security settings"].exists)
         XCTAssertTrue(application.buttons["See all activity"].exists)
         XCTAssertFalse(application.staticTexts["Backed up"].exists)
     }
 
     @MainActor
-    private func openPassportVault(in application: XCUIApplication) {
-        application.buttons["Home"].tap()
-        let vault = application.buttons["Open Passport Vault"]
-        let firstCard = application.buttons["Open Wallet NIGHT account"]
-        XCTAssertTrue(vault.waitForExistence(timeout: 15))
-        for _ in 0..<5 where !vault.isHittable {
-            firstCard.swipeLeft()
+    private func openWalletAndWaitForAutomaticSync(_ application: XCUIApplication) {
+        XCTAssertTrue(application.buttons["Wallet"].waitForExistence(timeout: 15))
+        application.buttons["Wallet"].tap()
+        let activate = application.buttons["Activate protected Midnight account"]
+        if activate.waitForExistence(timeout: 3) {
+            activate.tap()
         }
-        XCTAssertTrue(vault.isHittable)
-        vault.tap()
+        XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 30))
+        WalletOnboardingFixture.openWalletNetworkDetails(in: application)
+        XCTAssertTrue(application.staticTexts["Up to date"].waitForExistence(timeout: 30))
+        XCTAssertTrue(application.staticTexts["DUST"].waitForExistence(timeout: 10))
+        XCTAssertTrue(application.staticTexts["NIGHT"].waitForExistence(timeout: 10))
+        XCTAssertTrue(application.staticTexts["Shielded"].waitForExistence(timeout: 10))
+        XCTAssertFalse(application.buttons["Sync DUST"].exists)
+        XCTAssertFalse(application.buttons["Sync shielded assets"].exists)
     }
 
     @MainActor
-    func testSecretModeRearmsAfterBackground() throws {
+    func testPrivacySwitchKeepsItsValueAfterBackground() throws {
         let application = XCUIApplication(bundleIdentifier: "io.medianox.oxid")
         ensureProfile(in: application)
 
-        // WebKit exposes aria-pressed buttons as switches on iOS while
-        // preserving the accessible label and activation behavior.
-        let reveal = application.descendants(matching: .any)[
-            "Show private values for 30 seconds"
+        let developmentNotice = application.buttons[
+            "Dismiss public genesis wallet notice for this session"
         ]
-        XCTAssertTrue(reveal.waitForExistence(timeout: 10))
-        reveal.tap()
-        XCTAssertTrue(
-            application.descendants(matching: .any)["Hide private values"]
-                .waitForExistence(timeout: 5)
-        )
+        if developmentNotice.exists {
+            developmentNotice.tap()
+        }
+        // WebKit does not expose the fixed three-dot header control in every
+        // iOS runtime, so activate its stable top-right hit region.
+        application.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.15)).tap()
+        let settings = application.descendants(matching: .any)["Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        let preferences = application.buttons["Open Preferences"]
+        XCTAssertTrue(preferences.waitForExistence(timeout: 10))
+        preferences.tap()
 
-        XCUIDevice.shared.press(.home)
-        application.activate()
-        XCTAssertTrue(reveal.waitForExistence(timeout: 10))
-        XCTAssertFalse(application.descendants(matching: .any)["Hide private values"].exists)
+        let privacy = application.switches["Privacy mode"]
+        XCTAssertTrue(privacy.waitForExistence(timeout: 10))
+        XCTAssertEqual(privacy.value as? String, "0")
+        for value in ["1", "0"] {
+            privacy.tap()
+            XCTAssertEqual(privacy.value as? String, value)
+            XCUIDevice.shared.press(.home)
+            application.activate()
+            XCTAssertTrue(privacy.waitForExistence(timeout: 10))
+            XCTAssertEqual(privacy.value as? String, value)
+        }
     }
 
     @MainActor
@@ -106,35 +128,20 @@ final class ProfileFlowTests: XCTestCase {
         let application = XCUIApplication(bundleIdentifier: "io.medianox.oxid")
         application.launch()
 
-        XCTAssertTrue(application.buttons["Create new wallet"].waitForExistence(timeout: 15))
+        XCTAssertTrue(application.buttons["Create private wallet"].waitForExistence(timeout: 15))
         XCTAssertTrue(application.buttons["Restore from backup"].exists)
         XCTAssertFalse(application.buttons["Create and continue"].exists)
-        application.buttons["Create new wallet"].tap()
+        application.buttons["Create private wallet"].tap()
         XCTAssertTrue(application.buttons["Create and continue"].waitForExistence(timeout: 10))
         application.buttons["Create and continue"].tap()
-        XCTAssertTrue(application.staticTexts["Protect this wallet"].waitForExistence(timeout: 10))
+        XCTAssertTrue(application.buttons["Generate recovery phrase"].waitForExistence(timeout: 10))
         XCTAssertFalse(application.staticTexts.matching(
             NSPredicate(format: "label BEGINSWITH %@", "profile_")
         ).firstMatch.exists)
-        application.buttons["Skip for now"].tap()
+        WalletOnboardingFixture.completeDevelopmentRecoveryCeremony(in: application)
 
         XCTAssertTrue(application.buttons["Home"].waitForExistence(timeout: 15))
-        application.buttons["Wallet"].tap()
-        let activate = application.buttons["Activate protected Midnight account"]
-        XCTAssertTrue(activate.waitForExistence(timeout: 15))
-        activate.tap()
-        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 30))
-
-        let sync = application.buttons["Sync now"]
-        XCTAssertTrue(sync.waitForExistence(timeout: 10))
-        scrollTo(sync, in: application)
-        sync.tap()
-        XCTAssertTrue(application.staticTexts["12 DUST"].waitForExistence(timeout: 10))
-        XCTAssertTrue(application.staticTexts["1 shielded notes"].waitForExistence(timeout: 10))
-        XCTAssertTrue(application.staticTexts["5 NIGHT"].waitForExistence(timeout: 10))
-        XCTAssertTrue(application.buttons["Sync now"].exists)
-        XCTAssertFalse(application.buttons["Sync DUST"].exists)
-        XCTAssertFalse(application.buttons["Sync shielded assets"].exists)
+        openWalletAndWaitForAutomaticSync(application)
     }
 
     @MainActor
@@ -143,30 +150,17 @@ final class ProfileFlowTests: XCTestCase {
         ensureProfile(in: application)
         assertHomeComposition(in: application)
         application.buttons["Present"].tap()
-        XCTAssertTrue(application.buttons["Manage identities"].waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            application.buttons["Use standalone verifier request"]
+                .waitForExistence(timeout: 5)
+        )
         application.buttons["Home"].tap()
         application.buttons["Receive"].tap()
 
-        XCTAssertTrue(application.staticTexts["Receive NIGHT"].waitForExistence(timeout: 10))
-        let openWallet = application.buttons["Open Wallet to activate"]
-        XCTAssertTrue(openWallet.waitForExistence(timeout: 10))
-        openWallet.tap()
-
-        let activateButton = application.buttons["Activate protected Midnight account"]
-        XCTAssertTrue(activateButton.waitForExistence(timeout: 15))
-        activateButton.tap()
-
+        XCTAssertTrue(application.staticTexts["Receive assets"].waitForExistence(timeout: 10))
+        application.buttons["Close Receive"].firstMatch.tap()
+        openWalletAndWaitForAutomaticSync(application)
         let useReceiveAddress = application.buttons["Use my receive address"]
-        XCTAssertTrue(useReceiveAddress.waitForExistence(timeout: 15))
-
-        let sync = application.buttons["Sync now"]
-        XCTAssertTrue(sync.waitForExistence(timeout: 5))
-        scrollTo(sync, in: application)
-        sync.tap()
-        XCTAssertTrue(application.staticTexts["12 DUST"].waitForExistence(timeout: 5))
-        XCTAssertTrue(application.staticTexts["1 shielded notes"].waitForExistence(timeout: 5))
-        XCTAssertTrue(application.staticTexts["5 NIGHT"].waitForExistence(timeout: 5))
-        XCTAssertTrue(application.buttons["Sync now"].exists)
 
         application.buttons["Home"].tap()
         application.buttons["Receive"].tap()
@@ -188,10 +182,14 @@ final class ProfileFlowTests: XCTestCase {
             application.images["QR code for Shielded receive address"]
                 .waitForExistence(timeout: 5)
         )
-        application.buttons["Close Receive"].firstMatch.tap()
+        let closeReceiveAfterSwitch = application.buttons["Close Receive"].firstMatch
+        XCTAssertTrue(closeReceiveAfterSwitch.waitForExistence(timeout: 5))
+        XCTAssertTrue(closeReceiveAfterSwitch.isHittable)
+        closeReceiveAfterSwitch.tap()
         XCTAssertTrue(application.buttons["Receive"].waitForExistence(timeout: 5))
 
         application.buttons["Wallet"].tap()
+        application.buttons["Send"].tap()
         XCTAssertTrue(useReceiveAddress.waitForExistence(timeout: 10))
         scrollTo(useReceiveAddress, in: application)
         useReceiveAddress.tap()
@@ -204,7 +202,7 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(shieldedTransfer.waitForExistence(timeout: 5))
         scrollTo(shieldedTransfer, in: application)
         shieldedTransfer.tap()
-        XCTAssertEqual(shieldedTransfer.value as? String, "1")
+        waitForSwitch(shieldedTransfer, value: "1")
 
         let amount = application.textFields["Amount in NIGHT"]
         XCTAssertTrue(amount.exists)
@@ -249,10 +247,10 @@ final class ProfileFlowTests: XCTestCase {
         let documents = application.buttons["Documents"]
         XCTAssertTrue(documents.waitForExistence(timeout: 5))
         documents.tap()
-        let manageIdentities = application.buttons["Manage identities"]
+        let manageIdentities = application.buttons["Identity"]
         XCTAssertTrue(manageIdentities.waitForExistence(timeout: 5))
         manageIdentities.tap()
-        let createDid = application.buttons["Create standalone DID"]
+        let createDid = application.buttons["Create a DID"]
         XCTAssertTrue(createDid.waitForExistence(timeout: 5))
         createDid.tap()
         XCTAssertTrue(application.staticTexts["standalone-1"].waitForExistence(timeout: 10))
@@ -297,7 +295,10 @@ final class ProfileFlowTests: XCTestCase {
         let credentials = application.buttons["Documents"]
         XCTAssertTrue(credentials.waitForExistence(timeout: 5))
         credentials.tap()
-        let demoOffer = application.buttons["Use standalone demo offer"]
+        let addDocument = application.buttons["Add document"]
+        XCTAssertTrue(addDocument.waitForExistence(timeout: 5))
+        addDocument.tap()
+        let demoOffer = application.buttons["Use demo OID4VCI offer"]
         XCTAssertTrue(demoOffer.waitForExistence(timeout: 5))
         scrollTo(demoOffer, in: application)
         demoOffer.tap()
@@ -311,6 +312,9 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(application.staticTexts["Which identity receives it?"].exists)
         XCTAssertTrue(application.staticTexts["Why add it?"].exists)
         XCTAssertTrue(application.staticTexts["Unverified endpoint"].exists)
+        XCTAssertTrue(application.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "https://", "http://")
+        ).firstMatch.exists)
         let consent = application.descendants(matching: .any)["Consent to credential issuance"]
         XCTAssertTrue(consent.waitForExistence(timeout: 5))
         consent.tap()
@@ -377,6 +381,10 @@ final class ProfileFlowTests: XCTestCase {
             application.staticTexts["Credential issued, verified, and stored in the protected inventory."]
                 .waitForExistence(timeout: 10)
         )
+        application.buttons["Documents"].tap()
+        let present = application.buttons["Present"]
+        XCTAssertTrue(present.waitForExistence(timeout: 5))
+        present.tap()
         let verifierRequest = application.buttons["Use standalone verifier request"]
         XCTAssertTrue(verifierRequest.waitForExistence(timeout: 5))
         scrollTo(verifierRequest, in: application)
@@ -427,70 +435,15 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertFalse(application.staticTexts["Alice"].exists)
         XCTAssertFalse(application.staticTexts["Example"].exists)
 
-        let home = application.buttons["Home"]
-        XCTAssertTrue(home.waitForExistence(timeout: 5))
-        openPassportVault(in: application)
-        XCTAssertTrue(
-            application.staticTexts["Owner-private saved conformance ledger · survives app restart · no on-chain transaction submitted"]
-                .waitForExistence(timeout: 5)
-        )
-        XCTAssertTrue(
-            application.staticTexts["Simulated — runs locally, nothing on Midnight"].waitForExistence(timeout: 5)
-        )
-        let readContractState = application.buttons["Read contract state"]
-        scrollTo(readContractState, in: application)
-        readContractState.tap()
-        application.swipeUp()
-        XCTAssertTrue(
-            application.buttons["Refresh contract state"]
-                .waitForExistence(timeout: 10)
-        )
-        let reviewContractCall = application.buttons["Review contract call"]
-        scrollTo(reviewContractCall, in: application)
-        reviewContractCall.tap()
-        let authorizeContractCall = application.buttons["Authorize exact call"]
-        XCTAssertTrue(authorizeContractCall.waitForExistence(timeout: 10))
-        scrollTo(authorizeContractCall, in: application)
-        authorizeContractCall.tap()
-        let submitContractCall = application.buttons["Prove and submit"]
-        XCTAssertTrue(submitContractCall.waitForExistence(timeout: 10))
-        scrollTo(submitContractCall, in: application)
-        submitContractCall.tap()
-        XCTAssertTrue(
-            application.staticTexts["Passport Vault call completed"]
-                .waitForExistence(timeout: 15)
-        )
-        application.swipeDown()
-        XCTAssertTrue(
-            application.staticTexts["Mode: Simulated — runs locally, nothing on Midnight. Final DUST fee: 0.000000001 DUST."]
-                .waitForExistence(timeout: 5)
-        )
-        let createLock = application.buttons["Create confirmed lock"]
-        XCTAssertTrue(createLock.waitForExistence(timeout: 5))
-        scrollTo(createLock, in: application)
-        createLock.tap()
-        XCTAssertTrue(application.staticTexts["100 NIGHT remaining"].waitForExistence(timeout: 5))
-        let deposit = application.buttons["Deposit"]
-        scrollTo(deposit, in: application)
-        deposit.tap()
-        XCTAssertTrue(application.staticTexts["110 NIGHT remaining"].waitForExistence(timeout: 5))
-        let claim = application.buttons["Claim with credential"]
-        scrollTo(claim, in: application)
-        claim.tap()
-        XCTAssertTrue(application.staticTexts["100 NIGHT remaining"].waitForExistence(timeout: 10))
-        let withdraw = application.buttons["Withdraw"]
-        scrollTo(withdraw, in: application)
-        withdraw.tap()
-        XCTAssertTrue(application.staticTexts["90 NIGHT remaining"].waitForExistence(timeout: 5))
-        XCTAssertTrue(application.staticTexts["Claims 1"].exists)
-
         application.terminate()
         application.launch()
 
         assertHomeComposition(in: application)
         application.buttons["Wallet"].tap()
-        XCTAssertTrue(activateButton.waitForExistence(timeout: 30))
-        activateButton.tap()
+        let relaunchActivate = application.buttons["Activate protected Midnight account"]
+        if relaunchActivate.waitForExistence(timeout: 3) {
+            relaunchActivate.tap()
+        }
         XCTAssertTrue(application.staticTexts["Transfer included"].waitForExistence(timeout: 15))
         documents.tap()
         XCTAssertTrue(manageIdentities.waitForExistence(timeout: 5))
@@ -499,18 +452,15 @@ final class ProfileFlowTests: XCTestCase {
         XCTAssertTrue(application.staticTexts["standalone-1"].waitForExistence(timeout: 10))
         credentials.tap()
         XCTAssertTrue(application.staticTexts["Digital Passport"].waitForExistence(timeout: 10))
+        let openDocument = application.buttons["Open Digital Passport document details"]
+        XCTAssertTrue(openDocument.waitForExistence(timeout: 5))
+        openDocument.tap()
+        XCTAssertTrue(application.buttons["Back to documents"].waitForExistence(timeout: 5))
         XCTAssertTrue(application.buttons["Reveal First name locally"].waitForExistence(timeout: 5))
         XCTAssertTrue(application.buttons["Preview disclosure plan"].exists)
         XCTAssertFalse(application.staticTexts["Alice"].exists)
         XCTAssertFalse(application.staticTexts["Example"].exists)
         XCTAssertTrue(application.buttons["Reverify"].waitForExistence(timeout: 5))
-        openPassportVault(in: application)
-        XCTAssertTrue(application.staticTexts["90 NIGHT remaining"].waitForExistence(timeout: 10))
-        XCTAssertTrue(application.staticTexts["Claims 1"].waitForExistence(timeout: 5))
-        XCTAssertTrue(
-            application.staticTexts["Owner-private saved conformance ledger · survives app restart · no on-chain transaction submitted"]
-                .waitForExistence(timeout: 5)
-        )
         XCTAssertTrue(application.buttons["Home"].exists)
         XCTAssertFalse(application.buttons["Create and continue"].exists)
     }
@@ -525,17 +475,17 @@ final class ProfileFlowTests: XCTestCase {
         if activateAccount.waitForExistence(timeout: 2) {
             activateAccount.tap()
             XCTAssertTrue(
-                application.buttons["Use my receive address"].waitForExistence(timeout: 15)
+                WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 15)
             )
         }
         application.buttons["Documents"].tap()
-        let manageIdentities = application.buttons["Manage identities"]
+        let manageIdentities = application.buttons["Identity"]
         XCTAssertTrue(manageIdentities.waitForExistence(timeout: 10))
         manageIdentities.tap()
         if !application.descendants(matching: .any)["Manage this DID"]
             .waitForExistence(timeout: 2)
         {
-            let createDid = application.buttons["Create standalone DID"]
+            let createDid = application.buttons["Create a DID"]
             XCTAssertTrue(createDid.waitForExistence(timeout: 5))
             createDid.tap()
             XCTAssertTrue(application.staticTexts["standalone-1"].waitForExistence(timeout: 10))
@@ -581,7 +531,10 @@ final class ProfileFlowTests: XCTestCase {
 
         application.buttons["Documents"].tap()
         let hadCredential = application.staticTexts["Valid"].waitForExistence(timeout: 2)
-        let demoOffer = application.buttons["Use standalone demo offer"]
+        let addDocument = application.buttons["Add document"]
+        XCTAssertTrue(addDocument.waitForExistence(timeout: 5))
+        addDocument.tap()
+        let demoOffer = application.buttons["Use demo OID4VCI offer"]
         XCTAssertTrue(demoOffer.waitForExistence(timeout: 5))
         scrollTo(demoOffer, in: application)
         demoOffer.tap()
@@ -597,6 +550,9 @@ final class ProfileFlowTests: XCTestCase {
         ] {
             XCTAssertTrue(application.staticTexts[heading].exists)
         }
+        XCTAssertTrue(application.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@", "https://", "http://")
+        ).firstMatch.exists)
         if hadCredential {
             let refuseOffer = application.buttons["Refuse offer"]
             scrollTo(refuseOffer, in: application)
@@ -622,6 +578,10 @@ final class ProfileFlowTests: XCTestCase {
             )
         }
 
+        application.buttons["Documents"].tap()
+        let present = application.buttons["Present"]
+        XCTAssertTrue(present.waitForExistence(timeout: 5))
+        present.tap()
         let verifierRequest = application.buttons["Use standalone verifier request"]
         XCTAssertTrue(verifierRequest.waitForExistence(timeout: 5))
         scrollTo(verifierRequest, in: application)
@@ -666,6 +626,11 @@ final class ProfileFlowTests: XCTestCase {
                 "The holder authorized this exact presentation, but Compact proving is unavailable. No presentation or vp_token was generated."
             ].waitForExistence(timeout: 10)
         )
+        XCTAssertTrue(
+            application.staticTexts[
+                "Presentation failed. No presentation or vp_token was generated. Review the message above, then preview a new request."
+            ].exists
+        )
     }
 
     @MainActor
@@ -673,12 +638,11 @@ final class ProfileFlowTests: XCTestCase {
         let application = XCUIApplication(bundleIdentifier: "io.medianox.oxid")
         application.launch()
 
-        let createWallet = application.buttons["Create new wallet"]
+        let createWallet = application.buttons["Create private wallet"]
         if createWallet.waitForExistence(timeout: 5) {
             createWallet.tap()
             application.buttons["Create and continue"].tap()
-            XCTAssertTrue(application.buttons["Skip for now"].waitForExistence(timeout: 10))
-            application.buttons["Skip for now"].tap()
+            WalletOnboardingFixture.completeDevelopmentRecoveryCeremony(in: application)
         }
 
         let scanIdentityRequest = application.buttons["Scan"]
@@ -705,14 +669,19 @@ final class ProfileFlowTests: XCTestCase {
             string: "openid-credential-offer://?credential_offer=%7B%7D"
         ))
         application.open(offer)
-        XCTAssertTrue(
-            application.staticTexts[
-                "App link recognized as a credential offer. Review the request before consent."
-            ].waitForExistence(timeout: 10)
-        )
+        let importedOffer = application.descendants(matching: .any)[
+            "Imported credential offer retained privately"
+        ].firstMatch
+        XCTAssertTrue(importedOffer.waitForExistence(timeout: 10))
+        let staleNotice = application.staticTexts[
+            "App link recognized as a credential offer. Review the request before consent."
+        ]
+        XCTAssertFalse(staleNotice.exists)
         XCTAssertTrue(application.buttons["Dismiss identity request"].exists)
         XCTAssertTrue(application.staticTexts["Credentials"].exists)
         application.buttons["Dismiss identity request"].tap()
+        XCTAssertTrue(importedOffer.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(staleNotice.exists)
 
         let login = try XCTUnwrap(URL(string:
             "openid4vp://authorize?client_id=http%3A%2F%2F127.0.0.1%3A32192%2Fverifier&request_uri=http%3A%2F%2F127.0.0.1%3A32192%2Fverifier%2Frequest"
@@ -723,16 +692,13 @@ final class ProfileFlowTests: XCTestCase {
                 "App link recognized as a DID login request. Review the request before consent."
             ].waitForExistence(timeout: 10)
         )
-        XCTAssertTrue(application.staticTexts["Your DIDs"].exists)
+        XCTAssertTrue(application.staticTexts["Review login request"].exists)
         application.buttons["Dismiss identity request"].tap()
 
         application.terminate()
         application.open(offer)
-        XCTAssertTrue(
-            application.staticTexts[
-                "App link recognized as a credential offer. Review the request before consent."
-            ].waitForExistence(timeout: 15)
-        )
+        XCTAssertTrue(importedOffer.waitForExistence(timeout: 15))
+        XCTAssertFalse(staleNotice.exists)
         XCTAssertTrue(application.buttons["Dismiss identity request"].exists)
     }
 
@@ -748,8 +714,7 @@ final class ProfileFlowTests: XCTestCase {
         }
 
         XCTAssertTrue(
-            application.buttons["Copy Unshielded receive address"]
-                .waitForExistence(timeout: 15)
+            WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 15)
         )
         application.buttons["Home"].tap()
         application.buttons["Receive"].tap()

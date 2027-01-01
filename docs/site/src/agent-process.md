@@ -1,9 +1,9 @@
 # How this project is built
 
-Oxid is an experiment in **AI-driven software engineering with human
+Oxid is an experiment in **AI-driven software engineering with owner
 authority**: nearly all code is written by AI agents, yet every line answers
-to machine-enforced gates, recorded decisions, and a human who owns merges
-and releases. This page documents the process as it actually operates.
+to machine-enforced gates, recorded decisions, and explicit owner policy.
+This page documents the process as it actually operates.
 
 ## The delivery loop
 
@@ -17,21 +17,23 @@ and releases. This page documents the process as it actually operates.
    whose *binding status* and *delivery state* are tracked separately in the
    [ADR index](adr-catalog.md).
 3. **Gates do not negotiate.** Formatting, architecture allowlists, clippy
-   with denied warnings, the full test suite, a coverage floor, dependency
-   audits, and secret-hygiene checks run on every push — the same script
-   locally and in CI. A multi-persona review policy
+   with denied warnings, focused tests, and stable protected contexts run on
+   every push. A conservative path classifier escalates sensitive changes to
+   the full suite, coverage floor, dependency audits, Nix builds, and scanners;
+   nightly validation runs the full hermetic closure. A bounded review policy
    ([`.devloops`](https://github.com/MediaNoxLabs/oxid/blob/develop/.devloops))
-   defines fan-out review angles: scope, correctness, coverage,
-   architecture, security.
+   uses scope/correctness at draft and correctness/security at pre-approval.
 4. **An independent steward audits the stream.** A second agent reviews
    `develop` deltas on a schedule, measures build/CI budgets, verifies
    security claims against the code, and files findings as issues the build
    agent can pick up. The baseline audit — 11 dimensions, adversarially
    verified findings — is public:
    [Discussion #37](https://github.com/MediaNoxLabs/oxid/discussions/37).
-5. **Humans keep the irreversible parts.** Merge authority, releases,
-   repository settings, and ADR acceptance stay human
-   (`humanMergeOnly: true`).
+5. **Proportional review evidence precedes a human delivery.** Integration
+   branch protection uses zero hosted approvals, while `.devloops` always stops
+   at merge. A manually invoked independent Claude CLI review is pinned to the
+   exact current head for high-risk work, an owner request, or a disputed
+   finding. Releases, repository settings, and ADR acceptance stay human-owned.
 
 ## Why it holds together
 

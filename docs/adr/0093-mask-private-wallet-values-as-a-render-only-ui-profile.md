@@ -5,7 +5,7 @@
 - Blueprint source: Sections 1–7, 9–13, 16–18, and 21
 - Design source: `docs/design/ui-profiles.md` P1–P5, rollout Phase 4a
 - Tracking: issues #2, #65, and #85
-- Implementation state: every Dioxus build starts in a masked resting state, permits one explicit timed reveal, re-arms on lifecycle and wallet-unlock boundaries, and keeps exact consent/authorization objects visible
+- Implementation state: issue #1279 makes the default-off Settings switch the sole source of display privacy and native screen protection. Exact consent and authorization objects stay visible.
 
 ## Context
 
@@ -22,18 +22,16 @@ confirmation ambiguous.
 
 ## Decision
 
-Define secret mode as Dioxus-owned presentation state. It starts masked in
-every build and is controlled by one accessible eye action in the top bar. An
-explicit reveal lasts at most 30 seconds. Every reveal receives a generation;
-a stale timer cannot hide or extend a newer reveal. Background, resume, and a
-successful wallet initialization or unlock increment the generation and
-immediately restore masking. The state is process-local and is never persisted.
+Define privacy mode as Dioxus-owned presentation state. NIGHT, DUST, and
+other reviewed wallet values are visible on ordinary screens at launch.
+**Settings → Preferences → Privacy mode** enables or disables masking for the
+session. The application menu opens the same switch. Profile changes, app
+lifecycle, and wallet initialization or unlock preserve the choice. A new
+process starts with privacy off.
 
 Mark only reviewed private display elements with `privacy-value` or
 `privacy-qr`. While the root is masked, CSS replaces their visible text with a
-layout-stable four-dot marker and obscures QR images. Holding an individual
-value or QR reveals that rendered element only for the duration of the physical
-press. The global eye action is the only way to reveal all marked values.
+layout-stable four-dot marker and obscures QR images.
 
 The matrix covers NIGHT, DUST, shielded and Passport Vault amounts; receive
 addresses and QR images; non-consent DID identifiers and method references;
@@ -55,8 +53,8 @@ existing confirmation and consent state machines without changing them.
 
 - The same profile, account, DID, credential, transaction, and protocol
   services feed masked and revealed UI states byte-for-byte.
-- A fresh launch and every return from background prefer privacy over retaining
-  a prior reveal.
+- A fresh launch shows balances. Navigation and lifecycle preserve the current
+  masking and native protection choice.
 - CSS marking is an explicit review obligation for each new private display
   surface. Repository tests and mobile smoke flows must catch matrix drift.
 - Accessibility clients can still receive the reviewed public view string.
@@ -67,13 +65,10 @@ existing confirmation and consent state machines without changing them.
 
 ## Validation
 
-- Pure state tests cover the masked default, fresh reveal generations, stale
-  timeout rejection, and current-timeout re-arming.
-- The Android WebView smoke verifies the root state, computed visual mask,
-  explicit reveal, and background re-arm before running the unchanged wallet
-  journey.
-- The isolated iOS UI test verifies the accessible toggle and background
-  re-arm. Existing journey assertions continue to prove exact consent objects.
+- The Android WebView smoke checks the switch, computed visual mask, window
+  flag, and both settings after a background/foreground transition.
+- The isolated iOS UI test checks both switch states through background and
+  foreground. Journey assertions continue to verify exact consent objects.
 - Strict UI copy/token gates, workspace tests, coverage, and both mobile builds
   remain mandatory.
 
@@ -81,8 +76,7 @@ existing confirmation and consent state machines without changing them.
 
 - Filtering or replacing values in application DTOs would couple privacy
   presentation to business behavior and could corrupt authorization inputs.
-- Persisting a globally revealed state would leak across restart and make
-  background protection timing-dependent.
+- A separate timed reveal introduces a second control over the same policy.
 - Masking consent or transaction review would trade shoulder-surfing privacy
   for authorization ambiguity.
 - A separate secret-mode composition feature would incorrectly let

@@ -4,7 +4,8 @@ use std::{error::Error, fmt, sync::Arc};
 
 use oxid_foundation::OpaqueIdError;
 use oxid_wallet_domain::{
-    WalletProfileId, WalletShieldedSyncFailure, WalletShieldedSyncSnapshot, WalletShieldedSyncState,
+    ChainNetworkId, WalletProfileId, WalletShieldedSyncFailure, WalletShieldedSyncSnapshot,
+    WalletShieldedSyncState,
 };
 
 /// Stable adapter failures for starting, reading, or cancelling shielded sync.
@@ -53,6 +54,33 @@ pub trait WalletShieldedSyncPort: Send + Sync {
         &self,
         profile_id: &WalletProfileId,
     ) -> Result<WalletShieldedSyncSnapshot, WalletShieldedSyncPortError>;
+
+    fn shielded_status_in_realm(
+        &self,
+        _profile_id: &WalletProfileId,
+        _network_id: &ChainNetworkId,
+    ) -> Result<WalletShieldedSyncSnapshot, WalletShieldedSyncPortError> {
+        Err(WalletShieldedSyncPortError::UnsupportedNetwork)
+    }
+
+    fn start_shielded_sync_in_realm(
+        &self,
+        _profile_id: &WalletProfileId,
+        _network_id: &ChainNetworkId,
+    ) -> Result<WalletShieldedSyncSnapshot, WalletShieldedSyncPortError> {
+        Err(WalletShieldedSyncPortError::UnsupportedNetwork)
+    }
+
+    /// Cancels an adapter-owned session in an explicitly retired realm. Ports
+    /// that cannot address a realm must fail closed instead of cancelling the
+    /// newly selected one.
+    fn cancel_shielded_sync_in_realm(
+        &self,
+        _profile_id: &WalletProfileId,
+        _network_id: &ChainNetworkId,
+    ) -> Result<WalletShieldedSyncSnapshot, WalletShieldedSyncPortError> {
+        Err(WalletShieldedSyncPortError::UnsupportedNetwork)
+    }
 }
 
 /// Profile-scoped query or command for shielded synchronization.
@@ -81,6 +109,16 @@ pub struct WalletShieldedSyncView {
     pub balances: Vec<WalletShieldedTokenBalanceView>,
     pub updated_at_millis: Option<u64>,
     pub failure: Option<String>,
+}
+
+impl WalletShieldedSyncView {
+    /// Reports whether the adapter identifies this as a fresh synchronized
+    /// snapshot rather than cached, partial, cancelled, stalled, or unavailable.
+    /// Optional progress and aggregate fields are evidence, not freshness gates.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.state == state_name(WalletShieldedSyncState::Synced) && self.failure.is_none()
+    }
 }
 
 impl From<&WalletShieldedSyncSnapshot> for WalletShieldedSyncView {
@@ -330,11 +368,25 @@ mod tests {
         assert_eq!(initial.state, "never_synced");
         let started = StartWalletShieldedSyncUseCase::execute(&service, command.clone())
             .expect("sync starts");
+        assert!(!started.is_complete());
         assert_eq!(started.current_cursor, Some(4));
         assert_eq!(started.owned_note_count, Some(1));
         assert_eq!(started.balances[0].atomic_units, u128::MAX.to_string());
         let cancelled =
             CancelWalletShieldedSyncUseCase::execute(&service, command).expect("sync cancels");
         assert_eq!(cancelled.state, "cancelled");
+        assert!(!cancelled.is_complete());
+
+        let mut complete =
+            WalletShieldedSyncView::from(&snapshot(WalletShieldedSyncState::Synced, 9, 9));
+        assert!(complete.is_complete());
+        complete.current_cursor = None;
+        complete.target_cursor = None;
+        complete.owned_note_count = None;
+        complete.commitment_count = None;
+        complete.updated_at_millis = None;
+        assert!(complete.is_complete());
+        complete.failure = Some("transport_unavailable".to_owned());
+        assert!(!complete.is_complete());
     }
 }

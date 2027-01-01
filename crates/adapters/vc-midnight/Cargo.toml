@@ -10,6 +10,9 @@ publish = false
 
 [features]
 default = []
+# Development-only live PreProd issuer-key verification. Ordinary and release
+# compositions retain their exact configured trust anchor.
+development-dynamic-preprod-issuers = []
 # Embeds the exact authenticated runtime-minimal presentation artifact set in
 # an opt-in mobile measurement build. Normal application graphs never select
 # this feature.
@@ -21,6 +24,7 @@ ciborium.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
 midnight-base-crypto.workspace = true
+midnight-did-domain.workspace = true
 midnight-serialize.workspace = true
 midnight-transient-crypto.workspace = true
 oxid-credential-application.workspace = true
@@ -35,11 +39,13 @@ p256.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_arrays.workspace = true
-serde_json.workspace = true
-zeroize.workspace = true
+serde_bytes.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+zeroize = { workspace = true, features = ["serde"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 futures.workspace = true
+midnight-vc-proof.workspace = true
 midnight-zkir.workspace = true
 rand.workspace = true
 

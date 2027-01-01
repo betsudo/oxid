@@ -2,9 +2,8 @@ name: Scan
 
 on:
   push:
-    branches: [develop, main]
+    branches: [develop, main, "milestone-*"]
   pull_request:
-    branches: [develop, main]
   workflow_dispatch: {}
   schedule:
     - cron: "0 0 * * *"
@@ -17,6 +16,8 @@ concurrency:
 
 jobs:
   scan:
+    # Keep the required context stable and singular.
+    name: scan
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -28,8 +29,28 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Scan code
-        uses: midnightntwrk/upload-sarif-github-action@4bbe849e9707b46342832d4b7f94fec585823ca4 # pinned main, 2026-07-10
+      - name: Run scanners and upload SARIF
+        id: security-scan
+        # The pinned aggregate action runs scanners in parallel, collects all
+        # SARIF, uploads it, and only then evaluates severity. Preserve that
+        # result for the final job verdict instead of failing fast here.
+        if: always()
+        continue-on-error: true
+        uses: midnightntwrk/upload-sarif-github-action@4e7a363e1fcd1be102b28485ad17bcb507deada6 # v1.0.4
         with:
           fail_severity: high
           skip_scorecard_scan: "true"
+
+      - name: Aggregate scanner result
+        if: always()
+        env:
+          SCAN_OUTCOME: ${{ steps.security-scan.outcome }}
+        run: |
+          failed=false
+          if [ "$SCAN_OUTCOME" != success ]; then
+            echo "::error::A scanner, SARIF upload, or severity gate failed."
+            failed=true
+          fi
+          if $failed; then
+            exit 1
+          fi

@@ -12,11 +12,13 @@ use std::{
     thread,
 };
 
-use midnight_base_crypto::{hash::HashOutput, schnorr::Signature};
+use midnight_base_crypto::hash::HashOutput;
 use midnight_coin_structure::coin::{
     Info as CoinInfo, Nonce as CoinNonce, PublicKey as CoinPublicKey, ShieldedTokenType,
 };
-use midnight_ledger::structure::{ProofPreimageMarker, StandardTransaction, Transaction};
+use midnight_ledger::structure::{
+    ProofPreimageMarker, Signature, StandardTransaction, Transaction,
+};
 use midnight_storage::{DefaultDB, storage::HashMap as LedgerHashMap};
 use midnight_transient_crypto::{
     commitment::PedersenRandomness, encryption::PublicKey as EncryptionPublicKey,
@@ -47,6 +49,7 @@ use crate::{
     shielded_checkpoint::{
         MidnightShieldedCheckpointStore, ShieldedCheckpointStoreError, StoredShieldedCheckpoint,
     },
+    shielded_replay::ShieldedReplayKeys,
     shielded_transport::{
         ShieldedSyncProgress, ShieldedTransportError, source_fingerprint,
         synchronize_shielded_with_control,
@@ -223,7 +226,7 @@ where
     ) -> Result<WalletShieldedSyncSnapshot, WalletShieldedSyncPortError> {
         let path = shielded_path(account_index)?;
         self.keys
-            .use_derived_secret(profile_id, &path, &mut |_| Ok(()))
+            .use_unlocked_derived_secret(profile_id, &path, &mut |_| Ok(()))
             .map_err(map_security_error)?;
         let key = Self::key(profile_id, network_id);
         let mut sessions = self
@@ -400,6 +403,14 @@ where
         if network_id != self.config.network_id() {
             return Err(WalletShieldedSyncPortError::UnsupportedNetwork);
         }
+        if !(self
+            .config
+            .public_access
+            .as_ref()
+            .is_none_or(crate::PublicNetworkAccess::replay_allowed))
+        {
+            return Err(WalletShieldedSyncPortError::Unavailable);
+        }
         let key = (profile_id.clone(), network_id.clone());
         let cancellation = Arc::new(AtomicBool::new(false));
         let started = {
@@ -566,7 +577,10 @@ where
 
         let path = shielded_path(request.account_index)
             .map_err(|_| WalletTransactionPortError::InvalidData)?;
-        let source = source_fingerprint(self.config.websocket_url());
+        let source = source_fingerprint(
+            self.config.websocket_url(),
+            self.config.websocket_route().mixed_eras(),
+        );
         let mut plan = None;
         self.keys
             .use_derived_secret(profile_id, &path, &mut |seed| {
@@ -583,7 +597,10 @@ where
                     return Err(WalletSecurityPortError::InvalidOperation);
                 }
                 plan = Some(build_shielded_transfer(
-                    checkpoint.state,
+                    checkpoint
+                        .state
+                        .into_current()
+                        .ok_or(WalletSecurityPortError::InvalidOperation)?,
                     &keys,
                     network_id,
                     request,
@@ -765,7 +782,7 @@ fn run_live_sync<C, K>(
         }
     };
     let mut sync_result = None;
-    let security_result = keys.use_derived_secret(profile_id, &path, &mut |seed| {
+    let security_result = keys.use_unlocked_derived_secret(profile_id, &path, &mut |seed| {
         sync_result = Some(sync_live_with_seed(
             config,
             checkpoints,
@@ -810,7 +827,9 @@ where
         return Err(ShieldedTransportError::Cancelled);
     }
     let zswap_keys = ZswapSecretKeys::from(ZswapSeed::from(*seed));
-    let source = source_fingerprint(config.websocket_url());
+    let route = config.websocket_route();
+    let keys = ShieldedReplayKeys::new(&zswap_keys, route.mixed_eras().then_some(seed));
+    let source = source_fingerprint(config.websocket_url(), route.mixed_eras());
     let latest = match checkpoints.load(&key.1, &zswap_keys, &source) {
         Ok(checkpoint) => checkpoint,
         Err(ShieldedCheckpointStoreError::InvalidData) => None,
@@ -825,7 +844,7 @@ where
             checkpoint.current_cursor,
             checkpoint.target_cursor,
             0,
-            &checkpoint.state,
+            checkpoint.state.current(),
             checkpoint.updated_at,
         )?;
         update_running_snapshot(sessions, key, cancellation, cached)?;
@@ -855,8 +874,8 @@ where
                 )
             };
             synchronize_shielded_with_control(
-                config.websocket_url(),
-                &zswap_keys,
+                route,
+                &keys,
                 latest.clone(),
                 cancellation,
                 &mut observe,
@@ -865,7 +884,7 @@ where
         };
         let synchronized = match first {
             Err(ShieldedTransportError::InvalidData)
-                if latest.is_some() && !emitted_progress.get() =>
+                if latest.is_some() && !route.mixed_eras() && !emitted_progress.get() =>
             {
                 let mut observe = |progress: &ShieldedSyncProgress| {
                     observe_progress(
@@ -879,14 +898,8 @@ where
                         progress,
                     )
                 };
-                synchronize_shielded_with_control(
-                    config.websocket_url(),
-                    &zswap_keys,
-                    None,
-                    cancellation,
-                    &mut observe,
-                )
-                .await?
+                synchronize_shielded_with_control(route, &keys, None, cancellation, &mut observe)
+                    .await?
             }
             Ok(synchronized) => synchronized,
             Err(error) => return Err(error),
@@ -904,7 +917,7 @@ where
             synchronized.target_cursor,
             u64::try_from(synchronized.events_processed)
                 .map_err(|_| ShieldedTransportError::InvalidData)?,
-            &synchronized.state,
+            Some(&synchronized.state),
             updated_at,
         )
     })
@@ -950,7 +963,7 @@ where
         progress.target_cursor,
         u64::try_from(progress.events_processed)
             .map_err(|_| ShieldedTransportError::InvalidData)?,
-        &progress.state,
+        progress.state.current(),
         updated_at,
     )?;
     update_running_snapshot(sessions, key, cancellation, status)
@@ -1092,16 +1105,19 @@ fn progress_snapshot(
     current_cursor: u64,
     target_cursor: u64,
     events_processed: u64,
-    zswap_state: &midnight_zswap::local::State<midnight_storage::DefaultDB>,
+    zswap_state: Option<&ZswapState<DefaultDB>>,
     updated_at: oxid_foundation::UnixTimestampMillis,
 ) -> Result<WalletShieldedSyncSnapshot, ShieldedTransportError> {
-    let projection =
-        project_zswap_state(zswap_state).map_err(|_| ShieldedTransportError::InvalidData)?;
+    let projection = zswap_state
+        .map(project_zswap_state)
+        .transpose()
+        .map_err(|_| ShieldedTransportError::InvalidData)?;
     let balances = projection
-        .balances
+        .as_ref()
         .into_iter()
+        .flat_map(|state| &state.balances)
         .map(|balance| {
-            WalletShieldedTokenBalance::new(balance.token_type_hex, balance.atomic_units)
+            WalletShieldedTokenBalance::new(balance.token_type_hex.clone(), balance.atomic_units)
                 .map_err(|_| ShieldedTransportError::InvalidData)
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -1111,8 +1127,8 @@ fn progress_snapshot(
         Some(current_cursor),
         Some(target_cursor),
         events_processed,
-        Some(projection.owned_note_count),
-        Some(projection.commitment_count),
+        projection.as_ref().map(|state| state.owned_note_count),
+        projection.as_ref().map(|state| state.commitment_count),
         balances,
         Some(updated_at),
     )
@@ -1486,9 +1502,9 @@ mod tests {
     #[test]
     fn live_worker_refreshes_a_current_checkpoint_and_publishes_synced_state() {
         const ADDRESS: &str =
-            "mn_addr_devnet1asujt0dayj4pelgq97wv75hjhscqv9epmzzpapkf8sy8c87jhh9syn2j3y";
+            "mn_addr_undeployed1asujt0dayj4pelgq97wv75hjhscqv9epmzzpapkf8sy8c87jhh9smkp9zh";
         let (endpoint, server) = current_checkpoint_server();
-        let config = MidnightIndexerConfig::new("devnet", endpoint, ADDRESS)
+        let config = MidnightIndexerConfig::new("undeployed", endpoint, ADDRESS)
             .expect("live fixture config is valid");
         let network = config.network_id().clone();
         let checkpoints = Arc::new(MemoryCheckpointStore {
@@ -1496,7 +1512,7 @@ mod tests {
                 current_cursor: 0,
                 target_cursor: 0,
                 updated_at: UnixTimestampMillis::new(1_699_999_999_000),
-                state: midnight_zswap::local::State::new(),
+                state: crate::shielded_replay::ShieldedReplayState::Current(ZswapState::new()),
             })),
             saves: AtomicUsize::new(0),
         });
@@ -1538,9 +1554,9 @@ mod tests {
     #[test]
     fn live_worker_panic_becomes_a_terminal_redacted_snapshot() {
         const ADDRESS: &str =
-            "mn_addr_devnet1asujt0dayj4pelgq97wv75hjhscqv9epmzzpapkf8sy8c87jhh9syn2j3y";
+            "mn_addr_undeployed1asujt0dayj4pelgq97wv75hjhscqv9epmzzpapkf8sy8c87jhh9smkp9zh";
         let config =
-            MidnightIndexerConfig::new("devnet", "ws://127.0.0.1:9/api/v1/graphql/ws", ADDRESS)
+            MidnightIndexerConfig::new("undeployed", "ws://127.0.0.1:9/api/v1/graphql/ws", ADDRESS)
                 .expect("fixture config");
         let network = config.network_id().clone();
         let checkpoints: Arc<dyn MidnightShieldedCheckpointStore> =

@@ -3,7 +3,47 @@
 
 set -euo pipefail
 
-for command_name in curl jq node rg; do
+usage() {
+  cat <<'USAGE'
+Usage: ./scripts/test-android-profile-flow.sh [--apk APK --receipt RECEIPT]
+
+Without arguments, build and smoke the ordinary Android development target.
+With --apk and --receipt, install and smoke that exact release-candidate APK
+without rebuilding it. Both options are required together.
+USAGE
+}
+
+prebuilt_apk=""
+prebuilt_receipt=""
+while (($# > 0)); do
+  case "$1" in
+    --apk)
+      [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+      prebuilt_apk="$2"
+      shift 2
+      ;;
+    --receipt)
+      [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+      prebuilt_receipt="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+if { [ -n "$prebuilt_apk" ] && [ -z "$prebuilt_receipt" ]; } || \
+  { [ -z "$prebuilt_apk" ] && [ -n "$prebuilt_receipt" ]; }; then
+  echo "--apk and --receipt must be supplied together." >&2
+  exit 2
+fi
+
+for command_name in curl jq node rg od awk; do
   if ! command -v "$command_name" >/dev/null 2>&1; then
     echo "Required command '$command_name' is missing." >&2
     exit 1
@@ -12,6 +52,18 @@ done
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repository_root"
+# shellcheck source=scripts/lib/android-test-credential.sh
+source "$repository_root/scripts/lib/android-test-credential.sh"
+if [ -n "$prebuilt_apk" ]; then
+  case "$prebuilt_apk" in
+    /*) ;;
+    *) prebuilt_apk="$repository_root/$prebuilt_apk" ;;
+  esac
+  case "$prebuilt_receipt" in
+    /*) ;;
+    *) prebuilt_receipt="$repository_root/$prebuilt_receipt" ;;
+  esac
+fi
 
 android_sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [ -z "$android_sdk" ] && [ "$(uname -s)" = "Darwin" ]; then
@@ -23,27 +75,71 @@ if [ -z "$android_sdk" ] || [ ! -x "$android_sdk/platform-tools/adb" ]; then
 fi
 adb_command="$android_sdk/platform-tools/adb"
 devtools_port=9223
-trap '"$adb_command" forward --remove "tcp:$devtools_port" >/dev/null 2>&1 || true' EXIT
+device=""
+app_state_owned=0
+onboarding_authorizer=""
+cleanup() {
+  if [ -n "$onboarding_authorizer" ] && kill -0 "$onboarding_authorizer" >/dev/null 2>&1; then
+    kill "$onboarding_authorizer" >/dev/null 2>&1 || true
+    wait "$onboarding_authorizer" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$device" ]; then
+    "$adb_command" -s "$device" forward --remove "tcp:$devtools_port" >/dev/null 2>&1 || true
+    if [ "$app_state_owned" -eq 1 ]; then
+      "$adb_command" -s "$device" shell am force-stop io.medianox.oxid >/dev/null 2>&1 || true
+      "$adb_command" -s "$device" shell pm clear io.medianox.oxid >/dev/null 2>&1 || true
+    fi
+    oxid_android_test_credential_cleanup "$adb_command" "$device"
+  fi
+}
+trap cleanup EXIT
 
 device="${OXID_ANDROID_DEVICE:-}"
 if [ -z "$device" ]; then
-  device="$($adb_command devices | awk 'NR > 1 && $2 == "device" { print $1; exit }')"
+  device="$($adb_command devices | awk 'NR > 1 && $2 == "device" && $1 ~ /^emulator-/ { print $1; exit }')"
 fi
 
 if [ -n "$device" ]; then
-  OXID_ANDROID_DEVICE="$device" OXID_ANDROID_JNI_RECOVERY_TEST=1 \
-    "$repository_root/scripts/run-android-emulator.sh"
+  if [ -n "$prebuilt_apk" ]; then
+    OXID_ANDROID_DEVICE="$device" OXID_ANDROID_REQUIRE_EMULATOR=1 \
+      OXID_ANDROID_PREBUILT_APK="$prebuilt_apk" \
+      OXID_ANDROID_PREBUILT_RECEIPT="$prebuilt_receipt" \
+      "$repository_root/scripts/run-android-emulator.sh" deploy
+  else
+    OXID_ANDROID_DEVICE="$device" OXID_ANDROID_REQUIRE_EMULATOR=1 OXID_ANDROID_JNI_RECOVERY_TEST=1 \
+      "$repository_root/scripts/run-android-emulator.sh"
+  fi
 else
-  OXID_ANDROID_JNI_RECOVERY_TEST=1 "$repository_root/scripts/run-android-emulator.sh"
-  device="$($adb_command devices | awk 'NR > 1 && $2 == "device" { print $1; exit }')"
+  if [ -n "$prebuilt_apk" ]; then
+    OXID_ANDROID_REQUIRE_EMULATOR=1 OXID_ANDROID_PREBUILT_APK="$prebuilt_apk" \
+      OXID_ANDROID_PREBUILT_RECEIPT="$prebuilt_receipt" \
+      "$repository_root/scripts/run-android-emulator.sh" deploy
+  else
+    OXID_ANDROID_REQUIRE_EMULATOR=1 OXID_ANDROID_JNI_RECOVERY_TEST=1 \
+      "$repository_root/scripts/run-android-emulator.sh"
+  fi
+  device="$($adb_command devices | awk 'NR > 1 && $2 == "device" && $1 ~ /^emulator-/ { print $1; exit }')"
 fi
 if [ -z "$device" ]; then
   echo "The Android smoke harness did not find an online device." >&2
   exit 1
 fi
+case "$device" in
+  emulator-*) ;;
+  *)
+    echo "The profile smoke changes the device credential and runs only on a disposable emulator." >&2
+    exit 1
+    ;;
+esac
+if [ "$($adb_command -s "$device" shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r')" != "1" ]; then
+  echo "The selected Android target is not a disposable QEMU emulator." >&2
+  exit 1
+fi
+oxid_android_test_credential_prepare "$adb_command" "$device"
 
-echo "Resetting Oxid application data on Android device $device for the smoke flow."
+echo "Resetting Android application data for the smoke flow."
 "$adb_command" -s "$device" shell pm clear io.medianox.oxid >/dev/null
+app_state_owned=1
 "$adb_command" -s "$device" shell am start \
   -n io.medianox.oxid/dev.dioxus.main.MainActivity >/dev/null
 sleep 2
@@ -64,11 +160,11 @@ run_webview_wallet_flow() {
     sleep 1
   done
   if [ -z "$process_id" ]; then
-    echo "Oxid WebView process did not become available on Android device '$device'." >&2
+    echo "Oxid WebView process did not become available." >&2
     exit 1
   fi
 
-  "$adb_command" forward --remove "tcp:$devtools_port" >/dev/null 2>&1 || true
+  "$adb_command" -s "$device" forward --remove "tcp:$devtools_port" >/dev/null 2>&1 || true
   "$adb_command" -s "$device" forward \
     "tcp:$devtools_port" "localabstract:webview_devtools_remote_$process_id" >/dev/null
   for _attempt in $(seq 1 30); do
@@ -85,7 +181,7 @@ run_webview_wallet_flow() {
   fi
 
   node "$repository_root/tests/mobile/android-wallet-flow.mjs" "$websocket_url" "$mode"
-  "$adb_command" forward --remove "tcp:$devtools_port" >/dev/null
+  "$adb_command" -s "$device" forward --remove "tcp:$devtools_port" >/dev/null
 }
 
 wait_for_main_activity() {
@@ -115,7 +211,7 @@ background_to_android_home() {
     fi
     sleep 0.2
   done
-  echo "Android did not background Oxid before the secret-mode lifecycle assertion." >&2
+  echo "Android did not background Oxid before the privacy-mode lifecycle assertion." >&2
   return 1
 }
 
@@ -174,23 +270,37 @@ assert_screen_privacy_flag() {
   fi
   if [ "$expected" = "protected" ]; then
     if [ "$flag_secure_set" -ne 1 ]; then
-      echo "Android secret mode did not set FLAG_SECURE." >&2
+      echo "Android Privacy mode did not set FLAG_SECURE." >&2
       exit 1
     fi
   elif [ "$flag_secure_set" -eq 1 ]; then
-    echo "Android explicit reveal did not clear FLAG_SECURE." >&2
+    echo "Android Privacy mode is off but FLAG_SECURE is still set." >&2
     exit 1
   fi
 }
 
-run_webview_wallet_flow privacy-reveal
+wait_for_main_activity
+assert_screen_privacy_flag unprotected
+oxid_android_test_credential_authorize "$adb_command" "$device" &
+onboarding_authorizer=$!
+run_webview_wallet_flow privacy-enable
+wait "$onboarding_authorizer"
+onboarding_authorizer=""
+assert_screen_privacy_flag protected
+background_to_android_home
+"$adb_command" -s "$device" shell am start -W \
+  -n io.medianox.oxid/dev.dioxus.main.MainActivity >/dev/null
+wait_for_main_activity
+run_webview_wallet_flow privacy-enabled
+assert_screen_privacy_flag protected
+run_webview_wallet_flow privacy-disable
 assert_screen_privacy_flag unprotected
 background_to_android_home
 "$adb_command" -s "$device" shell am start -W \
   -n io.medianox.oxid/dev.dioxus.main.MainActivity >/dev/null
 wait_for_main_activity
-run_webview_wallet_flow privacy-rearmed
-assert_screen_privacy_flag protected
+run_webview_wallet_flow privacy-disabled
+assert_screen_privacy_flag unprotected
 run_webview_wallet_flow flow
 
 chooser_state="$($adb_command -s "$device" shell dumpsys activity activities 2>/dev/null || true)"
@@ -199,7 +309,15 @@ if ! rg -q 'ResolverActivity|ChooserActivity|IntentResolverActivity' <<<"$choose
   exit 1
 fi
 dismiss_native_share_chooser
+run_webview_wallet_flow close-receive
 
+# Identity ingress is an independent native lifecycle scenario. Establish a
+# clean host process after the long wallet journey, then prove both warm and
+# cold custom-scheme delivery without coupling the result to prior WebView work.
+"$adb_command" -s "$device" shell am force-stop io.medianox.oxid
+"$adb_command" -s "$device" shell am start -W \
+  -n io.medianox.oxid/dev.dioxus.main.MainActivity >/dev/null
+wait_for_main_activity
 credential_offer_uri='openid-credential-offer://?credential_offer=%7B%7D'
 "$adb_command" -s "$device" shell am start -W \
   -a android.intent.action.VIEW \
@@ -250,6 +368,7 @@ active_profile_id="$(jq -r '.activeProfileId' <<<"$profile_document")"
   -n io.medianox.oxid/dev.dioxus.main.MainActivity >/dev/null
 sleep 2
 run_webview_wallet_flow restored
+assert_screen_privacy_flag unprotected
 
 restored_document="$($adb_command -s "$device" shell run-as io.medianox.oxid \
   cat files/oxid/wallet-profiles.json)"
@@ -271,4 +390,9 @@ if [ "$credential_header" != "4f58494456433031" ] || [ "$credential_key_size" !=
   exit 1
 fi
 
-echo "Android protected account, Digital Passport OpenID4VP proof gate/local reveal/disclosure preview/restore, DUST/shielded sync, receive QR/copy/share, cold/warm app links, transfer, and profile-restore smoke flow passed on $device."
+if [ -n "$prebuilt_apk" ]; then
+  prebuilt_sha256="$(shasum -a 256 "$prebuilt_apk" | awk '{print $1}')"
+  echo "Android exact-artifact profile smoke passed (sha256=$prebuilt_sha256)."
+else
+  echo "Android protected account, Digital Passport OpenID4VP proof gate/local reveal/disclosure preview/restore, DUST/shielded sync, receive QR/copy/share, cold/warm app links, transfer, and profile-restore smoke flow passed."
+fi

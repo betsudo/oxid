@@ -24,9 +24,15 @@ local.properties
 /.oxid/
 
 # Project-local agent package installs and transient state
-/.pi/npm/
+/.pi/npm
 /.pi/runner-coordination/
+/.pi/taskflows/*
+!/.pi/taskflows/flows/
+/.pi/taskflows/flows/*
+!/.pi/taskflows/flows/demos/
+!/.pi/taskflows/flows/demos/**
 /.pi-subagents/
+/review/
 
 # JavaScript dependencies used by future controlled adapters
 node_modules/

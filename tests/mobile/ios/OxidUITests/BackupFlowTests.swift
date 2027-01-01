@@ -143,29 +143,31 @@ final class BackupFlowTests: XCTestCase {
     @MainActor
     private func createCompleteWallet(in application: XCUIApplication) {
         application.launch()
-        XCTAssertTrue(application.buttons["Create new wallet"].waitForExistence(timeout: 15))
-        application.buttons["Create new wallet"].tap()
+        XCTAssertTrue(application.buttons["Create private wallet"].waitForExistence(timeout: 15))
+        application.buttons["Create private wallet"].tap()
         let create = application.buttons["Create and continue"]
         XCTAssertTrue(create.waitForExistence(timeout: 15))
         create.tap()
-        XCTAssertTrue(application.buttons["Skip for now"].waitForExistence(timeout: 15))
-        application.buttons["Skip for now"].tap()
+        WalletOnboardingFixture.completeDevelopmentRecoveryCeremony(in: application)
         application.buttons["Wallet"].tap()
 
         let activate = application.buttons["Activate protected Midnight account"]
         XCTAssertTrue(activate.waitForExistence(timeout: 30))
         activate.tap()
-        XCTAssertTrue(application.buttons["Use my receive address"].waitForExistence(timeout: 90))
+        XCTAssertTrue(WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 90))
 
         application.buttons["Documents"].tap()
-        application.buttons["Manage identities"].tap()
-        let createDid = application.buttons["Create standalone DID"]
+        application.buttons["Identity"].tap()
+        let createDid = application.buttons["Create a DID"]
         XCTAssertTrue(createDid.waitForExistence(timeout: 15))
         createDid.tap()
         XCTAssertTrue(application.staticTexts["standalone-1"].waitForExistence(timeout: 30))
 
         application.buttons["Documents"].tap()
-        let offer = application.buttons["Use standalone demo offer"]
+        let addDocument = application.buttons["Add document"]
+        XCTAssertTrue(addDocument.waitForExistence(timeout: 15))
+        addDocument.tap()
+        let offer = application.buttons["Use demo OID4VCI offer"]
         XCTAssertTrue(offer.waitForExistence(timeout: 15))
         offer.tap()
         let preview = application.buttons["Preview credential offer"]
@@ -296,15 +298,14 @@ final class BackupFlowTests: XCTestCase {
             XCTFail("complete wallet recovery failed: \(message)")
         }
         XCTAssertTrue(home.exists)
-        XCTAssertFalse(application.buttons["Create new wallet"].exists)
+        XCTAssertFalse(application.buttons["Create private wallet"].exists)
         XCTAssertTrue(
             application.staticTexts["My wallet"]
                 .waitForExistence(timeout: 30)
         )
         application.buttons["Wallet"].tap()
         XCTAssertTrue(
-            application.buttons["Copy Unshielded receive address"]
-                .waitForExistence(timeout: 30)
+            WalletOnboardingFixture.waitForWalletAddresses(in: application, timeout: 30)
         )
         XCTAssertTrue(
             application.buttons["Copy Shielded receive address"]
@@ -312,7 +313,7 @@ final class BackupFlowTests: XCTestCase {
         )
 
         application.buttons["Documents"].tap()
-        application.buttons["Manage identities"].tap()
+        application.buttons["Identity"].tap()
         XCTAssertTrue(application.staticTexts["standalone-1"].waitForExistence(timeout: 30))
         XCTAssertTrue(
             application.descendants(matching: .any)["Manage this DID"]

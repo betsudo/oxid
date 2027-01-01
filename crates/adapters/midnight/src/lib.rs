@@ -9,15 +9,29 @@ mod dust_checkpoint;
 #[cfg(not(target_arch = "wasm32"))]
 mod dust_registration;
 #[cfg(not(target_arch = "wasm32"))]
+mod dust_replay;
+#[cfg(not(target_arch = "wasm32"))]
 mod dust_sync;
 #[cfg(not(target_arch = "wasm32"))]
 mod indexer;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "mixed-era-replay"))]
+mod legacy_replay_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod local_proving;
+#[cfg(not(target_arch = "wasm32"))]
+mod preprod_transport;
+#[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
+mod proof_benchmark;
+#[cfg(not(target_arch = "wasm32"))]
+mod public_network;
+#[cfg(not(target_arch = "wasm32"))]
+mod replay_era;
 #[cfg(not(target_arch = "wasm32"))]
 mod shielded;
 #[cfg(not(target_arch = "wasm32"))]
 mod shielded_checkpoint;
+#[cfg(not(target_arch = "wasm32"))]
+mod shielded_replay;
 #[cfg(not(target_arch = "wasm32"))]
 mod shielded_sync;
 #[cfg(not(target_arch = "wasm32"))]
@@ -34,6 +48,8 @@ pub use checkpoint::{MidnightAccountCheckpointConfig, MidnightAccountCheckpointC
 #[cfg(not(target_arch = "wasm32"))]
 pub use dust_checkpoint::{MidnightDustCheckpointConfig, MidnightDustCheckpointConfigError};
 #[cfg(not(target_arch = "wasm32"))]
+pub use dust_registration::{MidnightDustRegistrationInput, MidnightDustRegistrationInputs};
+#[cfg(not(target_arch = "wasm32"))]
 pub use indexer::{
     LiveMidnightAccountSource, MidnightIndexerConfig, MidnightIndexerConfigError,
     live_midnight_wallet, live_midnight_wallet_with_checkpoints, protected_live_midnight_wallet,
@@ -47,13 +63,29 @@ pub use local_proving::{
 #[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
 pub use local_proving::{MidnightLocalProvingFixtureReport, run_local_proving_fixture};
 #[cfg(not(target_arch = "wasm32"))]
+mod proof_service;
+#[cfg(not(target_arch = "wasm32"))]
+pub use preprod_transport::{
+    MidnightPreprodCredential, MidnightPreprodPreflightError, MidnightPublicChainPreflightError,
+    preflight_blockfrost_preprod,
+};
+#[cfg(all(not(target_arch = "wasm32"), feature = "proving-bench"))]
+pub use proof_benchmark::{MidnightProofBenchmark, MidnightProofBenchmarkConfig};
+#[cfg(not(target_arch = "wasm32"))]
+pub use proof_service::MidnightProofService;
+#[cfg(not(target_arch = "wasm32"))]
+pub use public_network::PublicNetworkAccess;
+#[cfg(not(target_arch = "wasm32"))]
 pub use shielded_checkpoint::{
     MidnightShieldedCheckpointConfig, MidnightShieldedCheckpointConfigError,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use submission::{
-    MidnightChainIdentityError, MidnightProvingMode, MidnightStandaloneConfig,
-    MidnightStandaloneConfigError, authenticate_midnight_chain_identity,
+    MidnightChainIdentityError, MidnightPreBroadcast, MidnightPreBroadcastDenied,
+    MidnightPreBroadcastEvidence, MidnightPreBroadcastKind, MidnightProofServerVersionError,
+    MidnightProvingMode, MidnightRemoteProvingMaterialSource, MidnightStandaloneConfig,
+    MidnightStandaloneConfigError, MidnightStandaloneSubmissionOptions,
+    authenticate_midnight_chain_identity,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use submission_journal::{
@@ -76,19 +108,7 @@ pub use transaction::{
 #[cfg(not(target_arch = "wasm32"))]
 pub fn standalone_configuration_placeholder_address() -> Result<ChainAddress, WalletAccountPortError>
 {
-    configuration_placeholder_address(DEFAULT_NETWORK_ID)
-}
-
-/// Returns one public address vector for validating a build-authenticated
-/// deployment profile before protected custody derives the owned account.
-///
-/// The returned value proves neither ownership nor funding and is discarded
-/// as soon as a profile binds its protected derived account.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn configuration_placeholder_address(
-    network_id_value: &str,
-) -> Result<ChainAddress, WalletAccountPortError> {
-    let network = network_id(network_id_value)?;
+    let network = network_id(DEFAULT_NETWORK_ID)?;
     fixture_addresses(&network)?
         .into_iter()
         .find(|address| address.kind() == ChainAddressKind::Unshielded)
@@ -138,7 +158,7 @@ pub(crate) const ZSWAP_ROLE: u32 = 3;
 pub(crate) const ZSWAP_INDEX: u32 = 0;
 
 // Canonical ledger-8 atomic-unit semantics reviewed at
-// midnight-ledger d9414884db9da9e9b1f6f3a7f742d79a5732f817,
+// midnight-ledger b85f5d8e503fd1d7a1b128bbc1d7156baf823a65,
 // ledger/src/structure.rs. Keeping these adapter-local avoids importing the
 // ledger's transaction/proof graph into a read-model-only capability.
 pub(crate) const STARS_PER_NIGHT: u128 = 1_000_000;
@@ -342,7 +362,7 @@ where
             .map_err(|_| WalletAccountPortError::InvalidData)?;
             let mut derived = None;
             self.keys
-                .use_derived_secret(profile_id, &zswap_path, &mut |seed| {
+                .use_unlocked_derived_secret(profile_id, &zswap_path, &mut |seed| {
                     let keys = ZswapSecretKeys::from(ZswapSeed::from(*seed));
                     let mut payload = Vec::with_capacity(64);
                     keys.coin_public_key()
@@ -395,6 +415,7 @@ pub struct MidnightWalletAdapter<S, D = UnavailableMidnightAccountDeriver> {
     hydrated_profiles: Mutex<HashSet<WalletProfileId>>,
     association_repository: Option<Arc<dyn WalletProfileAssociationRepository>>,
     default_network: Option<ChainNetworkId>,
+    fixed_network: Option<ChainNetworkId>,
     diagnostics: RwLock<Arc<dyn DiagnosticEventSinkPort>>,
     #[cfg(not(target_arch = "wasm32"))]
     completer: Arc<dyn transaction::MidnightTransactionCompleter>,
@@ -406,6 +427,8 @@ pub struct MidnightWalletAdapter<S, D = UnavailableMidnightAccountDeriver> {
     submission_journal: Arc<dyn submission_journal::MidnightSubmissionJournalStore>,
     #[cfg(not(target_arch = "wasm32"))]
     submission_reconciler: Arc<dyn transaction::MidnightSubmissionReconciler>,
+    #[cfg(not(target_arch = "wasm32"))]
+    transfer_reconciliations: transaction::ActiveTransferReconciliations,
     #[cfg(not(target_arch = "wasm32"))]
     drafts: Arc<
         Mutex<
@@ -443,6 +466,7 @@ impl<S> MidnightWalletAdapter<S, UnavailableMidnightAccountDeriver> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: None,
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             #[cfg(not(target_arch = "wasm32"))]
             completer: Arc::new(transaction::UnavailableMidnightTransactionCompleter),
@@ -456,6 +480,8 @@ impl<S> MidnightWalletAdapter<S, UnavailableMidnightAccountDeriver> {
             ),
             #[cfg(not(target_arch = "wasm32"))]
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            #[cfg(not(target_arch = "wasm32"))]
+            transfer_reconciliations: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drafts: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
@@ -476,6 +502,7 @@ impl<S> MidnightWalletAdapter<S, UnavailableMidnightAccountDeriver> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: Some(default_network),
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             #[cfg(not(target_arch = "wasm32"))]
             completer: Arc::new(transaction::UnavailableMidnightTransactionCompleter),
@@ -489,6 +516,8 @@ impl<S> MidnightWalletAdapter<S, UnavailableMidnightAccountDeriver> {
             ),
             #[cfg(not(target_arch = "wasm32"))]
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            #[cfg(not(target_arch = "wasm32"))]
+            transfer_reconciliations: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drafts: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
@@ -521,6 +550,14 @@ impl<S, D> MidnightWalletAdapter<S, D> {
         self
     }
 
+    /// Enforces the network selected by an explicit scoped build profile.
+    /// Keep persisted selections and coordinates available to unrestricted builds.
+    #[must_use]
+    pub fn restricted_to_network(mut self, network: ChainNetworkId) -> Self {
+        self.fixed_network = Some(network);
+        self
+    }
+
     fn hydrate_associations(
         &self,
         profile_id: &WalletProfileId,
@@ -540,6 +577,14 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             .load_associations(profile_id)
             .map_err(map_association_error)?;
         if let Some(associations) = associations {
+            if network_by_id(associations.selected_network_id())?.is_none() {
+                return Err(WalletAccountPortError::UnsupportedNetwork);
+            }
+            for account in associations.accounts() {
+                if network_by_id(account.network_id())?.is_none() {
+                    return Err(WalletAccountPortError::UnsupportedNetwork);
+                }
+            }
             self.selections
                 .lock()
                 .map_err(|_| WalletAccountPortError::Unavailable)?
@@ -605,6 +650,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: None,
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             #[cfg(not(target_arch = "wasm32"))]
             completer: Arc::new(transaction::UnavailableMidnightTransactionCompleter),
@@ -618,6 +664,8 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             ),
             #[cfg(not(target_arch = "wasm32"))]
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            #[cfg(not(target_arch = "wasm32"))]
+            transfer_reconciliations: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drafts: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
@@ -640,6 +688,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: Some(default_network),
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             #[cfg(not(target_arch = "wasm32"))]
             completer: Arc::new(transaction::UnavailableMidnightTransactionCompleter),
@@ -653,6 +702,8 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             ),
             #[cfg(not(target_arch = "wasm32"))]
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            #[cfg(not(target_arch = "wasm32"))]
+            transfer_reconciliations: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             drafts: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
@@ -676,6 +727,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: Some(default_network),
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             completer,
             dust_sync: Arc::new(dust_sync::UnavailableMidnightDustSyncController),
@@ -684,6 +736,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
                 submission_journal::MemoryMidnightSubmissionJournalStore::default(),
             ),
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            transfer_reconciliations: Mutex::default(),
             drafts: Arc::new(Mutex::new(HashMap::new())),
             dust_registration_drafts: Arc::new(Mutex::new(HashMap::new())),
             contract_call_submissions: Arc::new(Mutex::new(HashMap::new())),
@@ -704,6 +757,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
             hydrated_profiles: Mutex::new(HashSet::new()),
             association_repository: None,
             default_network: None,
+            fixed_network: None,
             diagnostics: RwLock::new(Arc::new(NoopDiagnosticEventSink)),
             completer,
             dust_sync: Arc::new(dust_sync::UnavailableMidnightDustSyncController),
@@ -712,6 +766,7 @@ impl<S, D> MidnightWalletAdapter<S, D> {
                 submission_journal::MemoryMidnightSubmissionJournalStore::default(),
             ),
             submission_reconciler: Arc::new(transaction::UnavailableMidnightSubmissionReconciler),
+            transfer_reconciliations: Mutex::default(),
             drafts: Arc::new(Mutex::new(HashMap::new())),
             dust_registration_drafts: Arc::new(Mutex::new(HashMap::new())),
             contract_call_submissions: Arc::new(Mutex::new(HashMap::new())),
@@ -722,6 +777,9 @@ impl<S, D> MidnightWalletAdapter<S, D> {
         &self,
         profile_id: &WalletProfileId,
     ) -> Result<ChainNetworkId, WalletAccountPortError> {
+        if let Some(network) = &self.fixed_network {
+            return Ok(network.clone());
+        }
         self.hydrate_associations(profile_id)?;
         let selections = self
             .selections
@@ -850,6 +908,31 @@ where
             .map_err(map_account_to_dust_error)?;
         self.dust_sync.cancel(profile_id, &network)
     }
+
+    fn dust_status_in_realm(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &oxid_wallet_domain::ChainNetworkId,
+    ) -> Result<oxid_wallet_domain::WalletDustSyncSnapshot, WalletDustSyncPortError> {
+        self.dust_sync.status(profile_id, network_id)
+    }
+
+    fn start_dust_sync_in_realm(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &oxid_wallet_domain::ChainNetworkId,
+    ) -> Result<oxid_wallet_domain::WalletDustSyncSnapshot, WalletDustSyncPortError> {
+        let account_index = self.account_index(profile_id, network_id)?;
+        self.dust_sync.start(profile_id, network_id, account_index)
+    }
+
+    fn cancel_dust_sync_in_realm(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &oxid_wallet_domain::ChainNetworkId,
+    ) -> Result<oxid_wallet_domain::WalletDustSyncSnapshot, WalletDustSyncPortError> {
+        self.dust_sync.cancel(profile_id, network_id)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -888,6 +971,32 @@ where
             .selected(profile_id)
             .map_err(map_account_to_shielded_error)?;
         self.shielded_sync.cancel(profile_id, &network)
+    }
+
+    fn shielded_status_in_realm(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &oxid_wallet_domain::ChainNetworkId,
+    ) -> Result<oxid_wallet_domain::WalletShieldedSyncSnapshot, WalletShieldedSyncPortError> {
+        self.shielded_sync.status(profile_id, network_id)
+    }
+
+    fn start_shielded_sync_in_realm(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &oxid_wallet_domain::ChainNetworkId,
+    ) -> Result<oxid_wallet_domain::WalletShieldedSyncSnapshot, WalletShieldedSyncPortError> {
+        let account_index = self.shielded_account_index(profile_id, network_id)?;
+        self.shielded_sync
+            .start(profile_id, network_id, account_index)
+    }
+
+    fn cancel_shielded_sync_in_realm(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &oxid_wallet_domain::ChainNetworkId,
+    ) -> Result<oxid_wallet_domain::WalletShieldedSyncSnapshot, WalletShieldedSyncPortError> {
+        self.shielded_sync.cancel(profile_id, network_id)
     }
 }
 
@@ -1030,6 +1139,7 @@ where
     fn submission_history(
         &self,
         _: &WalletProfileId,
+        _: Option<&ChainNetworkId>,
     ) -> Result<
         Vec<oxid_wallet_domain::WalletTransactionSubmissionStatus>,
         oxid_wallet_application::WalletTransactionPortError,
@@ -1052,7 +1162,11 @@ where
     D: Send + Sync,
 {
     fn available_networks(&self) -> Result<Vec<ChainNetwork>, WalletAccountPortError> {
-        network_catalog()
+        let mut networks = network_catalog()?;
+        if let Some(fixed) = &self.fixed_network {
+            networks.retain(|network| network.id() == fixed);
+        }
+        Ok(networks)
     }
 
     fn selected_network(
@@ -1069,6 +1183,13 @@ where
     ) -> Result<ChainNetworkId, WalletAccountPortError> {
         if network_by_id(network_id)?.is_none() {
             return Err(WalletAccountPortError::UnsupportedNetwork);
+        }
+        if let Some(fixed) = &self.fixed_network {
+            return if fixed == network_id {
+                Ok(fixed.clone())
+            } else {
+                Err(WalletAccountPortError::UnsupportedNetwork)
+            };
         }
         self.hydrate_associations(profile_id)?;
         let previous = self
@@ -1198,6 +1319,30 @@ where
             self.source.sync(profile_id, &network).await
         })
     }
+
+    fn account_in_realm(
+        &self,
+        profile_id: &WalletProfileId,
+        network_id: &oxid_wallet_domain::ChainNetworkId,
+    ) -> Result<WalletAccountSnapshot, WalletAccountPortError> {
+        let network =
+            network_by_id(network_id)?.ok_or(WalletAccountPortError::UnsupportedNetwork)?;
+        self.ensure_associated_account(profile_id, &network)?;
+        self.source.account(profile_id, &network)
+    }
+
+    fn sync_in_realm<'a>(
+        &'a self,
+        profile_id: &'a WalletProfileId,
+        network_id: &'a oxid_wallet_domain::ChainNetworkId,
+    ) -> WalletAccountPortFuture<'a> {
+        Box::pin(async move {
+            let network =
+                network_by_id(network_id)?.ok_or(WalletAccountPortError::UnsupportedNetwork)?;
+            self.ensure_associated_account(profile_id, &network)?;
+            self.source.sync(profile_id, &network).await
+        })
+    }
 }
 
 impl<S, D> WalletAccountDerivationPort for MidnightWalletAdapter<S, D>
@@ -1298,11 +1443,12 @@ impl<C> SimulatedMidnightAccountSource<C> {
             .cloned();
         let (account_id, addresses) = match derived {
             Some(derived) => (derived.account_id().clone(), derived.addresses().to_vec()),
-            None => (
+            None if network.id().as_str() == DEFAULT_NETWORK_ID => (
                 ChainAccountId::parse(profile_id.as_str().to_owned())
                     .map_err(|_| WalletAccountPortError::InvalidData)?,
                 fixture_addresses(network.id())?,
             ),
+            None => return Err(WalletAccountPortError::Unavailable),
         };
         let sync = if synchronized {
             WalletSyncStatus::new(
@@ -1644,6 +1790,71 @@ where
     C: ClockPort + 'static,
     K: WalletDerivedSecretUsePort + WalletKeyDerivationPort + WalletKeyOperationPort + 'static,
 {
+    protected_standalone_midnight_wallet_with_checkpoint_options_and_proving_material(
+        config,
+        account_checkpoints,
+        dust_checkpoints,
+        shielded_checkpoints,
+        submission_journal,
+        None,
+        clock,
+        keys,
+    )
+}
+
+/// Wires standalone checkpoints plus an explicit authenticated source for
+/// non-built-in application circuit proving material.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn protected_standalone_midnight_wallet_with_checkpoint_options_and_proving_material<C, K>(
+    config: MidnightStandaloneConfig,
+    account_checkpoints: Option<MidnightAccountCheckpointConfig>,
+    dust_checkpoints: Option<MidnightDustCheckpointConfig>,
+    shielded_checkpoints: Option<MidnightShieldedCheckpointConfig>,
+    submission_journal: Option<MidnightSubmissionJournalConfig>,
+    remote_proving_material: Option<Arc<dyn MidnightRemoteProvingMaterialSource>>,
+    clock: Arc<C>,
+    keys: Arc<K>,
+) -> MidnightWalletAdapter<LiveMidnightAccountSource<C>, ProtectedMidnightAccountDeriver<K>>
+where
+    C: ClockPort + 'static,
+    K: WalletDerivedSecretUsePort + WalletKeyDerivationPort + WalletKeyOperationPort + 'static,
+{
+    protected_standalone_midnight_wallet_with_submission_options(
+        config,
+        account_checkpoints,
+        dust_checkpoints,
+        shielded_checkpoints,
+        submission_journal,
+        MidnightStandaloneSubmissionOptions {
+            remote_proving_material,
+            ..MidnightStandaloneSubmissionOptions::default()
+        },
+        clock,
+        keys,
+    )
+}
+
+/// Composes native standalone submission with optional proving material and a
+/// caller-owned acknowledgement boundary for live transactions.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn protected_standalone_midnight_wallet_with_submission_options<C, K>(
+    config: MidnightStandaloneConfig,
+    account_checkpoints: Option<MidnightAccountCheckpointConfig>,
+    dust_checkpoints: Option<MidnightDustCheckpointConfig>,
+    shielded_checkpoints: Option<MidnightShieldedCheckpointConfig>,
+    submission_journal: Option<MidnightSubmissionJournalConfig>,
+    options: MidnightStandaloneSubmissionOptions,
+    clock: Arc<C>,
+    keys: Arc<K>,
+) -> MidnightWalletAdapter<LiveMidnightAccountSource<C>, ProtectedMidnightAccountDeriver<K>>
+where
+    C: ClockPort + 'static,
+    K: WalletDerivedSecretUsePort + WalletKeyDerivationPort + WalletKeyOperationPort + 'static,
+{
     let indexer = config.indexer().clone();
     let default_network = indexer.network_id().clone();
     let source = account_checkpoints.map_or_else(
@@ -1701,15 +1912,15 @@ where
     let reconciler = Arc::new(submission::LiveMidnightSubmissionReconciler::new(
         config.clone(),
     ));
+    let completer = submission::LiveMidnightTransactionCompleter::new_with_dust_store(
+        config, dust_store, clock,
+    )
+    .with_submission_options(options);
     MidnightWalletAdapter::with_default_network_deriver_and_completer(
         source,
         default_network,
         ProtectedMidnightAccountDeriver::new(keys),
-        Arc::new(
-            submission::LiveMidnightTransactionCompleter::new_with_dust_store(
-                config, dust_store, clock,
-            ),
-        ),
+        Arc::new(completer),
     )
     .with_dust_sync(dust_sync)
     .with_shielded_sync(shielded_sync)
@@ -1769,14 +1980,11 @@ const fn map_account_to_shielded_error(
 fn network_catalog() -> Result<Vec<ChainNetwork>, WalletAccountPortError> {
     [
         ("mainnet", "Mainnet", NetworkEnvironment::Mainnet),
-        ("preprod", "PreProd", NetworkEnvironment::PublicTest),
+        ("preprod", "Preprod", NetworkEnvironment::PublicTest),
         ("preview", "Preview", NetworkEnvironment::PublicTest),
-        ("testnet", "TestNet", NetworkEnvironment::PublicTest),
-        ("qanet", "QANet", NetworkEnvironment::PublicTest),
-        ("devnet", "DevNet", NetworkEnvironment::Development),
         (
             DEFAULT_NETWORK_ID,
-            "Standalone",
+            "Local (undeployed)",
             NetworkEnvironment::Development,
         ),
     ]
@@ -2099,10 +2307,25 @@ mod tests {
         let adapter = unavailable_midnight_wallet();
         let networks = adapter.available_networks().expect("catalog is valid");
 
-        assert_eq!(networks.len(), 7);
+        assert_eq!(networks.len(), 4);
         assert!(networks.iter().any(|network| {
-            network.id().as_str() == "undeployed" && network.display_name().as_str() == "Standalone"
+            network.id().as_str() == "undeployed"
+                && network.display_name().as_str() == "Local (undeployed)"
         }));
+        assert_eq!(
+            networks
+                .iter()
+                .map(|network| network.id().as_str())
+                .collect::<Vec<_>>(),
+            ["mainnet", "preprod", "preview", "undeployed"],
+        );
+        for retired in ["devnet", "qanet", "testnet"] {
+            assert!(
+                network_by_id(&network_id(retired).expect("legacy identifier is well formed"))
+                    .expect("catalog lookup succeeds")
+                    .is_none()
+            );
+        }
         assert!(networks.iter().all(|network| {
             !network.id().as_str().contains("://")
                 && !network.display_name().as_str().contains("://")
@@ -2139,9 +2362,12 @@ mod tests {
 
     #[test]
     fn protected_deriver_matches_the_pinned_wallet_sdk_address_vector() {
-        let devnet = network_by_id(&network_id("devnet").expect("network is valid"))
-            .expect("catalog is valid")
-            .expect("devnet exists");
+        let devnet = ChainNetwork::new(
+            ChainKind::Midnight,
+            network_id("devnet").expect("historical vector network is valid"),
+            NetworkDisplayName::parse("Historical Devnet vector").expect("label is valid"),
+            NetworkEnvironment::Development,
+        );
         let derived = ProtectedMidnightAccountDeriver::new(Arc::new(WalletSdkVectorKeys))
             .derive(&profile(), &devnet, 0, 0)
             .expect("public account derives");
@@ -2188,6 +2414,30 @@ mod tests {
     }
 
     #[test]
+    fn standalone_configuration_placeholder_cannot_select_a_value_bearing_network() {
+        let address = standalone_configuration_placeholder_address()
+            .expect("the undeployed public placeholder is valid");
+        for network in ["mainnet", "preprod", "preview"] {
+            assert_eq!(
+                MidnightIndexerConfig::new(
+                    network,
+                    "wss://indexer.example.invalid/api/v4/graphql/ws",
+                    address.value(),
+                ),
+                Err(MidnightIndexerConfigError::AddressNetworkMismatch)
+            );
+        }
+        assert_eq!(
+            MidnightIndexerConfig::new(
+                "testnet",
+                "wss://indexer.example.invalid/api/v4/graphql/ws",
+                address.value(),
+            ),
+            Err(MidnightIndexerConfigError::InvalidNetwork)
+        );
+    }
+
+    #[test]
     fn simulated_account_is_empty_until_explicit_sync() {
         let adapter = simulated_midnight_wallet(Arc::new(FixedClock));
         let before = adapter.account(&profile()).expect("account is available");
@@ -2207,7 +2457,7 @@ mod tests {
     }
 
     #[test]
-    fn network_selection_is_profile_scoped_and_changes_address_hrp() {
+    fn simulated_unbound_value_bearing_network_is_unavailable() {
         let adapter = simulated_midnight_wallet(Arc::new(FixedClock));
         let second = WalletProfileId::parse("profile_second").expect("profile id is valid");
         let preprod = network_id("preprod").expect("network is valid");
@@ -2215,14 +2465,11 @@ mod tests {
             .select_network(&profile(), &preprod)
             .expect("selection succeeds");
 
-        let first_account = adapter.account(&profile()).expect("account is available");
-        let second_account = adapter.account(&second).expect("account is available");
-        assert_eq!(first_account.network().id().as_str(), "preprod");
-        assert!(
-            first_account.addresses()[0]
-                .value()
-                .starts_with("mn_addr_preprod1")
+        assert_eq!(
+            adapter.account(&profile()),
+            Err(WalletAccountPortError::Unavailable)
         );
+        let second_account = adapter.account(&second).expect("account is available");
         assert_eq!(second_account.network().id().as_str(), "undeployed");
         assert!(
             second_account.addresses()[0]
@@ -2241,14 +2488,14 @@ mod tests {
     #[test]
     fn rebinds_the_exact_derived_account_from_persisted_public_coordinates() {
         let repository = Arc::new(TestAssociationRepository::default());
-        let devnet = network_id("devnet").expect("network is valid");
+        let preview = network_id("preview").expect("network is valid");
         let first = MidnightWalletAdapter::with_deriver(
             SimulatedMidnightAccountSource::new(Arc::new(FixedClock)),
             ProtectedMidnightAccountDeriver::new(Arc::new(WalletSdkVectorKeys)),
         )
         .with_profile_association_repository(repository.clone());
         first
-            .select_network(&profile(), &devnet)
+            .select_network(&profile(), &preview)
             .expect("selection persists");
         let derived = first
             .derive_account(&profile(), 0, 0)
@@ -2265,7 +2512,7 @@ mod tests {
             reopened
                 .selected_network(&profile())
                 .expect("selection reloads"),
-            devnet
+            preview
         );
         assert_eq!(
             reopened
@@ -2273,6 +2520,145 @@ mod tests {
                 .expect("account rebinds")
                 .addresses()[0],
             expected_address
+        );
+    }
+
+    #[test]
+    fn unrestricted_network_selection_round_trips_per_profile() {
+        let repository = Arc::new(TestAssociationRepository::default());
+        let build = || {
+            MidnightWalletAdapter::with_deriver(
+                SimulatedMidnightAccountSource::new(Arc::new(FixedClock)),
+                ProtectedMidnightAccountDeriver::new(Arc::new(WalletSdkVectorKeys)),
+            )
+            .with_profile_association_repository(repository.clone())
+        };
+        let first = profile();
+        let second = WalletProfileId::parse("profile_second").expect("second profile");
+        let preprod = network_id("preprod").expect("PreProd ID");
+        let preview = network_id("preview").expect("Preview ID");
+        let local = network_id("undeployed").expect("local ID");
+        let adapter = build();
+        let local_account = adapter.derive_account(&first, 0, 0).expect("local account");
+        adapter
+            .select_network(&first, &preprod)
+            .expect("switch first profile to PreProd");
+        let preprod_account = adapter
+            .derive_account(&first, 0, 0)
+            .expect("PreProd account");
+        adapter
+            .select_network(&second, &preview)
+            .expect("switch second profile to Preview");
+        let preview_account = adapter
+            .derive_account(&second, 0, 0)
+            .expect("Preview account");
+        drop(adapter);
+
+        let reopened = build();
+        let catalog = reopened.available_networks().expect("network catalog");
+        assert_eq!(catalog.len(), 4);
+        assert_eq!(
+            reopened.selected_network(&first).expect("first selection"),
+            preprod
+        );
+        assert_eq!(
+            reopened
+                .selected_network(&second)
+                .expect("second selection"),
+            preview
+        );
+        assert_eq!(
+            &reopened
+                .account(&first)
+                .expect("PreProd account")
+                .addresses()[0],
+            preprod_account.receive_address()
+        );
+        assert_eq!(
+            &reopened
+                .account(&second)
+                .expect("Preview account")
+                .addresses()[0],
+            preview_account.receive_address()
+        );
+
+        reopened
+            .select_network(&first, &local)
+            .expect("return first profile to local");
+        assert_eq!(
+            &reopened
+                .account(&first)
+                .expect("reopened local account")
+                .addresses()[0],
+            local_account.receive_address()
+        );
+        assert_eq!(
+            reopened
+                .selected_network(&second)
+                .expect("second selection"),
+            preview
+        );
+    }
+
+    #[test]
+    fn explicitly_scoped_build_keeps_other_saved_selections_intact() {
+        let repository = Arc::new(TestAssociationRepository::default());
+        let profile = profile();
+        let mainnet = network_id("mainnet").expect("Mainnet ID");
+        let local = network_id("undeployed").expect("local ID");
+        let unrestricted =
+            unavailable_midnight_wallet().with_profile_association_repository(repository.clone());
+        unrestricted
+            .select_network(&profile, &local)
+            .expect("persist local selection");
+
+        let scoped = unavailable_midnight_wallet()
+            .with_profile_association_repository(repository.clone())
+            .restricted_to_network(mainnet.clone());
+        let catalog = scoped.available_networks().expect("scoped catalog");
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].id(), &mainnet);
+        assert_eq!(
+            scoped.selected_network(&profile).expect("scoped selection"),
+            mainnet
+        );
+        assert_eq!(
+            scoped.select_network(&profile, &local),
+            Err(WalletAccountPortError::UnsupportedNetwork)
+        );
+        assert_eq!(
+            scoped
+                .select_network(&profile, &mainnet)
+                .expect("accept only Mainnet"),
+            mainnet
+        );
+
+        let reopened =
+            unavailable_midnight_wallet().with_profile_association_repository(repository);
+        assert_eq!(
+            reopened.selected_network(&profile).expect("saved choice"),
+            local
+        );
+    }
+
+    #[test]
+    fn retired_persisted_network_fails_closed_without_fallback() {
+        let repository = Arc::new(TestAssociationRepository::default());
+        repository
+            .save_associations(
+                &profile(),
+                WalletProfileAssociations::new(
+                    network_id("devnet").expect("historical network id is well formed"),
+                    Vec::new(),
+                )
+                .expect("association fixture is valid"),
+            )
+            .expect("association fixture persists");
+        let adapter = unavailable_midnight_wallet().with_profile_association_repository(repository);
+
+        assert_eq!(
+            adapter.selected_network(&profile()),
+            Err(WalletAccountPortError::UnsupportedNetwork)
         );
     }
 

@@ -1,0 +1,13 @@
+appId: io.medianox.oxid
+name: wallet synchronization status
+---
+- runFlow: ../subflows/launch-clean.yaml
+- runFlow: ../subflows/demo-profile.yaml
+- tapOn: "Wallet"
+- extendedWaitUntil:
+    visible: "Network details"
+    timeout: 20000
+- assertVisible: "NIGHT"
+- assertVisible: "Shielded NIGHT"
+- assertVisible: "DUST"
+# Do not claim terminal synchronization; lifecycle tests own that state.

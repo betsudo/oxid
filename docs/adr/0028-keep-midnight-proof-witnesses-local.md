@@ -31,7 +31,7 @@ the transaction types.
 
 Add `midnight-zkir 2.1.0` as a native-only dependency from the official HTTPS
 Git source at the full ledger revision
-`d9414884db9da9e9b1f6f3a7f742d79a5732f817`, with default features disabled.
+`b85f5d8e503fd1d7a1b128bbc1d7156baf823a65`, with default features disabled.
 Use its `LocalProvingProvider` behind the existing Midnight transaction adapter;
 do not expose ZKIR or ledger proof types through application ports.
 
@@ -84,12 +84,35 @@ and requires byte-identical decode/re-encode. It never contacts a node. The
 | iPhone 17 Pro simulator, arm64 | 458 ms | 365 ms | 118,320 KiB sampled | 2,912 B | 3,273–3,274 B | 13,528,128 B |
 | Android arm64 emulator | 1,750 ms | 1,543 ms | 86,624 KiB | 2,912 B | 3,273–3,274 B | 13,898,304 B |
 
-The first/warm labels describe the first and second proof in one process with a
-preloaded cache. Network download time is deliberately separate and was not
-measured in the proxy-only host environment because weakening the no-proxy
-trust boundary would invalidate the test.
+The first/warm labels in this table describe the first and second proof in one
+process with a preloaded cache. For a cold cache, the current example's
+proving duration includes any artifact downloads requested during the proof.
 
 ## Consequences
+
+- Oxid app builds with live wallet submission use in-process proving by
+  default. An endpoint supplied by a signed deployment or a standalone build
+  is an option for eligible development builds. It does not select remote
+  proving. Release builds retain the on-device boundary.
+- Settings → Proof service records the choice for the active deployment.
+  External selection requires approval of the reviewed HTTPS origin (or
+  standalone development loopback) and a compatible version response. It is
+  bound to the complete endpoint and does not carry across a route or network
+  change. Each admitted proof job keeps
+  its original choice. Failed external checks never trigger local fallback,
+  and failed local proofs never send witness material to an external service.
+- Network diagnostics identify on-device proving without probing the
+  deployment's external endpoint. On-device selection does not certify that
+  the public proving artifacts are present or that a particular proof will fit
+  on the device. Wallet reads and synchronization use their own network checks.
+- Ledger 9 local submission dispatches built-in V2 and authenticated DID V3
+  artifacts to their corresponding pinned prover APIs. The worker authenticates
+  only the built-in artifacts and public parameter sizes requested by the
+  transaction. A transaction with no proof inputs can complete from an empty
+  cache without downloading unrelated circuits.
+- The local diagnostic ring reports fixed codes for cache validation, download
+  and prover execution failures. It records no hosts, paths, body text, keys
+  or witness material.
 
 - Private DUST witnesses can remain on the device in the complete standalone
   transaction flow.
