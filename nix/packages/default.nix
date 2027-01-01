@@ -101,17 +101,23 @@
                 fi
               ''
             );
-          # Compact's retained CI evidence mentions Nix store paths. Fetch the
-          # reviewed Git tree directly so the evidence does not enter a fetchgit
-          # fixed-output derivation. Keep the exact revision and NAR hash.
+          # Compact's retained CI evidence mentions Nix store paths. Import
+          # its exact GitHub archive so those paths do not enter a fetchgit
+          # derivation, even if the original branch has been deleted. The
+          # existing NAR hash authenticates the unpacked source tree.
           fetchgit =
             source:
             if source.url == compactSource.repository && source.rev == compactSource.revision then
+              let
+                githubPrefix = "https://github.com/";
+                slug = pkgs.lib.splitString "/" (pkgs.lib.removePrefix githubPrefix source.url);
+              in
+              assert pkgs.lib.hasPrefix githubPrefix source.url && builtins.length slug == 2;
               (builtins.fetchTree {
-                type = "git";
-                inherit (source) url rev;
-                allRefs = true;
-                submodules = true;
+                type = "github";
+                owner = builtins.elemAt slug 0;
+                repo = builtins.elemAt slug 1;
+                inherit (source) rev;
                 narHash = source.sha256;
               }).outPath
             else
