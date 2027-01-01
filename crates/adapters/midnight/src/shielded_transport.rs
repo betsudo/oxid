@@ -703,7 +703,7 @@ mod tests {
                 let _ = socket.next().await;
             });
         });
-        (format!("ws://{address}"), handle)
+        (format!("ws://127.0.0.1:{}", address.port()), handle)
     }
 
     #[allow(clippy::result_large_err)]
@@ -784,7 +784,7 @@ mod tests {
                 }
             });
         });
-        (format!("ws://{address}"), handle)
+        (format!("ws://127.0.0.1:{}", address.port()), handle)
     }
 
     #[test]
