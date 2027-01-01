@@ -404,7 +404,7 @@ pub(super) fn app_standalone_proving(
     not(target_arch = "wasm32"),
     any(feature = "standalone-development", feature = "desktop-portal-test")
 ))]
-fn app_standalone_proving_at(
+pub(super) fn app_standalone_proving_at(
     config: MidnightStandaloneConfig,
     private: &std::path::Path,
 ) -> Result<
